@@ -320,3 +320,12 @@ that writes `DreamLane`; this feature adds a kind value, not a new RDF class.
 Lane signals measure absence of cycle creation, not successful completion or
 available capacity. Shantytown retains its capacity gates and rotates past stale
 queued cycles; this projection never closes a claimed item or starts a crew pane.
+
+### Read shedding retries
+
+`cy` retries safe Quipu reads (`/query`, `/ask`, `/resolve`, `/health`) only
+when HTTP 429 explicitly says `code: read_not_started` and `read_started: false`
+and supplies a valid `Retry-After` of at most 30 seconds. It makes at most three
+attempts within the original request timeout (and any earlier replay deadline).
+An excessive delay or exhausted budget fails explicitly. Other errors and all
+writes retain their existing behavior; writes are never replayed by this policy.
