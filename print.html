@@ -366,7 +366,7 @@ server for typed decisions. Details: <a href="https://intigraph.github.io/camayo
 Handoff, Reference), generated from <code>shapes/agent-memory.shapes.ttl</code>
 (<a href="design/agent-memory-entities.html">design</a>). It needs only the Python standard
 library and is installed with:</p>
-<pre><code class="language-bash">uv tool install git+https://github.com/intigraph/camayoc
+<pre><code class="language-bash">uv tool install https://github.com/intigraph/camayoc/releases/download/v0.1.12/camayoc-0.1.12-py3-none-any.whl
 </code></pre>
 <p>This installs <code>camayoc</code> and <code>cy</code> (the same entry point). <code>cy prime</code> prints
 the agent primer and live state, <code>cy record &lt;entity&gt; --help</code> lists the flags
@@ -741,7 +741,59 @@ that adapter is implemented or independently certified.</p>
 449 declarations and the complete profile, and exercise an isolated server:
 unknown types and invalid mixed transactions leave every submitted subject
 absent; a valid proposed AdmissionPolicy is the positive writer control.</p>
-<div style="break-before: page; page-break-before: always;"></div><h1 id="source-releases"><a class="header" href="#source-releases">Source releases</a></h1>
+<div style="break-before: page; page-break-before: always;"></div><h1 id="releases"><a class="header" href="#releases">Releases</a></h1>
+<h2 id="v0112-release-preparation"><a class="header" href="#v0112-release-preparation">v0.1.12 release preparation</a></h2>
+<p>This release adds the dependency-free <code>cy</code> / <code>camayoc</code> Python wheel alongside
+our source archive. All four version declarations (Python project, CLI, plugin
+and marketplace) agree on 0.1.12. The release proof builds the wheel from the
+verified source archive, installs it in a clean environment away from the source
+tree, and exercises both entry points, the packaged primer and generated entity
+definitions. <code>source.json</code> binds the wheel digest to the same source revision;
+<code>SHA256SUMS</code> covers both artifacts. The build backend is pinned.</p>
+<p>The source delta since v0.1.11 includes Alertmanager ingress, deterministic
+release asset checks, repository review-mode queries, receiving-restart recovery,
+review closure fixes and Directive deadline isolation. It also includes the
+accepted packs design; publication does not implement its later phases or load
+new shapes into a running store.</p>
+<p>After this preparation merges with green CI, tag that exact main revision
+<code>v0.1.12</code> and let the Release workflow publish it. Do not tag the preparation
+branch: the workflow requires the release revision to be on main. Verify both
+checksums and <code>source.json</code> from the published release, then install:</p>
+<pre><code class="language-bash">uv tool install https://github.com/intigraph/camayoc/releases/download/v0.1.12/camayoc-0.1.12-py3-none-any.whl
+cy --version
+</code></pre>
+<p>Expected version: <code>camayoc 0.1.12</code>. These install instructions become usable when
+the tag's release workflow succeeds. Retain v0.1.11 source artifacts for rollback;
+consumer adoption remains a separate pinned upgrade. No PyPI publication is
+claimed: the wheel is a GitHub release asset.</p>
+<h2 id="v0111--published-2026-11-24"><a class="header" href="#v0111--published-2026-11-24">v0.1.11 — published 2026-11-24</a></h2>
+<p>Source revision: <code>78e59e036605b974f958781e611fdacfef47964f</code>.
+<a href="https://github.com/intigraph/camayoc/releases/tag/v0.1.11">Release</a>.
+This source release includes GitHub discussion ingress, event-armed review
+deadlines, recruitment draining and exact native closure time/reason.
+It predates wheel publication.</p>
+<p>The <a href="https://github.com/intigraph/camayoc/actions/runs/45503532973">Release run</a>
+published source successfully at 22:50 UTC. Pendant readback failed at 23:30 UTC
+with <code>repository pendant unverified after bounded trusted-producer wait; exit=1</code>.
+GitHub's release asset records show all three pendant assets were uploaded on
+2026-11-25 at 04:11:48 UTC, after the bounded wait had ended. This establishes
+late asset availability; the underlying producer delay is not established by
+that job. The failure did not retract the already published source release.
+Do not weaken the verifier, extend waits without evidence, or replay a consumed
+producer attempt to make the historical run green. Verify the late assets
+against the exact release revision separately. On 2026-11-28, rerunning the
+current verifier against <code>78e59e036605b974f958781e611fdacfef47964f</code> passed
+checksum, provenance, member and share-content checks on those late assets.</p>
+<h2 id="v0110--published-2026-11-21"><a class="header" href="#v0110--published-2026-11-21">v0.1.10 — published 2026-11-21</a></h2>
+<p><a href="https://github.com/intigraph/camayoc/releases/tag/v0.1.10">Release</a>.
+Carries explicit typed Directive traceability deadlines (#269); the Release
+workflow, including pendant verification, succeeded. Source archive only.</p>
+<h2 id="v019--published-2026-11-21"><a class="header" href="#v019--published-2026-11-21">v0.1.9 — published 2026-11-21</a></h2>
+<p><a href="https://github.com/intigraph/camayoc/releases/tag/v0.1.9">Release</a>.
+Carries the reviewed Directive deadline contract in the release profile (#268)
+and the deferred traceability deadline and work-item reconciliation fixes since
+v0.1.8. The Release workflow, including pendant verification, succeeded.
+Source archive only.</p>
 <h2 id="v018-release-preparation"><a class="header" href="#v018-release-preparation">v0.1.8 release preparation</a></h2>
 <p>This source release carries the reviewed <code>MemberOfShape</code> change from
 <a href="https://github.com/intigraph/camayoc/pull/254">PR254</a>, merged at
@@ -794,13 +846,16 @@ acceptance. Keep existing consumers pinned to v0.1.5 until their separate upgrad
 and verification gates pass; do not replay its consumed producer attempt.</p>
 <p>Camayoc releases contain the tracked source tree used by the plugin and shell
 bootstrap, plus deterministic compatibility files built from that archived source. They do not contain a native Camayoc executable.</p>
-<p>A stable version tag matching both plugin metadata files produces three assets:</p>
+<p>A stable version tag matching both plugin metadata files produces these source assets:</p>
 <ul>
 <li><code>camayoc-vMAJOR.MINOR.PATCH.tar.gz</code>: tracked source under one enclosing directory.</li>
 <li><code>SHA256SUMS</code>: the archive's SHA-256 digest and exact filename.</li>
 <li><code>source.json</code>: repository, tag, full source revision, artifact name and digest.</li>
 </ul>
-<p>Download all three from the selected release and verify before extracting:</p>
+<p>From v0.1.12, the release also carries <code>camayoc-VERSION-py3-none-any.whl</code>,
+covered by the same <code>SHA256SUMS</code> and a <code>wheel</code> descriptor in <code>source.json</code>.
+The source archive and compatibility descriptors retain their existing formats.</p>
+<p>Download the selected release assets and verify before extracting:</p>
 <pre><code class="language-bash">sha256sum -c SHA256SUMS
 tar -xzf camayoc-v0.1.0.tar.gz
 </code></pre>
@@ -4921,7 +4976,7 @@ definitions; the generator's lint refuses one that does.</p>
 <li>
 <p><code>camayoc_cli/</code>: the <code>camayoc</code> CLI and its <code>cy</code> alias. It is a Python entry
 point that uses only the standard library (<code>pyproject.toml</code>), installed with
-<code>uv tool install git+https://github.com/intigraph/camayoc</code>. It provides
+<code>uv tool install https://github.com/intigraph/camayoc/releases/download/v0.1.12/camayoc-0.1.12-py3-none-any.whl</code>. It provides
 <code>cy record &lt;entity&gt;</code>, <code>cy recall &lt;entity&gt;</code> (<code>/ask</code> on the stored query, or
 the same template rendered client-side when the store has not loaded it),
 <code>cy topic add</code>, <code>cy flush</code> and <code>cy prime</code> (stack-prime/1). The §3 behavior
