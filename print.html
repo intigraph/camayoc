@@ -280,6 +280,355 @@ one is reported loudly, never ingested into.</li>
 </div>
 <p>The server keeps running for your agents. Stop it with
 <code>kill "$(cat .quipu/server.pid)"</code>.</p>
+<div style="break-before: page; page-break-before: always;"></div><p align="center">
+  <img src="https://raw.githubusercontent.com/intigraph/camayoc/main/assets/logo.svg" width="200" alt="Camayoc logo — loose gray strands enter from the left, the keeper's yupana counting board hangs from the main cord at center, and ordered, colored, knotted quipu pendants emerge on the right"/>
+</p>
+<h1 align="center">camayoc</h1>
+<p align="center">
+  <em>🧶 Agents that check what was already decided, and record new decisions with how they know</em>
+</p>
+<p align="center">
+  <a href="https://github.com/intigraph/camayoc/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache-2.0"/></a>
+  <a href="https://github.com/intigraph/camayoc/actions/workflows/ci.yml"><img src="https://github.com/intigraph/camayoc/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
+  <a href="https://github.com/intigraph/tambo"><img src="https://img.shields.io/badge/stack-quipu-8B5E3C.svg" alt="Part of the tambo stack"/></a>
+</p>
+<p><a href="https://github.com/intigraph/camayoc/blob/main/docs/demos/bootstrap-v0.1.2/README.md">Watch the 90-second native bootstrap recording</a>.</p>
+<p><strong>Camayoc gives AI coding agents a governed memory: a starter vocabulary for
+work, decisions and outcomes, loaded into a <a href="https://github.com/scbrown/quipu">quipu</a>
+knowledge graph that refuses any record that does not say how it was learned
+(observed, declared or inferred).</strong> It is for teams whose agents keep
+re-deciding things a past session already settled. It comes as a Claude Code
+plugin (a skill, a session-start status hook and a bootstrap command), and as
+plain scripts any agent that speaks HTTP can use.</p>
+<p>The <em>quipucamayoc</em> was the Inca official who kept the quipus and certified what
+was read back out of them.</p>
+<h2 id="why-you-would-want-it"><a class="header" href="#why-you-would-want-it">Why you would want it</a></h2>
+<ul>
+<li><strong>Agents ask before they re-decide.</strong> The skill has them query what was
+already decided, and why, before choosing again.</li>
+<li><strong>Every fact says how it was learned.</strong> A record without an honest
+<code>observed</code> / <code>declared</code> / <code>inferred</code> tag is refused at write, so a guess
+cannot pass as an observation.</li>
+<li><strong>It proves its own gate.</strong> Bootstrap sends records that must be refused and
+fails loudly if the store accepts one.</li>
+</ul>
+<p>The long form (its place in the stack, what runs today, what it deliberately is
+not): <a href="https://intigraph.github.io/camayoc/why-camayoc.html">Why camayoc</a>.</p>
+<h2 id="install"><a class="header" href="#install">Install</a></h2>
+<p>As a Claude Code plugin, in Claude Code:</p>
+<pre><code class="language-text">/plugin marketplace add intigraph/camayoc
+/plugin install camayoc@camayoc
+</code></pre>
+<p>From a shell, for any other agent or for scripts:</p>
+<pre><code class="language-bash">git clone --depth 1 https://github.com/intigraph/camayoc
+</code></pre>
+<p>There is nothing else to install first: bootstrap brings its own quipu.</p>
+<h2 id="first-success-in-three-commands"><a class="header" href="#first-success-in-three-commands">First success in three commands</a></h2>
+<p>From an empty directory, bootstrap a governed memory and watch it prove its gate:</p>
+<pre><code class="language-bash">git clone -q --depth 1 https://github.com/intigraph/camayoc
+QUIPU_SERVER=http://127.0.0.1:3030 bash camayoc/scripts/bootstrap.sh &gt; bootstrap.log 2&gt;&amp;1
+grep -E '^(ontology|shapes|gate: PROVEN — an untagged|camayoc:)' bootstrap.log
+</code></pre>
+<pre><code class="language-text">ontology: loaded (core.ttl)
+shapes: loaded (camayoc-core)
+gate: PROVEN — an untagged Decision refused, as it must be.
+camayoc: governed memory ready. Query first; record at the moment; tag honestly.
+</code></pre>
+<p>With no quipu on your machine, bootstrap downloaded one (sha256-checked),
+started it, loaded the vocabulary and shapes, and then tried to write a
+Decision with no provenance tag. The store refused it. That refusal is the
+guarantee everything else rests on. Stop the server with
+<code>kill "$(cat .quipu/server.pid)"</code>; the full log is in <code>bootstrap.log</code>.</p>
+<h2 id="on-your-own-data"><a class="header" href="#on-your-own-data">On your own data</a></h2>
+<div class="table-wrapper"><table><thead><tr><th>you want to</th><th>run</th></tr></thead><tbody>
+<tr><td>check whether a question is covered by the competency suite</td><td><code>python3 camayoc/scripts/competency.py "&lt;question&gt;"</code></td></tr>
+<tr><td>map a question to a stored query with Jev (needs a TypeSafe key)</td><td><code>python3 camayoc/scripts/competency.py --map "&lt;question&gt;"</code></td></tr>
+<tr><td>preview an advisory ordered-rubric benchmark without a key</td><td><code>just jev-bench bench/ordinal/na-htm.jsonl --slot ordinal</code> (<a href="https://github.com/intigraph/camayoc/blob/main/bench/ordinal/README.md">pilot and replay</a>)</td></tr>
+<tr><td>see which competency questions have a stored query</td><td><code>python3 camayoc/scripts/query_coverage.py</code></td></tr>
+<tr><td>check a proposal against decisions already made</td><td><code>python3 camayoc/scripts/settled_decisions.py "&lt;proposal&gt;" --declared &lt;file&gt;</code></td></tr>
+<tr><td>see the quarantine planes and their labels</td><td><code>python3 camayoc/scripts/planes.py status</code></td></tr>
+</tbody></table>
+</div>
+<p>Every script: <a href="https://intigraph.github.io/camayoc/reference.html">Reference</a>.</p>
+<h2 id="wire-it-into-your-agent"><a class="header" href="#wire-it-into-your-agent">Wire it into your agent</a></h2>
+<p>With the plugin installed, run this once in Claude Code:</p>
+<pre><code class="language-text">/camayoc:bootstrap
+</code></pre>
+<p>It does what the shell bootstrap does, then offers the rest of the stack.
+From then on every session opens with a memory status line (<code>ACTIVE</code>,
+<code>reachable but gate not proven</code>, or <code>unreachable</code>), and the skill teaches the
+agent to query first, record at the moment, and tag honestly. Without the
+plugin, <code>bash camayoc/scripts/bootstrap.sh --with-claude-hooks</code> adds the same
+status hook to <code>.claude/settings.json</code>. The plugin also declares a <code>jev</code> MCP
+server for typed decisions. Details: <a href="https://intigraph.github.io/camayoc/agents.html">Using it with agents</a>.</p>
+<h3 id="agent-memory-cli-camayoc-alias-cy"><a class="header" href="#agent-memory-cli-camayoc-alias-cy">Agent-memory CLI (<code>camayoc</code>, alias <code>cy</code>)</a></h3>
+<p>One purpose-built command per memory entity (Decision, Directive, Preference,
+Handoff, Reference), generated from <code>shapes/agent-memory.shapes.ttl</code>
+(<a href="design/agent-memory-entities.html">design</a>). It needs only the Python standard
+library and is installed with:</p>
+<pre><code class="language-bash">uv tool install git+https://github.com/intigraph/camayoc
+</code></pre>
+<p>This installs <code>camayoc</code> and <code>cy</code> (the same entry point). <code>cy prime</code> prints
+the agent primer and live state, <code>cy record &lt;entity&gt; --help</code> lists the flags
+taken from the shape, and <code>cy recall &lt;entity&gt;</code> runs the recall stored queries.
+Writes go to <code>$QUIPU_SERVER</code> (default <code>http://localhost:3030</code>) with the bearer
+from <code>QUIPU_AUTH_TOKEN</code>, then <code>QUIPU_AUTH_TOKEN_FILE</code>, then
+<code>~/.config/quipu/token</code>. The bearer is never printed. The target store needs
+the agent-memory shapes and the registered planes (<code>scripts/planes.py ensure</code>).
+When Quipu is unreachable, a record is queued under
+<code>$XDG_STATE_HOME/camayoc/</code> and <code>cy flush</code> replays it.</p>
+<h4 id="memory-file-redirect-hook-off-by-default"><a class="header" href="#memory-file-redirect-hook-off-by-default">Memory-file redirect hook (off by default)</a></h4>
+<p><code>cy hook memory-redirect</code> is a <code>PreToolUse</code> hook for writes to
+<code>~/.claude/projects/*/memory/*</code> (or <code>$CLAUDE_CONFIG_DIR/projects/*/memory/*</code>),
+every file in the directory, including <code>MEMORY.md</code>. A lookalike path anywhere
+else, such as a test fixture, is never touched. Nothing enables it on install. Tambo wires it into Claude Code
+(<code>Write|Edit|MultiEdit</code>) or Codex (<code>apply_patch</code>) only when you ask, and it
+never runs as part of the camayoc plugin's own hooks.</p>
+<div class="table-wrapper"><table><thead><tr><th>Mode</th><th>What the hook does</th></tr></thead><tbody>
+<tr><td><code>copy</code> (the default once wired)</td><td>Lets the write through. A detached worker waits for the file to land, maps its frontmatter and body to one entity, and records it with the same code as <code>cy record</code>. The worker queues the record when Quipu is unreachable. The agent is never held, and the hook exits 0.</td></tr>
+<tr><td><code>block</code></td><td>Refuses the write (exit 2) and names the exact <code>cy record &lt;entity&gt; ...</code> call to run instead.</td></tr>
+<tr><td><code>off</code></td><td>Does nothing.</td></tr>
+</tbody></table>
+</div>
+<p><code>CAMAYOC_MEMORY_REDIRECT=off|copy|block</code> overrides <code>--mode</code>, so you can switch
+the hook off without editing harness settings. <code>--person &lt;IRI&gt;</code> (or
+<code>CAMAYOC_PERSON</code>) names whoever issues the rulings and preferences recorded in
+the files.</p>
+<p>The mapping is deterministic. An explicit <code>camayoc:</code> block in the frontmatter
+(at the top level or under <code>metadata</code>) wins: it holds <code>entity:</code> plus field
+names from <code>cy record &lt;entity&gt; --help</code>. Without one, the worker picks the
+entity in this order:</p>
+<ol>
+<li>A file named <code>handoff*</code> is a Handoff.</li>
+<li>Frontmatter type <code>user</code> is a Preference.</li>
+<li>Frontmatter type <code>reference</code> is a Reference.</li>
+<li>A directive cue (DIRECTIVE, standing order, never or always) is a Directive.</li>
+<li>A ruling cue (ruled, decided or chose) is a Decision.</li>
+<li>A project file with a URL or a backticked command is a Reference.</li>
+<li>Otherwise <code>feedback</code> is a Directive and everything else is a Decision.</li>
+</ol>
+<p>The topic is the file's <code>name</code>. It must be a registered topic, or the record
+is refused with the <code>cy topic add</code> call. A field the worker cannot derive is
+left out, so cy refuses with the shape's plain-word message.</p>
+<p>Every event goes to <code>$XDG_STATE_HOME/camayoc/memory-redirect.jsonl</code> as one
+line: <code>fired</code>, <code>recorded</code>, <code>queued</code>, <code>refused</code>, <code>skipped</code> or <code>error</code>. Each line
+holds the path, the entity and cy's outcome lines, and never the file's text.
+A value that trips a secret rule is refused, and it is redacted from block
+mode's suggested command.</p>
+<h3 id="typed-decisions-with-jev-mcp"><a class="header" href="#typed-decisions-with-jev-mcp">Typed decisions with jev-mcp</a></h3>
+<p>The plugin registers the stdio server in
+<a href="https://github.com/intigraph/camayoc/blob/main/scripts/jev_mcp.py">scripts/jev_mcp.py</a>. It exposes these tools:</p>
+<div class="table-wrapper"><table><thead><tr><th>Tool</th><th>Input and result</th></tr></thead><tbody>
+<tr><td><code>jev_noul</code></td><td><code>state</code>, <code>instructions</code>; returns a yes/no probability. Optional <code>true</code> and <code>false</code> describe the criteria.</td></tr>
+<tr><td><code>jev_choice</code></td><td><code>state</code>, <code>instructions</code>, <code>criteria</code> (option ID to text); returns a choice and probabilities.</td></tr>
+<tr><td><code>jev_score</code></td><td><code>state</code>, <code>instructions</code>, <code>levels</code> (2–10 ordered strings); returns an ordered-level score.</td></tr>
+<tr><td><code>map_question</code></td><td><code>question</code>; reports a competency-question match and its stored-query coverage, or <code>abstained</code> / <code>human_reads</code>.</td></tr>
+<tr><td><code>jev_dry_run</code></td><td><code>kind</code> (<code>noul</code>, <code>choice</code> or <code>score</code>) and that tool's inputs; returns the request without sending it.</td></tr>
+</tbody></table>
+</div>
+<p>For an agent that reads <code>.mcp.json</code>, register the server directly:</p>
+<pre><code class="language-json">{
+  "mcpServers": {
+    "jev": {
+      "command": "python3",
+      "args": ["/path/to/camayoc/scripts/jev_mcp.py"]
+    }
+  }
+}
+</code></pre>
+<p>Live calls use <code>TYPESAFE_API_KEY</code>, then the file named by
+<code>TYPESAFE_API_KEY_FILE</code>, then the default in
+<a href="https://github.com/intigraph/camayoc/blob/main/scripts/jev.py"><code>jev.resolve_key</code></a>. Keep a key file private (<code>0600</code>);
+do not put a key in the registration file. Dry runs need no key. A missing
+or malformed key produces a readable tool error, with no lexical fallback.</p>
+<p>Choice adds a none-of-these option by default and reports <code>chose_none</code>;
+setting <code>none_text</code> to <code>""</code> deliberately removes that escape hatch.
+Treat decisions as <strong>inferred</strong>, retain their request, usage and model, and
+check confidence before acting. The server does not retry failed calls.
+Usage is logged to <code>JEV_USAGE_LOG</code>, otherwise
+<code>SHANTY_ROOT/jev-usage.jsonl</code>, otherwise the local state path declared in
+<code>scripts/jev_mcp.py</code>. Logging failure does not retry a decision.</p>
+<h2 id="deployment-events"><a class="header" href="#deployment-events">Deployment events</a></h2>
+<p>Camayoc records deployments from the tools that make them, as CDEvents mapped
+to <code>DeploymentEvent</code>. Each emitter reports what the tool itself says
+happened, including failures that a surrounding job reports as green.</p>
+<div class="table-wrapper"><table><thead><tr><th>Tool</th><th>How</th><th>Standard</th></tr></thead><tbody>
+<tr><td>GitHub or Forgejo Actions</td><td><a href="https://github.com/intigraph/camayoc/blob/main/actions/deployment-event/README.md">reusable Action</a></td><td>CDEvents <code>pipelineRun.finished</code></td></tr>
+<tr><td>Ansible</td><td><a href="https://github.com/intigraph/camayoc/blob/main/emitters/ansible/README.md">callback plugin</a></td><td>CDEvents <code>pipelineRun.finished</code>, one per host</td></tr>
+<tr><td>Terraform</td><td><a href="https://github.com/intigraph/camayoc/blob/main/emitters/terraform/README.md"><code>apply -json</code> wrapper</a></td><td>CDEvents <code>pipelineRun.finished</code></td></tr>
+</tbody></table>
+</div>
+<h2 id="before-you-start"><a class="header" href="#before-you-start">Before you start</a></h2>
+<p><strong>Platforms.</strong> Bootstrap downloads a quipu release on Linux x86_64. On other
+platforms it builds quipu with <code>cargo</code>, or uses a <code>quipu-server</code> already on
+your <code>PATH</code>. The scripts need <code>bash</code>, <code>curl</code> and <code>python3</code>.</p>
+<p><strong>Exit codes.</strong> Bootstrap exits 1 if nothing could be installed, 2 if the store
+accepted a record it must refuse, and 3 if no verdict could be reached. See
+<a href="https://intigraph.github.io/camayoc/getting-started.html#when-something-fails">Getting started</a>.</p>
+<h2 id="whats-next"><a class="header" href="#whats-next">What's next</a></h2>
+<ul>
+<li><a href="https://intigraph.github.io/camayoc/">The camayoc book</a>: getting started, agents, reference and the design notes, in reading order</li>
+<li><a href="https://intigraph.github.io/camayoc/docs-map.html">Docs map</a>: every document in this repository, routed</li>
+<li><a href="https://intigraph.github.io/camayoc/design/ingress.html">Ingress</a>: how knowledge earns its way into the graph</li>
+</ul>
+<h2 id="-the-stack"><a class="header" href="#-the-stack">🧺 The stack</a></h2>
+<p>Tambo installs these together and proves each one works; every tool also stands alone.</p>
+<h2 id="contributing"><a class="header" href="#contributing">Contributing</a></h2>
+<pre><code class="language-bash">just test
+just check   # the local quality gate
+</code></pre>
+<h2 id="-license"><a class="header" href="#-license">📜 License</a></h2>
+<p><a href="https://github.com/intigraph/camayoc/blob/main/LICENSE">Apache-2.0</a></p>
+<h3 id="incremental-verdict-adapters"><a class="header" href="#incremental-verdict-adapters">Incremental verdict adapters</a></h3>
+<p><code>blocked_by.py</code> and <code>review_due.py</code> also accept <code>--describe</code> and <code>--changes</code>
+for Chaski's incremental protocol. <code>--describe</code> prints watched predicates, type
+IRIs and trusted planes without querying the store. <code>--changes</code> consumes one
+JSON request with <code>now</code> and either <code>discover: true</code>, <code>route: [fact changes]</code>, or
+<code>items: [local keys]</code>. Responses carry protocol <code>version: 1</code> and respectively
+<code>items</code>, <code>items</code>, or <code>scope</code>/<code>records</code>/<code>next_checks</code>.</p>
+<p>Routing follows changed observations to their WorkItems, then reverse blocker
+edges to dependent work. Review routing follows verification links, including
+retracted <code>old_value</code> links. Existing graph-plane and legacy/public vocabulary
+rules apply unchanged. Discovery reads the candidate catalogue only; Chaski
+queues bounded evaluation batches instead of scanning verdicts in one process.
+The command budgets graph reads at eight per second and caches identical reads
+within a request. The ordinary full-evaluation CLI remains the parity oracle.</p>
+<p>Any <code>--changes</code> request may carry <code>budget: {"max_requests": k}</code> (an integer of
+at least 1). The adapter counts every request it sends to the store and
+refuses request k+1 before sending it: the process exits 3 with no output
+rather than exceed the cap. Every response carries
+<code>cost: {"quipu_requests": n}</code>, the exact count, with or without a budget.</p>
+<p>Discovery can also be paged at or after a watermark:
+<code>{"discover": true, "now": t, "as_of_tx": W, "cursor": null, "budget": {...}}</code>
+returns <code>items</code> plus either an opaque <code>next_cursor</code> or <code>complete: true</code>. Pages
+read current state (a time at or after <code>W</code>), not a pinned transaction: pinned
+reads were measured to exceed the query timeout. The consumer replays changes
+from <code>W</code>, so an item that changes during paging still reaches it, and an
+unchanged item appears exactly once across the pages of one run. A page ends early at the last fully
+processed key when the budget is spent; a call that cannot finish even one
+unit within its budget fails instead. Without <code>as_of_tx</code>, discovery answers in
+one response as before. <code>--describe</code> declares <code>budget_cap: 1</code> and
+<code>reconcile_contract: 1</code>: any item whose evaluation at a later snapshot would be
+actionable, or would change a tracked verdict, is returned by discovery at
+that snapshot or is already tracked by the consumer. The directive adapters
+(<code>directive_edges.py adapter</code> and <code>lapse-adapter</code>) follow the same protocol.</p>
+<p>Future review ages and date blockers supply exact deadlines. Only external
+probes and arbitrary resolution queries retain individual 15-minute checks,
+because their dependencies cannot be enumerated from graph changes. Missing
+facts and unanchored ages remain UNKNOWN and await a relevant change; they do
+not cause a repeated population scan. Transport failures fail the invocation,
+so the consumer retains pending work. This protocol performs no graph writes.</p>
+<h3 id="reflection-cycle-and-lane-expiry"><a class="header" href="#reflection-cycle-and-lane-expiry">Reflection cycle and lane expiry</a></h3>
+<p>Tracker ingress classifies a <code>dream-cycle</code> label as <code>DreamCycle</code>. Its ordinary
+idle limit follows tracker activity. A crew cycle also has the <code>dream</code> label and
+the controller's <code>DREAM consolidate:</code> or <code>DREAM propose:</code> title. Its creation records an immutable
+observation of the reflection lane, typed <code>Service</code>, with kind <code>DreamLane</code> and a
+12-hour idle limit. The lane clock uses cycle creation time; later comments,
+completion, retries and out-of-order ingress cannot postpone or rewind it.</p>
+<p>The existing change adapter subscribes to kind changes, observations and age
+attributes. Persisted deadlines drive lapses without adding a periodic scanner.
+Review verdicts carry a unique kind as receiver context; ambiguous kinds omit it
+and retain the receiver's ordinary policy. Routing severity belongs to reviewed
+receiver configuration. Load the expanded core shape set before enabling ingress
+that writes <code>DreamLane</code>; this feature adds a kind value, not a new RDF class.</p>
+<p>Lane signals measure absence of cycle creation, not successful completion or
+available capacity. Shantytown retains its capacity gates and rotates past stale
+queued cycles; this projection never closes a claimed item or starts a crew pane.</p>
+<h3 id="read-shedding-retries"><a class="header" href="#read-shedding-retries">Read shedding retries</a></h3>
+<p><code>cy</code> retries safe Quipu reads (<code>/query</code>, <code>/ask</code>, <code>/resolve</code>, <code>/health</code>) only
+when HTTP 429 explicitly says <code>code: read_not_started</code> and <code>read_started: false</code>
+and supplies a valid <code>Retry-After</code> of at most 30 seconds. It makes at most three
+attempts within the original request timeout (and any earlier replay deadline).
+An excessive delay or exhausted budget fails explicitly. Other errors and all
+writes retain their existing behavior; writes are never replayed by this policy.</p>
+<div style="break-before: page; page-break-before: always;"></div><h1 id="offline-memory-buffer"><a class="header" href="#offline-memory-buffer">Offline memory buffer</a></h1>
+<p><code>cy record</code> and the corresponding MCP tools buffer locally when Quipu is
+unreachable. When a queue already exists, another valid record joins its tail
+rather than overtaking it. Local field and secret checks apply before buffering;
+a refusal is never made valid by going offline. A queued result is pending, not
+confirmation that the record exists in Quipu.</p>
+<p>The FIFO is <code>$XDG_STATE_HOME/camayoc/memory-queue.jsonl</code>, falling back to
+<code>~/.local/state/camayoc/memory-queue.jsonl</code>. It is private (0600), with short
+exclusive locks for appending and acknowledging records. Network calls hold only
+a separate replay lock, so producers can append during replay. Records are
+fsynced before returning <code>queued</code>. Legacy JSONL rows remain readable.</p>
+<p><code>cy flush</code> replays at most 100 records within a ten-second network budget. It
+stops at the first refusal, failed/unconfirmed write, malformed row, changed
+endpoint/plane, or local error. That head and its tail remain queued. Each
+successful acknowledgment rereads the queue under lock, preserving arrivals
+during the request. A crash after a remote write but before acknowledgment may
+replay the same call; the existing create tool's unchanged/supersession handling
+applies. This is ordered, at-least-once replay, not an exactly-once transaction
+with the store. Other online writers remain outside that replay transaction.</p>
+<p>New rows retain source agent/session metadata and the target endpoint/plane, but
+never credentials. Replay uses current credentials while preserving that source
+metadata. A changed endpoint or plane stops replay; restore the original
+configuration deliberately rather than sending the queue to another store.
+Legacy rows have no trustworthy origin, so replay does not attribute them to the
+current agent/session. Malformed or refused heads need operator inspection;
+<code>cy flush</code> never deletes them automatically. Keep a backup when repairing a row.</p>
+<p><code>cy backlog</code> is a read-only JSON count (<code>camayoc-backlog/1</code>) summing the typed
+FIFO and the capture producer's <code>capture-spool.jsonl</code>. Missing means zero;
+unreadable or malformed means <code>queued: null</code>. It creates no directory. Bobbin's
+companion memory-header reader counts the same local JSONL, reporting a positive
+backlog or UNKNOWN without printing queued content, invoking a CLI or contacting
+Quipu. Its existing prompt eligibility and memory-lane switch still apply.
+A zero backlog adds no line. Deploy both changes to enable this header surface.</p>
+<p>The existing SessionStart hook invokes <code>cy flush --hook</code> when the CLI is
+available. Hook mode starts a detached worker processing at most 20 records within a
+750 ms network budget, never scans the spool on the harness thread, never writes
+output into the prompt, and exits 0 on every outcome. The hook also
+continues if the CLI is missing or fails. A second replayer never waits on the
+first. Ordinary <code>cy flush</code> returns 1 while records remain; hooks must use the
+hook mode. No daemon, cron entry or additional prompt hook is installed.</p>
+<p>The bounded buffer accepts at most 16 MiB, with a 1 MiB limit per new row.
+Corrupt, partial, symlinked or over-cap queues are UNKNOWN and retained. Disk or
+permission failures cannot promise capture: hook exit 0 means the harness may
+continue, not that persistence succeeded. Queue and replay locks use Unix flock.
+Enabling automatic capture, installing memory shapes, and replacing file memory
+remain separate deployment steps.</p>
+<p>The capture producer uses a separate FIFO. <code>cy flush</code> replays both streams;
+ordering is per producer, not a global order between capture and typed records.
+Capture append reads only file sizes and one tail byte. Replay rotates the
+active spool to <code>capture-spool.inflight.jsonl</code> under the append lock, then scans
+and acknowledges that isolated older prefix without blocking hook appends.
+An existing in-flight file remains the older prefix and counts in backlog.
+Stop older-version flushers before upgrading the rotation protocol.</p>
+<p>Capture records older than seven days, refused writes, malformed/torn fragments
+and unknown/changed destinations move to durable local quarantine before replay
+continues. Network uncertainty still stops ordered capture replay. Each visited
+record/fragment counts against the budget. Failed archival or acknowledgment
+retains the head, and a retry reuses the same archive ID. Nothing is silently
+retargeted or recorded as delivered because it left pending replay.</p>
+<p><code>cy backlog</code> adds <code>quarantined_captures</code> (null when unreadable), separate from
+<code>queued</code>. <code>cy capture quarantine --json</code> lists IDs, reasons, timestamps and
+retention limits without raw text or any network operation. After restoring the
+original endpoint/plane, <code>cy capture quarantine --requeue</code> moves eligible entries
+to the pending tail without contacting Quipu. It preserves original origin,
+timestamp and target; expired, malformed and still-mismatched entries stay out
+of replay. Run <code>cy capture flush</code> afterward to attempt delivery. Durable append
+precedes archive removal, and a pending marker prevents duplicate appends after
+a failed local unlink. If a prior copy already replayed, retry retains the
+normal deterministic-IRI, at-least-once semantics.</p>
+<p>Private quarantine archives have a 16 MiB encoded-byte cap, a 1,024-entry cap
+and a seven-day age limit since archival. Background/shared replay maintenance
+and explicit requeue prune expired files; insertion also evicts oldest archives
+to meet capacity. Shared maintenance runs even if the typed FIFO is blocked.
+Age cleanup is lazy until the next maintenance run, never part of hook append
+or read-only inspection. Reported retention counts distinguish expiry from
+capacity eviction and orphan cleanup. A private 0600 metadata-only ledger in
+<code>capture-quarantine-retention.json</code> preserves cumulative counts, discarded bytes
+and the last eviction time across silent background runs. Both
+<code>cy capture quarantine</code> (text/JSON) and <code>cy backlog</code> expose <code>retention_totals</code>.
+Inspection leaves the counters and their mtime unchanged; only explicit
+<code>cy capture quarantine --clear</code> acknowledges them and discards archives.
+Unreported eviction is refused if its durable receipt cannot be written;
+interrupted counter commits are recovered without counting a removal twice. Back up evidence before it expires. The separate capture
+pending-age limit is not reset by requeue.</p>
+<p><code>cy capture quarantine --clear</code> deliberately discards all remaining archives;
+it cannot be combined with <code>--requeue</code>. Capture flush exits 1 while quarantine
+needs attention. See <a href="design/memory-capture.html">the capture design</a> for the
+failure and retention details. The typed FIFO's refusal policy is unchanged.</p>
 <div style="break-before: page; page-break-before: always;"></div><h1 id="using-it-with-agents"><a class="header" href="#using-it-with-agents">Using it with agents</a></h1>
 <h2 id="the-claude-code-plugin"><a class="header" href="#the-claude-code-plugin">The Claude Code plugin</a></h2>
 <p>Camayoc ships as a <strong>Claude Code plugin</strong>. In Claude Code:</p>
@@ -371,13 +720,19 @@ Each takes <code>--help</code>.</p>
 <a href="https://github.com/intigraph/camayoc/tree/main/competency"><code>competency/</code></a>; the
 stored queries that answer them live in
 <a href="https://github.com/intigraph/camayoc/tree/main/queries"><code>queries/</code></a>.</p>
+<p>Measured on 2026-11-28: <strong>124 competency questions</strong> across eleven slices —
+<strong>44 stored</strong>, <strong>33 expressible and unwritten</strong>, and <strong>47 competency gaps</strong>
+(<code>just query-coverage</code>). The query library contains <strong>67 stored queries</strong>;
+that counts query files, not covered questions. Re-run the coverage command
+and count the 66 <code>queries/*.json</code> plus one <code>queries/*.rq</code> file to refresh
+these figures.</p>
 <div style="break-before: page; page-break-before: always;"></div><h1 id="governance-resources"><a class="header" href="#governance-resources">Governance resources</a></h1>
 <p>Camayoc provides an explicit offline stage for the governance catalogue and
 combined SHACL profile. It writes a new owned scratch database only after native
 pendant verification and exact catalogue/profile readback. It does not load a
 running service, replace an existing catalogue, install a native policy adapter
 or activate a hook.</p>
-<p>See the <a href="../governance/README.html">resource guide</a> for required identity arguments,
+<p>See the <a href="https://github.com/intigraph/camayoc/blob/main/governance/README.md">resource guide</a> for required identity arguments,
 repeat behavior and refusal cases. The <a href="design/governance-consumer-contract.html">consumer contract</a>
 defines the separate projection, cache, exemption, freshness and atomic refresh
 requirements for a future native adapter. Offline stage success does not prove
@@ -629,8 +984,8 @@ refusal. <a href="design/golden-paths.html">docs/design/golden-paths.md</a></li>
 <li><strong>Stored queries, honest coverage</strong> — every named query in
 <a href="https://github.com/intigraph/camayoc/blob/main/queries/">queries/</a> is tested against a seeded fixture with a positive
 <em>and</em> a control-negative arm. <code>just query-coverage</code> is the living figure:
-<strong>40 of 91 stored across six slices</strong>, plus 22 questions that are
-expressible with today's vocabulary and simply unwritten, and 29 that are
+<strong>44 of 124 stored across eleven slices</strong>, plus 33 questions that are
+expressible with today's vocabulary and simply unwritten, and 47 that are
 competency gaps. Those last two are reported apart on purpose — an unwritten
 query is work with a known shape, an ontology gap is a finding — and a
 question with no stored query is never answered from the nearest term.</li>
@@ -737,7 +1092,8 @@ the loose thread coming in and the knotted record going out.</p>
 disclosure, four are built, four are partial, and none are design-only —
 <a href="design/implemented-set.html">docs/design/implemented-set.md</a> is the
 measured ledger, re-run per row rather than carried forward on trust. The
-competency suite spans six slices; 40 stored queries answer it where the
+competency suite spans eleven slices; 44 of its 124 questions have stored
+queries that answer them where the
 vocabulary exists, and <code>just query-coverage</code> reports the remaining gaps as
 gaps. The quipu substrate this builds on is itself still in flight.</p>
 <div style="break-before: page; page-break-before: always;"></div><h1 id="the-stack"><a class="header" href="#the-stack">The stack</a></h1>
@@ -1337,7 +1693,7 @@ published freshness. It does not identify a lock owner. Page/custody failures
 retain their existing UNKNOWN status. Cap 256, K12, 57 requests, the 40-second
 tick budget and 2.5-second slow stop are unchanged. Reverting source leaves the
 admission sidecar inert; no custody reset or replay is needed. Source controls
-and the <a href="design/../demos/native-minute-admission/README.html">private fixture replay</a> do
+and the <a href="https://github.com/intigraph/camayoc/blob/main/docs/demos/native-minute-admission/README.md">private fixture replay</a> do
 not establish catch-up: natural cursor-age decline and the recurring alarm's
 14 authoritative quiet days remain separate acceptance gates.</p>
 <p>These JSON adapter rules apply to repository-local tracker stores. The primary
@@ -1411,6 +1767,498 @@ Production replacement remains a separate governed operation.</p>
 and graph identity; the integration suite pins the verified Quipu 0.14.1 release.
 A legacy server's empty response is UNKNOWN, even if its write committed. Verify
 the resulting state before any retry; an empty response is never called success.</p>
+<div style="break-before: page; page-break-before: always;"></div><h1 id="planned-work-discovery-queries"><a class="header" href="#planned-work-discovery-queries">Planned-work discovery queries</a></h1>
+<p>Status: IMPLEMENTED IN SOURCE — deployment and live acceptance are separate.</p>
+<p>The tracker projection keeps immutable observations. An old open snapshot is
+not evidence that an item is still open, and an old lapse firing is not evidence
+that it is still idle. These two queries select the latest observed tracker
+state before showing either finding.</p>
+<h2 id="questions-answered"><a class="header" href="#questions-answered">Questions answered</a></h2>
+<ul>
+<li>Which plans, designs and directives are still open, who owns them, and what
+existing entities are they about?</li>
+<li>Which open directives have a recorded review-due firing and no tracker
+activity since that firing?</li>
+</ul>
+<p><code>camayoc_open_plans</code> returns Plan, Design and Directive items whose latest
+snapshot says <code>open</code> or <code>in_progress</code>. It returns status, owner, observation time,
+recorded <code>about</code> links and the tracker snapshot containing the title. The <code>topic</code>
+parameter is a case-insensitive substring of that snapshot. It does not infer
+synonyms: use graph search to identify a concept and inspect its recorded links.
+An empty topic lists the planned-work population.
+Both queries require an explicit <code>records</code> plane parameter. The open-plan query
+also requires <code>topic</code>, including an explicit empty string for the full listing.</p>
+<p><code>camayoc_lapsed_directives</code> composes the tracker records plane with the root
+plane's <code>reaction-entity-review-due</code> firing events. It excludes a firing after
+later tracker activity, closure or deferral. It reads recorded lapse evidence;
+it neither computes an unrecorded expiry nor invokes a reaction. The historical
+replay of a September 30 directive and an October 3 firing is covered by tests.</p>
+<h2 id="current-state-and-unknowns"><a class="header" href="#current-state-and-unknowns">Current state and unknowns</a></h2>
+<p>Both definitions group normalized UTC-Z observation times before reading the
+winning snapshot. Nanosecond precision is retained. They do not depend on
+<code>NOW()</code> or dateTime casts. A timestamp with an offset, an invalid timestamp, an
+undated observation or conflicting snapshots at the latest instant makes the
+item unorderable; the queries abstain from showing it as current. This is a
+supported-input boundary, not evidence that such an item is closed.</p>
+<p>The historical addition of <code>kind</code> to an otherwise identical snapshot does not
+create a conflict. The displayed JSON omits that redundant member; kind remains
+its own column. Other differences at one instant remain ambiguous.</p>
+<p>Owner comes from the same canonical tracker snapshot as status. <code>ownerState</code>
+distinguishes <code>assigned</code>, <code>unassigned</code> (a recorded null) and <code>unknown</code>. An owner
+with JSON escapes is unknown; the query never presents a partly decoded name.
+Missing <code>about</code> links remain absent. A query cannot invent topic links for a
+creator that did not supply them.</p>
+<p>Each result is capped at 100 rows. A saturated result does not prove absence of
+another item. Narrow the topic or inspect an exact WorkItem. The records plane
+is explicit and configurable, so querying the wrong plane cannot quietly union
+in unrelated historical work.</p>
+<h2 id="installation-and-reading"><a class="header" href="#installation-and-reading">Installation and reading</a></h2>
+<p>Load the JSON definitions through Quipu's authenticated query-library API after
+normal source review. Use your configured endpoint; credentials stay in the
+environment. Loading queries does not change tracker records or reaction state.</p>
+<pre><code class="language-sh">curl --fail "$QUIPU_SERVER/queries" \
+  -H 'Content-Type: application/json' \
+  -H 'X-Quipu-Client: agent-adhoc' \
+  -H "Authorization: Bearer $QUIPU_AUTH_TOKEN" \
+  --data-binary @queries/camayoc_open_plans.json
+curl --fail "$QUIPU_SERVER/queries" \
+  -H 'Content-Type: application/json' \
+  -H 'X-Quipu-Client: agent-adhoc' \
+  -H "Authorization: Bearer $QUIPU_AUTH_TOKEN" \
+  --data-binary @queries/camayoc_lapsed_directives.json
+</code></pre>
+<p>Read through the provisioned Quipu <code>ask</code> tool:</p>
+<pre><code class="language-json">{
+  "name": "camayoc_open_plans",
+  "params": {
+    "records": "https://camayoc.local/plane/crew/records",
+    "topic": "review"
+  }
+}
+</code></pre>
+<pre><code class="language-json">{
+  "name": "camayoc_lapsed_directives",
+  "params": {"records": "https://camayoc.local/plane/crew/records"}
+}
+</code></pre>
+<p>Verify catalogue presence, execution under the served query budget, a positive
+planned-item control and its owner/status/topic links. An empty lapse report
+needs a positive firing control. Source tests also execute positive and negative
+fixtures: old open versus latest closed, reopening, nanosecond ordering,
+equivalent kind backfill, conflicting snapshots, missing clocks, owner unknowns,
+and stale or unrelated firings. The fixture harness forbids network loading of
+missing graphs, so an empty scope is an empty scope rather than a namespace fetch.</p>
+<p>These queries add no timer or ingestion producer. The existing ingress and
+review-due event path provide facts and firings. Creation-to-ingress timing and
+scheduled delivery remain distinct operational acceptance checks.</p>
+<div style="break-before: page; page-break-before: always;"></div><h1 id="governance-consumer-contract"><a class="header" href="#governance-consumer-contract">Governance consumer contract</a></h1>
+<p>Status: source proposal for review. This specifies a fresh consumer
+implementation from the retained governance specification; it claims no
+recovered source or historical implementation lineage. No loader, hook, scheduler or enforcement is activated.</p>
+<p>Exact resources and new mapping semantics are documented in
+<a href="https://github.com/intigraph/camayoc/blob/main/governance/README.md">Governance resources</a>. The retained 0.7.0 payload contains a declaration
+catalog and one combined profile, not executable policy instances, query sets
+or the original loader. New approved alignments are separate from that payload.</p>
+<h2 id="resource-loading"><a class="header" href="#resource-loading">Resource loading</a></h2>
+<p>The first implementation will be an explicit, optional Camayoc loader. Ordinary
+bootstrap remains unchanged. The caller must select a reviewed artifact,
+version, content hash, destination graph and shape name; no latest-version,
+ROOT, graph-placement or namespace fallback is permitted. Namespace IRIs stay
+byte-identical to the resources. Catalog identity, full direct declaration
+coverage, shape identity and version are verified before any write. A count of
+arbitrary types is insufficient evidence that the declared class/property types
+are present.</p>
+<p>The resource path must preserve the native full catalog and single combined
+shape resource. Loading alignments requires its own explicit choice and review;
+shape loading must not silently load them. Import is a staged resource action,
+not approval of any policy instance or consumer activation. Refusal, timeout,
+truncation, missing identity and incompatible versions are UNKNOWN/refusal;
+none means empty, absent or permission to retry. A repeated load is accepted
+only after exact typed presence and resource identity are independently read
+back. Error text alone cannot certify idempotence. An unknown instance type
+must be rejected as a whole transaction after loading the profile.</p>
+<p>Every server request uses a documented Camayoc client category. Credentials
+remain in the normal credential path and never enter logs, receipts or test
+fixtures. Private verification uses an isolated server and owned scratch files,
+with explicit test arming; no daemon installation or live shape-load action.</p>
+<h2 id="validation-and-admissibility"><a class="header" href="#validation-and-admissibility">Validation and admissibility</a></h2>
+<p>SHACL conformance and local import admissibility are separate verdicts. Preserve
+severity, focus node, result path and message diagnostics. A conforming foreign
+bundle cannot downgrade an existing local rejection. Any rejected member of a
+mixed transaction blocks the whole transaction; emit-ready members do not
+commit around it. Invalid or unrecognized partitions refuse the whole write.</p>
+<p>AdmissionPolicy stays proposed-only. Its ODRL Policy subclass alignment does
+not certify complete ODRL serialization or conformance, provide an admitted
+issuer, or authorize imported principals. A bare import observation or issuer
+record cannot substitute for a policy with permission/prohibition/obligation
+rules and trust/evidence restrictions. Record, advise and enforce are distinct
+consumer choices; this first loader stages resources only and supplies no
+automatic activation choice.</p>
+<p>A refines edge points from the revised instruction to its earlier source. It
+requires genuine substantial-content revision and preservation/narrowing of
+earlier obligations. Mere implication, unrelated strengthening or removal of
+an earlier obligation does not satisfy that meaning. Where content semantics
+or provenance cannot be established, retain UNKNOWN and require attributed
+review; do not pretend regex or SHACL can prove natural-language entailment.
+Neither the edge nor its PROV alignment implies supersession, retirement,
+precedence, transitivity, an activated policy or a lifted hold.</p>
+<p>Contradicts remains unaligned. Its evidence must identify shared scope, target
+and time in which both instructions cannot be satisfied together. Different
+staging/production contexts are not a conflict merely because verbs differ.
+The relation records unresolved incompatibility and selects no winner.</p>
+<h2 id="native-projection-compatibility"><a class="header" href="#native-projection-compatibility">Native projection compatibility</a></h2>
+<p>Native Yupana projection is a separate adapter and acceptance gate. Portable
+aliases or loaded vocabulary alone do not prove native consumer behavior. This
+matrix describes the independently reviewed native source, not an installed-version
+or candidate execution claim. Tier, ambient Mode, exposure, exposure provenance,
+structural Policy effect/constraintClass and verification point remain distinct.</p>
+<div class="table-wrapper"><table><thead><tr><th>Tier</th><th>Exposure and provenance</th><th>Native text-plane outcome before Mode ceiling</th></tr></thead><tbody>
+<tr><td>warn</td><td>Any exposure</td><td>Advisory</td></tr>
+<tr><td>block</td><td>Public</td><td>Blocking flag</td></tr>
+<tr><td>block</td><td>Internal</td><td>Explained warning</td></tr>
+<tr><td>block</td><td>Unknown, a measured answer</td><td>Explicit unknown warning</td></tr>
+<tr><td>block</td><td>Unknown, source lookup unreachable with no stand-in</td><td>Refusing flag</td></tr>
+</tbody></table>
+</div>
+<p>Enforce applies the native blocking ceiling; Advise never blocks. Invalid tier
+is a projection decode error, not a warn/block default. An invalid main pattern
+retains policy-not-evaluated/fail-open diagnostics rather than a proven clean
+match. No imported soft/PAA/ATM rule becomes a pre-edit denial through aliasing.
+Structural policy classification remains declared-class-first with the native
+legacy effect fallback and verification-point routing. No advisory throttle
+implementation is claimed.</p>
+<p>An absent OPTIONAL exemption means no exemption. Distinguish three stages:</p>
+<ol>
+<li>A malformed direct path regex in the pure TextRule applies function exempts
+nothing and is reported by its errors function.</li>
+<li>The governed hook collects those errors before evaluation and returns its
+projection-rules fail-open diagnostic for the governed set. It does not
+continue evaluating otherwise-valid projected rules from that malformed set.</li>
+<li>A PRESENT shared exemptionSelector with a missing, empty, nonliteral,
+malformed or unresolvable path fails projection; it is not a usable narrowed
+rule. Local and shared multivalued paths must retain their exact membership.</li>
+</ol>
+<p>The new loader must reject malformed imports atomically before admitting a new
+catalog. That prevents bad input from reaching projection; it does not change
+the existing native hook's behavior if such input reaches it. Failed refresh
+preserves the last fully admitted structural AND text catalog, marks it stale
+truthfully, and preserves the existing exact endpoint/version/age/future-date
+gates. No partial plane replacement, stale-as-fresh timestamp or clearing of
+local rules is allowed. Successful refresh time remains distinct from changed
+policy time. Last-admitted data may be used only under the native gates; absent,
+expired or UNKNOWN cache state remains explicitly NOT EVALUATED/UNKNOWN.</p>
+<p>Native fields and membership currently use exact legacy TextRule subclass,
+regex, enforcementTier and selector IRIs. An explicit reviewed field/class
+mapping and actual adapter controls are required for portable resources; do
+not rewrite immutable namespace IRIs or infer compatibility from aliases.
+Invalid imports cannot remove active local rejection. Any hook-behavior change
+requires a separate reviewed implementation, not this resource-loader contract.</p>
+<h2 id="required-executable-acceptance"><a class="header" href="#required-executable-acceptance">Required executable acceptance</a></h2>
+<p>Before source approval of the loader, verify on the exact candidate:</p>
+<ol>
+<li>Full payload identity and exact typed declaration/profile readback on a fresh
+isolated server; a second load proves exact presence without pretending a
+refusal was a new write.</li>
+<li>A valid proposed AdmissionPolicy and tolerance endpoints conform. Active
+status, missing claim/targets/status, out-of-range tolerance, and an unknown
+instance type refuse with their diagnostics.</li>
+<li>Missing files, wrong version/hash, a changed profile and an unreadable or
+truncated response fail before any destination write. A malformed mixed
+transaction commits nothing.</li>
+<li>New alignment identity is separate; ordinary loading does not imply an
+alignment load or any hook/policy activation.</li>
+<li>Use the same actual adapter/hook inputs on base and candidate for warn/public,
+block/public under Enforce and Advise, block/internal and BOTH unknown
+provenance arms. Include invalid tier and main pattern; absent direct
+exemption, valid matching/nonmatching and malformed direct paths at pure
+and hook stages; valid selector and PRESENT missing/empty/nonliteral/
+malformed selector; combined local/shared paths; exact/unresolved repository
+and literal same-line marker. Positive controls must show a real blocking
+rule firing and a valid exemption exempting. Preserve local rejection.</li>
+<li>A valid prior structural AND text catalog plus an invalid/truncated new
+member must retain the previous catalog and honest age, refuse partial
+replacement, and preserve diagnostics. Check fresh, expired, future-dated,
+wrong-version/endpoint and absent cache states. Distinguish refresh time
+from changed-policy time. Hand-built expected JSON is insufficient.</li>
+<li>Resource input files and real HOME/UID resources remain untouched; tests use
+owned copies and meaningful HOME escape checks. Capture exact source,
+engine/adapter versions and commands; separate source tests from fleet
+installation and natural runtime acceptance.</li>
+</ol>
+<p>The original partition layout and historical tests remain unrecovered. Naming
+review, independent source review, certification, publication and the existing
+production shape-load hold remain separate. This proposal does not grant a
+public push, installation, live load or consumer activation.</p>
+<div style="break-before: page; page-break-before: always;"></div><h1 id="design-memory-capture-and-promotion"><a class="header" href="#design-memory-capture-and-promotion">Design: memory capture and promotion</a></h1>
+<p>Status: BUILT behind an opt-in switch. Tracked as aegis-gshu.4 under the epic
+aegis-gshu. This note settles where capture hooks in and how promotion runs.
+The entity contract is
+<a href="design/agent-memory-entities.html">agent-memory-entities.md</a> §5.</p>
+<p>Code captures and the agent does not. Capture is cheap and never refused.
+Promotion is the only step that has to pass the shapes.</p>
+<h2 id="1-where-capture-hooks-in"><a class="header" href="#1-where-capture-hooks-in">1. Where capture hooks in</a></h2>
+<div class="table-wrapper"><table><thead><tr><th>Harness event</th><th>Hook</th><th>What it captures</th></tr></thead><tbody>
+<tr><td><code>UserPromptSubmit</code></td><td>camayoc plugin <code>hooks/hooks.json</code> → <code>cy hook user-prompt-submit</code></td><td>the prompt (<code>captureSource</code> prompt)</td></tr>
+<tr><td><code>Stop</code></td><td>same file → <code>cy hook stop</code></td><td>the final assistant answer (<code>answer</code>)</td></tr>
+<tr><td><code>SessionEnd</code></td><td>same file → <code>cy hook session-end</code></td><td>nothing new; flushes the spool and promotes this session's candidates</td></tr>
+<tr><td>none</td><td><code>cy note "&lt;text&gt;" [--kind directive|decision] [--about X]</code></td><td>an explicit capture (<code>explicit</code>)</td></tr>
+</tbody></table>
+</div>
+<p><strong>Why the camayoc plugin hook file and not bobbin.</strong> The two hook paths
+already installed are bobbin's (Rust: <code>bobbin hook inject-context</code> on
+UserPromptSubmit, <code>session-context</code> on compact) and camayoc's plugin
+(<code>hooks/hooks.json</code>, SessionStart today). Bobbin has no Stop or SessionEnd
+handler, and adding capture there means Rust and a bobbin release for what is
+a camayoc concern. Bobbin's job here is recall (gshu.2). So this extends
+camayoc's existing hook file with three entries that share one Python entry
+point (<code>cy hook &lt;event&gt;</code>). No new hook system and no new binary. tambo
+installs the same three commands for Codex, whose Stop payload carries
+<code>last_assistant_message</code> and is read first (gshu.9).</p>
+<p><strong>Cost.</strong> A hook durably appends one JSON line under a short local mutation
+lock, then starts a detached <code>cy capture flush</code> unless a replayer is running.
+Appending checks sizes and at most one tail byte; it never parses the pending
+spool. Replay rotates the active file into an older immutable prefix under
+that lock, then performs all scanning, acknowledgment rewrites and network work
+outside the hook's mutation lock. A torn append is separated from the next
+capture by a newline. Hooks exit zero and print nothing. <code>cy flush --hook</code>
+starts a detached bounded worker (20 visited records, 750 ms network budget),
+so SessionStart does not scan the spool either. Local worker failures do not
+block the harness.</p>
+<p>The capture FIFO acknowledges successful heads and quarantines refused,
+malformed/torn, destination-mismatched or unbound heads before continuing.
+Network failures and uncertain RPC results retain the head and its tail for
+ordered retry. Quarantine archival or acknowledgment errors also retain the
+head; a stable archive ID avoids duplicate archives after a local failure.
+Every visited record or malformed fragment counts against the replay budget.
+New entries record destination and origin without credentials; they never get
+sent to another endpoint or plane. Current credentials preserve recorded origin.
+Files and locks are private; the state directory is forced to <code>0700</code>.</p>
+<p><strong>Retention.</strong> Captures older than seven days are removed from pending replay
+into local quarantine, never sent as fresh captures. Expiry is checked by the
+bounded background replayer, including during an outage. Pending active and
+older-prefix files share a 16 MiB cap, with a 1 MiB limit per new entry; at
+capacity only the new entry is refused and maintenance is requested. Existing
+<code>capture-spool.inflight.jsonl</code> remains the older prefix. Stop old-version
+flushers before upgrading: they do not honor this version's rotation protocol.</p>
+<p><strong>Quarantine.</strong> <code>cy capture quarantine --json</code> shows a count, retention limits,
+entry IDs, reason categories and timestamps, without raw text or a network call.
+<code>cy backlog</code> includes <code>quarantined_captures</code> separately from pending <code>queued</code>.
+An unreadable archive gives an UNKNOWN count, not zero. Original bytes (even
+torn or invalid UTF-8 fragments) are private in <code>capture-quarantine/</code>.</p>
+<p>Restore the original <code>QUIPU_SERVER</code> and plane, then run
+<code>cy capture quarantine --requeue</code> to move eligible captures to the pending tail.
+This is a local operation; run <code>cy capture flush</code> afterward to attempt delivery.
+Original timestamp, agent, session, hash and frozen destination are preserved.
+No endpoint or plane is rewritten. Expired captures, malformed fragments and
+unbound or still-mismatched destinations remain quarantined with skipped reason
+counts. A previously refused valid capture can retry after its cause is fixed.
+Clear and requeue are mutually exclusive. <code>cy capture quarantine --clear</code>
+deliberately discards remaining local archives.</p>
+<p>Requeue holds the nonblocking capture replay lock and the archive mutation lock.
+It durably appends before removing the archive; a full pending spool leaves the
+archive intact. A marker recognizes a pending copy after a failed local unlink.
+If that copy already replayed before retry, the same deterministic capture IRI
+may replay again: this remains at-least-once delivery. Requeue never reports
+that the graph accepted a capture.</p>
+<p>Quarantine retains at most 16 MiB of encoded archive files and 1,024 entries.
+Archives older than seven days <strong>since archival</strong> expire. Malformed archive
+metadata uses file mtime for retention and remains ineligible for replay. Background capture
+flush, shared replay maintenance and explicit requeue enforce age; every archive
+insertion also enforces size/count, evicting oldest archives first. Maintenance
+runs even when the typed FIFO is blocked or captures are otherwise empty.
+These are lazy bounds: an idle installation needs its next maintenance run to
+remove aged archives. Read-only inspection does not prune. Retention reports
+expired/capacity/orphaned discard counts and bytes, and cleans interrupted
+private staging files. Cumulative counts and the last eviction time persist in
+<code>capture-quarantine-retention.json</code> (0600, metadata only), so discarded worker
+output cannot hide data loss. <code>cy capture quarantine</code> shows these totals in
+text and JSON, and <code>cy backlog</code> includes the same <code>retention_totals</code>. Reads do
+not acknowledge them; <code>cy capture quarantine --clear</code> explicitly clears both
+archives and retention totals. A pending durable receipt survives interruption
+between unlink and counter commit; corrupt or changed receipt state is UNKNOWN.
+Back up evidence before it expires or reaches capacity. Requeue never refreshes
+the original capture's separate seven-day pending age.</p>
+<p>Ordinary capture flush exits 1 while quarantine needs attention, even after
+valid later entries replay. The typed <code>cy record</code> FIFO keeps its existing
+stop-on-refusal policy; this quarantine policy is capture-only.</p>
+<p><strong>What is skipped.</strong> Prompts under 20 characters, and harness-written prompts
+(<code>&lt;task-notification&gt;</code>, <code>&lt;command-name&gt;</code>, and the like). Text is cut to 4,000
+characters. Secrets: matches of the §3 named rules are replaced with
+<code>[redacted:&lt;rule&gt;]</code>. When a high-entropy string is left over, the capture is
+dropped, because it cannot be cut out reliably.</p>
+<p><strong>Opt-in.</strong> Hooks do nothing unless <code>CAMAYOC_CAPTURE=1</code>. The plugin is public,
+and shipping every prompt to a store is the operator's choice. tambo sets the
+switch (gshu.9).</p>
+<h2 id="2-the-capture-record"><a class="header" href="#2-the-capture-record">2. The capture record</a></h2>
+<p>Each capture goes to the <code>crew:inferred</code> plane, with IRI
+<code>aegis:mem/capture/&lt;yyyymmddThhmmssZ&gt;-&lt;hash12&gt;</code>:</p>
+<div class="table-wrapper"><table><thead><tr><th>Field</th><th>Value</th></tr></thead><tbody>
+<tr><td><code>rdfs:comment</code></td><td>the verbatim text (redacted, clipped)</td></tr>
+<tr><td><code>rdfs:label</code></td><td><code>capture &lt;source&gt;: &lt;first 80 chars&gt;</code></td></tr>
+<tr><td><code>aegis:captureSource</code></td><td>prompt, answer, explicit, stop-check, file-redirect, import</td></tr>
+<tr><td><code>aegis:capturedAt</code></td><td>xsd:dateTime</td></tr>
+<tr><td><code>aegis:contentHash</code></td><td>sha256 of the whitespace-normalized text</td></tr>
+<tr><td><code>aegis:recordedBy</code>, <code>prov:wasAssociatedWith</code></td><td>agent; session <code>urn:camayoc:session:claude:&lt;id&gt;</code></td></tr>
+<tr><td><code>aegis:groupId</code></td><td><code>camayoc-capture</code> (the episode convention)</td></tr>
+<tr><td><code>aegis:kindHint</code></td><td>optional, see below</td></tr>
+</tbody></table>
+</div>
+<p><strong>No <code>rdf:type</code>.</strong> This differs from §5 of the entity design, which wrote
+<code>aegis:MemoryCapture, a prov:Activity</code>. A store with shapes loaded refuses any
+class that no loaded shape sanctions. The test store refused <code>prov:Activity</code>
+with exactly that error. A capture must never be refused for its kind, so it
+carries no class and is found by <code>aegis:captureSource</code>. A <code>MemoryCapture</code>
+class can be added through the gshu.12 schema proposal later, and nothing
+here depends on it.</p>
+<p><strong>Kind hints are regex, not judgement.</strong> Only a capture with a hint is a
+promotion candidate. A plain prompt or answer stays evidence, at one write
+and no follow-up. Only words the person wrote promote:</p>
+<ul>
+<li>
+<p><strong>Relayed prompts never promote.</strong> A prompt that opens with a relay
+envelope is evidence only, whatever <code>DECIDED:</code> or <code>Stiwi:</code> lines it quotes:</p>
+<ul>
+<li>shantytown's <code>[from &lt;agent&gt;]</code> signature, including <code>[from st fleet tend]</code></li>
+<li><code>[job ...]</code>, <code>[st ...]</code> and similar headers</li>
+<li><code>&lt;agent-message&gt;</code>, <code>&lt;tool_result&gt;</code> and <code>&lt;function_results&gt;</code> blocks</li>
+<li><code>from &lt;agent&gt;:</code></li>
+</ul>
+<p>Promotion refuses one too, even with <code>prompt_author</code> set.</p>
+</li>
+<li>
+<p><strong>For a prompt, a marker or issuer prefix counts only on its first
+line.</strong> A marker further down is quoted text, such as a pasted handoff or
+a memory line. A <code>cy record</code> line counts anywhere in the person's own
+prompt.</p>
+</li>
+<li>
+<p><strong>An <code>answer</code> is never a candidate.</strong> The agent quoting a ruling does not
+make it one.</p>
+</li>
+<li>
+<p><strong>Explicit notes and producers are scanned whole.</strong> An agent or producer
+chose to file them.</p>
+</li>
+</ul>
+<div class="table-wrapper"><table><thead><tr><th>Hint</th><th>Rule</th></tr></thead><tbody>
+<tr><td><code>cy:&lt;entity&gt;</code></td><td>a <code>cy record &lt;entity&gt; ...</code> (or <code>camayoc record</code>) call at a line start or after whitespace or a backtick</td></tr>
+<tr><td><code>directive</code></td><td>a line starting <code>DIRECTIVE</code>, or an issuer prefix from config (<code>Stiwi:</code> / <code>Stiwi (10/27):</code>) plus never/always/must not/do not</td></tr>
+<tr><td><code>decision</code></td><td>a line starting <code>DECIDED</code>, <code>DECISION</code> or <code>RULING</code>, or an issuer prefix without those words</td></tr>
+</tbody></table>
+</div>
+<p>The issuer map lives in <code>~/.config/camayoc/capture.json</code>
+(<code>{"issuers": {"Stiwi": "person-stiwi"}, "prompt_author": "person-stiwi"}</code>),
+never in this public repository.</p>
+<h2 id="3-promotion-cy-promote"><a class="header" href="#3-promotion-cy-promote">3. Promotion (<code>cy promote</code>)</a></h2>
+<p>Candidates are processed oldest first, with no model involved:</p>
+<ol>
+<li>
+<p><strong>Dedupe.</strong> If the same <code>contentHash</code> was captured within 30 days before
+this capture, it gets <code>aegis:duplicateOf</code> that earlier capture and is
+settled.</p>
+</li>
+<li>
+<p><strong>Fill.</strong></p>
+<ul>
+<li>A <code>cy record</code> line is parsed by cy's own argparse parser, so flags,
+sourceKind flags (<code>--noticed</code>, <code>--probed</code>) and <code>--supersede</code> match a
+direct call exactly.</li>
+<li>A marker is mapped to the entity's fields. The text after the marker is
+the body (<code>rule</code>, <code>chose</code>). <code>(key=value, ...)</code> right after the marker
+gives the other fields by their flag names
+(<code>DIRECTIVE (applies-to=crew, topic=deploy-window): ...</code>). The issuer
+comes from the issuer prefix or, for a <code>prompt</code> capture, from
+<code>prompt_author</code>. <code>verbatim</code>, <code>issuedOn</code> and <code>about</code> are filled from the
+capture. An unknown key refuses.</li>
+</ul>
+</li>
+<li>
+<p><strong>Record</strong> through <code>memory.record()</code>. That applies the same precheck,
+secret rules, key resolution, sourceKind rule, supersession guards and
+quipu shapes as <code>cy record</code>. The record gets <code>prov:wasDerivedFrom</code> the
+capture.</p>
+<ul>
+<li>Same key, same body: <code>unchanged</code>.</li>
+<li>Same key, new body: supersedes the old version.</li>
+<li>Inferred over declared, or another issuer's ruling without
+<code>--supersede</code>: refused.</li>
+</ul>
+<p>So promotion never piles up.</p>
+</li>
+<li>
+<p><strong>Mark the capture.</strong></p>
+<ul>
+<li>Promoted: <code>aegis:promotedTo</code> the record, plus <code>promotionOutcome</code> and
+<code>promotedAt</code>.</li>
+<li>Refused: <code>aegis:promotionBlocked</code> (the plain-word refusal lines) plus
+<code>aegis:suggestedCall</code>, the exact <code>cy record</code> call with
+<code>&lt;placeholders&gt;</code> for what is missing.</li>
+<li>A partial write (the supersession back-link failed) is not marked and
+retries next run.</li>
+</ul>
+</li>
+</ol>
+<p><code>cy promote --pending</code> lists blocked captures with their finishing call; the
+stop check (gshu.3) can show the same line. <code>cy promote --retry-blocked</code>
+retries them, for example after <code>cy topic add</code>. A settled capture is never
+pending again, so every run is idempotent.</p>
+<h2 id="4-when-promotion-runs-no-agent-polling"><a class="header" href="#4-when-promotion-runs-no-agent-polling">4. When promotion runs (no agent polling)</a></h2>
+<div class="table-wrapper"><table><thead><tr><th>Trigger</th><th>Mechanism</th></tr></thead><tbody>
+<tr><td>A capture lands</td><td>chaski <code>trigger: changes</code> emitter (<code>config/chaski/memory-promotion.emitters.yaml</code>). chaski follows quipu's <code>/changes</code>. The adapter <code>cy promote adapter</code> subscribes to <code>kindHint</code>, <code>promotedTo</code>, <code>promotionBlocked</code> and <code>duplicateOf</code> in the inferred plane, so the adapter runs only when one of those changes. A pending capture is verdict <code>PENDING</code> (<code>baseline_emits</code>). The command sink runs <code>cy promote --event</code>, which promotes that one capture, exits 0 as the receipt, and is idempotent on redelivery.</td></tr>
+<tr><td>Session end</td><td><code>cy hook session-end</code> starts a detached <code>cy promote --session &lt;id&gt;</code></td></tr>
+<tr><td>Schedule</td><td>the emitter's <code>PT24H</code> catalogue reconciliation re-discovers any pending capture a missed change left behind</td></tr>
+<tr><td>On demand</td><td><code>cy promote</code></td></tr>
+</tbody></table>
+</div>
+<p>No agent is woken by any of these. The event receiver is code. The design's
+"every 150 tool calls" trigger is dropped: the change feed already reacts per
+capture.</p>
+<h2 id="5-the-extractor-hook-off-by-default-never-claude"><a class="header" href="#5-the-extractor-hook-off-by-default-never-claude">5. The extractor hook (OFF by default; never Claude)</a></h2>
+<p>Promotion of free-prose rulings needs judgement, and the deterministic rules
+do not try it. A configured extractor (<code>"extractor": {"argv": [...]}</code> in
+<code>capture.json</code>) is called only for a capture whose deterministic fill is
+blocked or incomplete. It gets <code>{capture, kind, text, missing, partial, entities}</code> on stdin and answers <code>{entity, args}</code>. Its answer only ever becomes
+a <code>suggestedCall</code> marked <code>suggested by extractor (inferred)</code>. It never
+records.</p>
+<p><code>CAMAYOC_PROMOTE_EXTRACT=0</code> disables it even when it is configured. An argv
+that names <code>claude</code> or <code>anthropic</code> is refused, and <code>ANTHROPIC_*</code>/<code>CLAUDE*</code>
+variables are stripped from its environment. Automation and benchmarks never
+spend Claude, so use codex or a local model.</p>
+<h2 id="6-not-done-here"><a class="header" href="#6-not-done-here">6. Not done here</a></h2>
+<ul>
+<li>Importing the 34 legacy <code>stiwi-ruling*</code> episodes as captures belongs to the
+migration (§6, <code>cy import-memory</code>). Once imported, they promote through
+this same path.</li>
+<li>The memory-file redirect (gshu.1) and the stop check (gshu.3) are producers
+that call <code>cy note</code> with <code>captureSource</code> file-redirect or stop-check. They
+are wired in their own items.</li>
+<li>Production use needs the gshu.12 schema proposal (plane graphs, terms). No
+quipu change is required for capture or promotion.</li>
+</ul>
+<div style="break-before: page; page-break-before: always;"></div><h1 id="search-context-admission"><a class="header" href="#search-context-admission">Search context admission</a></h1>
+<p><strong>Status: implemented in the entity-link consumer; server and installed arrival
+must be verified separately.</strong> Camayoc has no search-based <code>retrieve</code> command;
+<code>retrieve_metric.py</code> concerns cost accounting. <code>entity_link.py</code> is the search
+consumer covered here.</p>
+<p>Entity linking now requires Quipu's <code>quipu-context/v1</code> decision. Diagnostic
+<code>results</code> never enter Jev's choices. Explicit insufficient context renders
+<code>NO CONTEXT</code> and asks no model. An unsupported or missing contract, malformed
+response, contradictory admission, or failed request is <code>UNKNOWN</code>, counted
+apart from a successful abstention. It must not be read as zero entities.</p>
+<p>A positive decision consumes only <code>context_results</code>, checking finite raw
+<code>similarity</code> against the declared floor (at least the provisional 0.52). Ranking
+or fusion scores cannot substitute. Subject/identifier and term coverage are
+checked by the server; a high score alone never admits context. Source and valid
+time remain attached to search evidence; admission is not verification of a
+current cause. The existing entity filter, interleaving, self exclusion, pool
+cap, inference quarantine and Jev none-of-these option remain in force.</p>
+<p>Consumer validation requires a finite declared floor in <code>[0.52, 1]</code> before
+accepting either CONTEXT or NO CONTEXT. A lower, missing or malformed floor
+is UNKNOWN in these consumers, even when the server reports no context.</p>
+<p>Deploy the server contract first, then the consumer. Older servers intentionally
+produce UNKNOWN in the new consumer. Rollback uses an ordinary reviewed source
+revert; preserve work-item links and evidence. No runtime activation, inference
+campaign or corpus evaluation is implied by source tests.</p>
 <div style="break-before: page; page-break-before: always;"></div><h1 id="design-the-bootstrap-ontology--the-upper-vocabulary-every-domain-imports"><a class="header" href="#design-the-bootstrap-ontology--the-upper-vocabulary-every-domain-imports">Design: The Bootstrap Ontology — the upper vocabulary every domain imports</a></h1>
 <blockquote>
 <p><strong>Implementation status (2026-08-22):</strong> ✅ <strong>Built, the way this document
@@ -4706,8 +5554,11 @@ a corpus with a silent one is not, and the paper's own thesis is that a claim
 must name what would falsify it.</p>
 <h2 id="5-evaluation--and-its-honest-state"><a class="header" href="#5-evaluation--and-its-honest-state">5. Evaluation — and its honest state</a></h2>
 <p><strong>Methodology: competency questions, which are the standard for ontology work.</strong>
-The suite is 91 questions across six slices, machine-readable and watermarked
-(<code>sha256:65bc4c5ad3d84752</code>, <code>just competency-list</code>). The suite sets its own bar:
+As of 2026-11-28, the suite is 124 questions across eleven slices,
+machine-readable and watermarked (<code>sha256:f752e8ed721a8917</code>,
+<code>just competency-list</code>). Suite-wide coverage is 44 stored, 33 expressible and
+unwritten, and 47 competency gaps (<code>just query-coverage</code>); the library holds
+67 stored query files. The suite sets its own bar:
 <em>every question must eventually run as a named stored query.</em></p>
 <p><strong>Coverage of the verification-and-liveness slice: 16 of 19 (<code>Partial</code>).</strong>
 Reported per question by <code>scripts/query_coverage.py</code> (<code>just query-coverage</code>),
@@ -4882,6 +5733,9 @@ not (see §6). Quarantined inference itself is built and claimable; this line
 said otherwise until 2026-09-05.</li>
 </ul>
 <div style="break-before: page; page-break-before: always;"></div><h1 id="the-implemented-set--what-the-paper-may-claim"><a class="header" href="#the-implemented-set--what-the-paper-may-claim">The implemented set — what the paper may claim</a></h1>
+<p>Current suite snapshot (2026-11-28): <strong>44/124 stored</strong> across eleven slices,
+<strong>33 unwritten</strong> and <strong>47 competency gaps</strong> (<code>just query-coverage</code>), with
+<strong>67 query files</strong> in <code>queries/</code>. The dated audit counts below are historical.</p>
 <blockquote>
 <p><strong>Implementation status (2026-08-25):</strong> ✅ <strong>Current — re-measured.</strong> Every
 row below was measured against this repo on this date, with the grep or file

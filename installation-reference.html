@@ -1,0 +1,495 @@
+<!DOCTYPE HTML>
+<html lang="en" class="coal sidebar-visible" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>Installation reference - camayoc</title>
+
+
+        <!-- Custom HTML head -->
+
+        <meta name="description" content="Governed memory for agents: what the knots mean, and how knowledge earns its way into the graph">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="favicon.svg">
+        <link rel="shortcut icon" href="favicon.png">
+        <link rel="stylesheet" href="css/variables.css">
+        <link rel="stylesheet" href="css/general.css">
+        <link rel="stylesheet" href="css/chrome.css">
+        <link rel="stylesheet" href="css/print.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="FontAwesome/css/font-awesome.css">
+        <link rel="stylesheet" href="fonts/fonts.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" id="highlight-css" href="highlight.css">
+        <link rel="stylesheet" id="tomorrow-night-css" href="tomorrow-night.css">
+        <link rel="stylesheet" id="ayu-highlight-css" href="ayu-highlight.css">
+
+        <!-- Custom theme stylesheets -->
+        <link rel="stylesheet" href="custom/css/custom.css">
+
+
+        <!-- Provide site root and default themes to javascript -->
+        <script>
+            const path_to_root = "";
+            const default_light_theme = "coal";
+            const default_dark_theme = "coal";
+            window.path_to_searchindex_js = "searchindex.js";
+        </script>
+        <!-- Start loading toc.js asap -->
+        <script src="toc.js"></script>
+    </head>
+    <body>
+    <div id="mdbook-help-container">
+        <div id="mdbook-help-popup">
+            <h2 class="mdbook-help-title">Keyboard shortcuts</h2>
+            <div>
+                <p>Press <kbd>←</kbd> or <kbd>→</kbd> to navigate between chapters</p>
+                <p>Press <kbd>S</kbd> or <kbd>/</kbd> to search in the book</p>
+                <p>Press <kbd>?</kbd> to show this help</p>
+                <p>Press <kbd>Esc</kbd> to hide this help</p>
+            </div>
+        </div>
+    </div>
+    <div id="body-container">
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                let theme = localStorage.getItem('mdbook-theme');
+                let sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            const default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? default_dark_theme : default_light_theme;
+            let theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            const html = document.documentElement;
+            html.classList.remove('coal')
+            html.classList.add(theme);
+            html.classList.add("js");
+        </script>
+
+        <input type="checkbox" id="sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            let sidebar = null;
+            const sidebar_toggle = document.getElementById("sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+                sidebar_toggle.checked = false;
+            }
+            if (sidebar === 'visible') {
+                sidebar_toggle.checked = true;
+            } else {
+                html.classList.remove('sidebar-visible');
+            }
+        </script>
+
+        <nav id="sidebar" class="sidebar" aria-label="Table of contents">
+            <!-- populated by js -->
+            <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
+            <noscript>
+                <iframe class="sidebar-iframe-outer" src="toc.html"></iframe>
+            </noscript>
+            <div id="sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <div id="page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                <div id="menu-bar-hover-placeholder"></div>
+                <div id="menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="sidebar-toggle" class="icon-button" for="sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="sidebar">
+                            <i class="fa fa-bars"></i>
+                        </label>
+                        <button id="theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="theme-list">
+                            <i class="fa fa-paint-brush"></i>
+                        </button>
+                        <ul id="theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="default_theme">Auto</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="ayu">Ayu</button></li>
+                        </ul>
+                        <button id="search-toggle" class="icon-button" type="button" title="Search (`/`)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="/ s" aria-controls="searchbar">
+                            <i class="fa fa-search"></i>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">camayoc</h1>
+
+                    <div class="right-buttons">
+                        <a href="print.html" title="Print this book" aria-label="Print this book">
+                            <i id="print-button" class="fa fa-print"></i>
+                        </a>
+                        <a href="https://github.com/intigraph/camayoc" title="Git repository" aria-label="Git repository">
+                            <i id="git-repository-button" class="fa fa-github"></i>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="search-wrapper" class="hidden">
+                    <form id="searchbar-outer" class="searchbar-outer">
+                        <div class="search-wrapper">
+                            <input type="search" id="searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="searchresults-outer" aria-describedby="searchresults-header">
+                            <div class="spinner-wrapper">
+                                <i class="fa fa-spinner fa-spin"></i>
+                            </div>
+                        </div>
+                    </form>
+                    <div id="searchresults-outer" class="searchresults-outer hidden">
+                        <div id="searchresults-header" class="searchresults-header"></div>
+                        <ul id="searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="content" class="content">
+                    <main>
+                        <p align="center">
+  <img src="https://raw.githubusercontent.com/intigraph/camayoc/main/assets/logo.svg" width="200" alt="Camayoc logo — loose gray strands enter from the left, the keeper's yupana counting board hangs from the main cord at center, and ordered, colored, knotted quipu pendants emerge on the right"/>
+</p>
+<h1 align="center">camayoc</h1>
+<p align="center">
+  <em>🧶 Agents that check what was already decided, and record new decisions with how they know</em>
+</p>
+<p align="center">
+  <a href="https://github.com/intigraph/camayoc/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache-2.0"/></a>
+  <a href="https://github.com/intigraph/camayoc/actions/workflows/ci.yml"><img src="https://github.com/intigraph/camayoc/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
+  <a href="https://github.com/intigraph/tambo"><img src="https://img.shields.io/badge/stack-quipu-8B5E3C.svg" alt="Part of the tambo stack"/></a>
+</p>
+<p><a href="https://github.com/intigraph/camayoc/blob/main/docs/demos/bootstrap-v0.1.2/README.md">Watch the 90-second native bootstrap recording</a>.</p>
+<p><strong>Camayoc gives AI coding agents a governed memory: a starter vocabulary for
+work, decisions and outcomes, loaded into a <a href="https://github.com/scbrown/quipu">quipu</a>
+knowledge graph that refuses any record that does not say how it was learned
+(observed, declared or inferred).</strong> It is for teams whose agents keep
+re-deciding things a past session already settled. It comes as a Claude Code
+plugin (a skill, a session-start status hook and a bootstrap command), and as
+plain scripts any agent that speaks HTTP can use.</p>
+<p>The <em>quipucamayoc</em> was the Inca official who kept the quipus and certified what
+was read back out of them.</p>
+<h2 id="why-you-would-want-it"><a class="header" href="#why-you-would-want-it">Why you would want it</a></h2>
+<ul>
+<li><strong>Agents ask before they re-decide.</strong> The skill has them query what was
+already decided, and why, before choosing again.</li>
+<li><strong>Every fact says how it was learned.</strong> A record without an honest
+<code>observed</code> / <code>declared</code> / <code>inferred</code> tag is refused at write, so a guess
+cannot pass as an observation.</li>
+<li><strong>It proves its own gate.</strong> Bootstrap sends records that must be refused and
+fails loudly if the store accepts one.</li>
+</ul>
+<p>The long form (its place in the stack, what runs today, what it deliberately is
+not): <a href="https://intigraph.github.io/camayoc/why-camayoc.html">Why camayoc</a>.</p>
+<h2 id="install"><a class="header" href="#install">Install</a></h2>
+<p>As a Claude Code plugin, in Claude Code:</p>
+<pre><code class="language-text">/plugin marketplace add intigraph/camayoc
+/plugin install camayoc@camayoc
+</code></pre>
+<p>From a shell, for any other agent or for scripts:</p>
+<pre><code class="language-bash">git clone --depth 1 https://github.com/intigraph/camayoc
+</code></pre>
+<p>There is nothing else to install first: bootstrap brings its own quipu.</p>
+<h2 id="first-success-in-three-commands"><a class="header" href="#first-success-in-three-commands">First success in three commands</a></h2>
+<p>From an empty directory, bootstrap a governed memory and watch it prove its gate:</p>
+<pre><code class="language-bash">git clone -q --depth 1 https://github.com/intigraph/camayoc
+QUIPU_SERVER=http://127.0.0.1:3030 bash camayoc/scripts/bootstrap.sh &gt; bootstrap.log 2&gt;&amp;1
+grep -E '^(ontology|shapes|gate: PROVEN — an untagged|camayoc:)' bootstrap.log
+</code></pre>
+<pre><code class="language-text">ontology: loaded (core.ttl)
+shapes: loaded (camayoc-core)
+gate: PROVEN — an untagged Decision refused, as it must be.
+camayoc: governed memory ready. Query first; record at the moment; tag honestly.
+</code></pre>
+<p>With no quipu on your machine, bootstrap downloaded one (sha256-checked),
+started it, loaded the vocabulary and shapes, and then tried to write a
+Decision with no provenance tag. The store refused it. That refusal is the
+guarantee everything else rests on. Stop the server with
+<code>kill "$(cat .quipu/server.pid)"</code>; the full log is in <code>bootstrap.log</code>.</p>
+<h2 id="on-your-own-data"><a class="header" href="#on-your-own-data">On your own data</a></h2>
+<div class="table-wrapper"><table><thead><tr><th>you want to</th><th>run</th></tr></thead><tbody>
+<tr><td>check whether a question is covered by the competency suite</td><td><code>python3 camayoc/scripts/competency.py "&lt;question&gt;"</code></td></tr>
+<tr><td>map a question to a stored query with Jev (needs a TypeSafe key)</td><td><code>python3 camayoc/scripts/competency.py --map "&lt;question&gt;"</code></td></tr>
+<tr><td>preview an advisory ordered-rubric benchmark without a key</td><td><code>just jev-bench bench/ordinal/na-htm.jsonl --slot ordinal</code> (<a href="https://github.com/intigraph/camayoc/blob/main/bench/ordinal/README.md">pilot and replay</a>)</td></tr>
+<tr><td>see which competency questions have a stored query</td><td><code>python3 camayoc/scripts/query_coverage.py</code></td></tr>
+<tr><td>check a proposal against decisions already made</td><td><code>python3 camayoc/scripts/settled_decisions.py "&lt;proposal&gt;" --declared &lt;file&gt;</code></td></tr>
+<tr><td>see the quarantine planes and their labels</td><td><code>python3 camayoc/scripts/planes.py status</code></td></tr>
+</tbody></table>
+</div>
+<p>Every script: <a href="https://intigraph.github.io/camayoc/reference.html">Reference</a>.</p>
+<h2 id="wire-it-into-your-agent"><a class="header" href="#wire-it-into-your-agent">Wire it into your agent</a></h2>
+<p>With the plugin installed, run this once in Claude Code:</p>
+<pre><code class="language-text">/camayoc:bootstrap
+</code></pre>
+<p>It does what the shell bootstrap does, then offers the rest of the stack.
+From then on every session opens with a memory status line (<code>ACTIVE</code>,
+<code>reachable but gate not proven</code>, or <code>unreachable</code>), and the skill teaches the
+agent to query first, record at the moment, and tag honestly. Without the
+plugin, <code>bash camayoc/scripts/bootstrap.sh --with-claude-hooks</code> adds the same
+status hook to <code>.claude/settings.json</code>. The plugin also declares a <code>jev</code> MCP
+server for typed decisions. Details: <a href="https://intigraph.github.io/camayoc/agents.html">Using it with agents</a>.</p>
+<h3 id="agent-memory-cli-camayoc-alias-cy"><a class="header" href="#agent-memory-cli-camayoc-alias-cy">Agent-memory CLI (<code>camayoc</code>, alias <code>cy</code>)</a></h3>
+<p>One purpose-built command per memory entity (Decision, Directive, Preference,
+Handoff, Reference), generated from <code>shapes/agent-memory.shapes.ttl</code>
+(<a href="design/agent-memory-entities.html">design</a>). It needs only the Python standard
+library and is installed with:</p>
+<pre><code class="language-bash">uv tool install git+https://github.com/intigraph/camayoc
+</code></pre>
+<p>This installs <code>camayoc</code> and <code>cy</code> (the same entry point). <code>cy prime</code> prints
+the agent primer and live state, <code>cy record &lt;entity&gt; --help</code> lists the flags
+taken from the shape, and <code>cy recall &lt;entity&gt;</code> runs the recall stored queries.
+Writes go to <code>$QUIPU_SERVER</code> (default <code>http://localhost:3030</code>) with the bearer
+from <code>QUIPU_AUTH_TOKEN</code>, then <code>QUIPU_AUTH_TOKEN_FILE</code>, then
+<code>~/.config/quipu/token</code>. The bearer is never printed. The target store needs
+the agent-memory shapes and the registered planes (<code>scripts/planes.py ensure</code>).
+When Quipu is unreachable, a record is queued under
+<code>$XDG_STATE_HOME/camayoc/</code> and <code>cy flush</code> replays it.</p>
+<h4 id="memory-file-redirect-hook-off-by-default"><a class="header" href="#memory-file-redirect-hook-off-by-default">Memory-file redirect hook (off by default)</a></h4>
+<p><code>cy hook memory-redirect</code> is a <code>PreToolUse</code> hook for writes to
+<code>~/.claude/projects/*/memory/*</code> (or <code>$CLAUDE_CONFIG_DIR/projects/*/memory/*</code>),
+every file in the directory, including <code>MEMORY.md</code>. A lookalike path anywhere
+else, such as a test fixture, is never touched. Nothing enables it on install. Tambo wires it into Claude Code
+(<code>Write|Edit|MultiEdit</code>) or Codex (<code>apply_patch</code>) only when you ask, and it
+never runs as part of the camayoc plugin's own hooks.</p>
+<div class="table-wrapper"><table><thead><tr><th>Mode</th><th>What the hook does</th></tr></thead><tbody>
+<tr><td><code>copy</code> (the default once wired)</td><td>Lets the write through. A detached worker waits for the file to land, maps its frontmatter and body to one entity, and records it with the same code as <code>cy record</code>. The worker queues the record when Quipu is unreachable. The agent is never held, and the hook exits 0.</td></tr>
+<tr><td><code>block</code></td><td>Refuses the write (exit 2) and names the exact <code>cy record &lt;entity&gt; ...</code> call to run instead.</td></tr>
+<tr><td><code>off</code></td><td>Does nothing.</td></tr>
+</tbody></table>
+</div>
+<p><code>CAMAYOC_MEMORY_REDIRECT=off|copy|block</code> overrides <code>--mode</code>, so you can switch
+the hook off without editing harness settings. <code>--person &lt;IRI&gt;</code> (or
+<code>CAMAYOC_PERSON</code>) names whoever issues the rulings and preferences recorded in
+the files.</p>
+<p>The mapping is deterministic. An explicit <code>camayoc:</code> block in the frontmatter
+(at the top level or under <code>metadata</code>) wins: it holds <code>entity:</code> plus field
+names from <code>cy record &lt;entity&gt; --help</code>. Without one, the worker picks the
+entity in this order:</p>
+<ol>
+<li>A file named <code>handoff*</code> is a Handoff.</li>
+<li>Frontmatter type <code>user</code> is a Preference.</li>
+<li>Frontmatter type <code>reference</code> is a Reference.</li>
+<li>A directive cue (DIRECTIVE, standing order, never or always) is a Directive.</li>
+<li>A ruling cue (ruled, decided or chose) is a Decision.</li>
+<li>A project file with a URL or a backticked command is a Reference.</li>
+<li>Otherwise <code>feedback</code> is a Directive and everything else is a Decision.</li>
+</ol>
+<p>The topic is the file's <code>name</code>. It must be a registered topic, or the record
+is refused with the <code>cy topic add</code> call. A field the worker cannot derive is
+left out, so cy refuses with the shape's plain-word message.</p>
+<p>Every event goes to <code>$XDG_STATE_HOME/camayoc/memory-redirect.jsonl</code> as one
+line: <code>fired</code>, <code>recorded</code>, <code>queued</code>, <code>refused</code>, <code>skipped</code> or <code>error</code>. Each line
+holds the path, the entity and cy's outcome lines, and never the file's text.
+A value that trips a secret rule is refused, and it is redacted from block
+mode's suggested command.</p>
+<h3 id="typed-decisions-with-jev-mcp"><a class="header" href="#typed-decisions-with-jev-mcp">Typed decisions with jev-mcp</a></h3>
+<p>The plugin registers the stdio server in
+<a href="https://github.com/intigraph/camayoc/blob/main/scripts/jev_mcp.py">scripts/jev_mcp.py</a>. It exposes these tools:</p>
+<div class="table-wrapper"><table><thead><tr><th>Tool</th><th>Input and result</th></tr></thead><tbody>
+<tr><td><code>jev_noul</code></td><td><code>state</code>, <code>instructions</code>; returns a yes/no probability. Optional <code>true</code> and <code>false</code> describe the criteria.</td></tr>
+<tr><td><code>jev_choice</code></td><td><code>state</code>, <code>instructions</code>, <code>criteria</code> (option ID to text); returns a choice and probabilities.</td></tr>
+<tr><td><code>jev_score</code></td><td><code>state</code>, <code>instructions</code>, <code>levels</code> (2–10 ordered strings); returns an ordered-level score.</td></tr>
+<tr><td><code>map_question</code></td><td><code>question</code>; reports a competency-question match and its stored-query coverage, or <code>abstained</code> / <code>human_reads</code>.</td></tr>
+<tr><td><code>jev_dry_run</code></td><td><code>kind</code> (<code>noul</code>, <code>choice</code> or <code>score</code>) and that tool's inputs; returns the request without sending it.</td></tr>
+</tbody></table>
+</div>
+<p>For an agent that reads <code>.mcp.json</code>, register the server directly:</p>
+<pre><code class="language-json">{
+  "mcpServers": {
+    "jev": {
+      "command": "python3",
+      "args": ["/path/to/camayoc/scripts/jev_mcp.py"]
+    }
+  }
+}
+</code></pre>
+<p>Live calls use <code>TYPESAFE_API_KEY</code>, then the file named by
+<code>TYPESAFE_API_KEY_FILE</code>, then the default in
+<a href="https://github.com/intigraph/camayoc/blob/main/scripts/jev.py"><code>jev.resolve_key</code></a>. Keep a key file private (<code>0600</code>);
+do not put a key in the registration file. Dry runs need no key. A missing
+or malformed key produces a readable tool error, with no lexical fallback.</p>
+<p>Choice adds a none-of-these option by default and reports <code>chose_none</code>;
+setting <code>none_text</code> to <code>""</code> deliberately removes that escape hatch.
+Treat decisions as <strong>inferred</strong>, retain their request, usage and model, and
+check confidence before acting. The server does not retry failed calls.
+Usage is logged to <code>JEV_USAGE_LOG</code>, otherwise
+<code>SHANTY_ROOT/jev-usage.jsonl</code>, otherwise the local state path declared in
+<code>scripts/jev_mcp.py</code>. Logging failure does not retry a decision.</p>
+<h2 id="deployment-events"><a class="header" href="#deployment-events">Deployment events</a></h2>
+<p>Camayoc records deployments from the tools that make them, as CDEvents mapped
+to <code>DeploymentEvent</code>. Each emitter reports what the tool itself says
+happened, including failures that a surrounding job reports as green.</p>
+<div class="table-wrapper"><table><thead><tr><th>Tool</th><th>How</th><th>Standard</th></tr></thead><tbody>
+<tr><td>GitHub or Forgejo Actions</td><td><a href="https://github.com/intigraph/camayoc/blob/main/actions/deployment-event/README.md">reusable Action</a></td><td>CDEvents <code>pipelineRun.finished</code></td></tr>
+<tr><td>Ansible</td><td><a href="https://github.com/intigraph/camayoc/blob/main/emitters/ansible/README.md">callback plugin</a></td><td>CDEvents <code>pipelineRun.finished</code>, one per host</td></tr>
+<tr><td>Terraform</td><td><a href="https://github.com/intigraph/camayoc/blob/main/emitters/terraform/README.md"><code>apply -json</code> wrapper</a></td><td>CDEvents <code>pipelineRun.finished</code></td></tr>
+</tbody></table>
+</div>
+<h2 id="before-you-start"><a class="header" href="#before-you-start">Before you start</a></h2>
+<p><strong>Platforms.</strong> Bootstrap downloads a quipu release on Linux x86_64. On other
+platforms it builds quipu with <code>cargo</code>, or uses a <code>quipu-server</code> already on
+your <code>PATH</code>. The scripts need <code>bash</code>, <code>curl</code> and <code>python3</code>.</p>
+<p><strong>Exit codes.</strong> Bootstrap exits 1 if nothing could be installed, 2 if the store
+accepted a record it must refuse, and 3 if no verdict could be reached. See
+<a href="https://intigraph.github.io/camayoc/getting-started.html#when-something-fails">Getting started</a>.</p>
+<h2 id="whats-next"><a class="header" href="#whats-next">What's next</a></h2>
+<ul>
+<li><a href="https://intigraph.github.io/camayoc/">The camayoc book</a>: getting started, agents, reference and the design notes, in reading order</li>
+<li><a href="https://intigraph.github.io/camayoc/docs-map.html">Docs map</a>: every document in this repository, routed</li>
+<li><a href="https://intigraph.github.io/camayoc/design/ingress.html">Ingress</a>: how knowledge earns its way into the graph</li>
+</ul>
+<h2 id="-the-stack"><a class="header" href="#-the-stack">🧺 The stack</a></h2>
+<p>Tambo installs these together and proves each one works; every tool also stands alone.</p>
+<h2 id="contributing"><a class="header" href="#contributing">Contributing</a></h2>
+<pre><code class="language-bash">just test
+just check   # the local quality gate
+</code></pre>
+<h2 id="-license"><a class="header" href="#-license">📜 License</a></h2>
+<p><a href="https://github.com/intigraph/camayoc/blob/main/LICENSE">Apache-2.0</a></p>
+<h3 id="incremental-verdict-adapters"><a class="header" href="#incremental-verdict-adapters">Incremental verdict adapters</a></h3>
+<p><code>blocked_by.py</code> and <code>review_due.py</code> also accept <code>--describe</code> and <code>--changes</code>
+for Chaski's incremental protocol. <code>--describe</code> prints watched predicates, type
+IRIs and trusted planes without querying the store. <code>--changes</code> consumes one
+JSON request with <code>now</code> and either <code>discover: true</code>, <code>route: [fact changes]</code>, or
+<code>items: [local keys]</code>. Responses carry protocol <code>version: 1</code> and respectively
+<code>items</code>, <code>items</code>, or <code>scope</code>/<code>records</code>/<code>next_checks</code>.</p>
+<p>Routing follows changed observations to their WorkItems, then reverse blocker
+edges to dependent work. Review routing follows verification links, including
+retracted <code>old_value</code> links. Existing graph-plane and legacy/public vocabulary
+rules apply unchanged. Discovery reads the candidate catalogue only; Chaski
+queues bounded evaluation batches instead of scanning verdicts in one process.
+The command budgets graph reads at eight per second and caches identical reads
+within a request. The ordinary full-evaluation CLI remains the parity oracle.</p>
+<p>Any <code>--changes</code> request may carry <code>budget: {"max_requests": k}</code> (an integer of
+at least 1). The adapter counts every request it sends to the store and
+refuses request k+1 before sending it: the process exits 3 with no output
+rather than exceed the cap. Every response carries
+<code>cost: {"quipu_requests": n}</code>, the exact count, with or without a budget.</p>
+<p>Discovery can also be paged at or after a watermark:
+<code>{"discover": true, "now": t, "as_of_tx": W, "cursor": null, "budget": {...}}</code>
+returns <code>items</code> plus either an opaque <code>next_cursor</code> or <code>complete: true</code>. Pages
+read current state (a time at or after <code>W</code>), not a pinned transaction: pinned
+reads were measured to exceed the query timeout. The consumer replays changes
+from <code>W</code>, so an item that changes during paging still reaches it, and an
+unchanged item appears exactly once across the pages of one run. A page ends early at the last fully
+processed key when the budget is spent; a call that cannot finish even one
+unit within its budget fails instead. Without <code>as_of_tx</code>, discovery answers in
+one response as before. <code>--describe</code> declares <code>budget_cap: 1</code> and
+<code>reconcile_contract: 1</code>: any item whose evaluation at a later snapshot would be
+actionable, or would change a tracked verdict, is returned by discovery at
+that snapshot or is already tracked by the consumer. The directive adapters
+(<code>directive_edges.py adapter</code> and <code>lapse-adapter</code>) follow the same protocol.</p>
+<p>Future review ages and date blockers supply exact deadlines. Only external
+probes and arbitrary resolution queries retain individual 15-minute checks,
+because their dependencies cannot be enumerated from graph changes. Missing
+facts and unanchored ages remain UNKNOWN and await a relevant change; they do
+not cause a repeated population scan. Transport failures fail the invocation,
+so the consumer retains pending work. This protocol performs no graph writes.</p>
+<h3 id="reflection-cycle-and-lane-expiry"><a class="header" href="#reflection-cycle-and-lane-expiry">Reflection cycle and lane expiry</a></h3>
+<p>Tracker ingress classifies a <code>dream-cycle</code> label as <code>DreamCycle</code>. Its ordinary
+idle limit follows tracker activity. A crew cycle also has the <code>dream</code> label and
+the controller's <code>DREAM consolidate:</code> or <code>DREAM propose:</code> title. Its creation records an immutable
+observation of the reflection lane, typed <code>Service</code>, with kind <code>DreamLane</code> and a
+12-hour idle limit. The lane clock uses cycle creation time; later comments,
+completion, retries and out-of-order ingress cannot postpone or rewind it.</p>
+<p>The existing change adapter subscribes to kind changes, observations and age
+attributes. Persisted deadlines drive lapses without adding a periodic scanner.
+Review verdicts carry a unique kind as receiver context; ambiguous kinds omit it
+and retain the receiver's ordinary policy. Routing severity belongs to reviewed
+receiver configuration. Load the expanded core shape set before enabling ingress
+that writes <code>DreamLane</code>; this feature adds a kind value, not a new RDF class.</p>
+<p>Lane signals measure absence of cycle creation, not successful completion or
+available capacity. Shantytown retains its capacity gates and rotates past stale
+queued cycles; this projection never closes a claimed item or starts a crew pane.</p>
+<h3 id="read-shedding-retries"><a class="header" href="#read-shedding-retries">Read shedding retries</a></h3>
+<p><code>cy</code> retries safe Quipu reads (<code>/query</code>, <code>/ask</code>, <code>/resolve</code>, <code>/health</code>) only
+when HTTP 429 explicitly says <code>code: read_not_started</code> and <code>read_started: false</code>
+and supplies a valid <code>Retry-After</code> of at most 30 seconds. It makes at most three
+attempts within the original request timeout (and any earlier replay deadline).
+An excessive delay or exhausted budget fails explicitly. Other errors and all
+writes retain their existing behavior; writes are never replayed by this policy.</p>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="getting-started.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <i class="fa fa-angle-left"></i>
+                            </a>
+
+                            <a rel="next prefetch" href="offline-memory.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <i class="fa fa-angle-right"></i>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="getting-started.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <i class="fa fa-angle-left"></i>
+                    </a>
+
+                    <a rel="next prefetch" href="offline-memory.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <i class="fa fa-angle-right"></i>
+                    </a>
+            </nav>
+
+        </div>
+
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="elasticlunr.min.js"></script>
+        <script src="mark.min.js"></script>
+        <script src="searcher.js"></script>
+
+        <script src="clipboard.min.js"></script>
+        <script src="highlight.js"></script>
+        <script src="book.js"></script>
+
+        <!-- Custom JS scripts -->
+
+
+
+    </div>
+    </body>
+</html>
