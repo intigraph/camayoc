@@ -408,6 +408,37 @@ this projection. The catalogue uses the
 <p>The metrics publisher recognizes inferred-token and API-equivalent metric names
 as parser-session samples. Install that companion publisher before enabling new
 rendered samples; recognition does not itself emit prices or establish a scrape.</p>
+<h2 id="bounded-workitem-reader"><a class="header" href="#bounded-workitem-reader">Bounded WorkItem reader</a></h2>
+<p>Status: reader source only; administrator admission, consumer wiring and live
+acceptance remain separate gates.</p>
+<p><code>python3 scripts/read_work_cost.py ITEM</code> reads existing canonical WorkItem and
+UsageRecord facts. It does not parse another transcript, publish a snapshot,
+promote facts or store prices. The reader is off unless
+<code>CAMAYOC_WORK_COST_READER=1</code>; it also requires its own explicit
+<code>read_work_cost.py</code> grant for <code>read:crew:records</code> in the administrator-maintained
+authority file. The publisher's grant never authorizes this reader. Operators
+activate it only after reviewing the implementation and isolation controls.</p>
+<p>One request selects one exact item from the explicit observed records graph.
+The existing transport supplies a fifteen-second timeout. Results are bounded
+to 1,000 rows plus an overflow witness and 256 KiB of response bytes. Overflow,
+failed queries, conflicting request identities and missing item evidence return
+UNKNOWN with no total. Identical request identities count once. Missing token
+components remain null; they are never filled with zero. Records retain session,
+model and harness, with rolled-up token counts for this published subset.</p>
+<p>Successful reads say PARTIAL: neither the absence of unattributed usage nor
+lifetime coverage can be established from an item-scoped query. USD remains null
+because observed token facts do not supply the complete pricing modifiers or an
+independent account allocation. This is a consumer seam for Seeds and Rikuy;
+those consumers and administrator activation are not enabled by this source
+change. Rollback disables the environment opt-in and retains all existing facts.</p>
+<p>This first slice covers the legacy whole-session publisher's static observed
+graph only. Generation-owned sessions live in separately selected generation
+graphs and must pass the existing <code>usage_generation_reader.consume</code> manifest,
+digest and complete-set validation. This adapter does not union those graphs,
+fall back to retired generations or treat missing generation coverage as zero.
+Its output states the legacy publication profile and UNKNOWN generation
+coverage explicitly. Cross-profile aggregation remains a consumer integration
+step, using that existing generation validator.</p>
 
                     </main>
 
