@@ -242,7 +242,8 @@ class MappingTests(unittest.TestCase):
         # production. They carry no modelled fact, so the mapping records the
         # decision to acknowledge them without a write.
         mapping, _ = gi.load_mapping()
-        for event, actions in {"pull_request": ["labeled", "unlabeled", "enqueued", "dequeued"],
+        for event, actions in {"pull_request": ["labeled", "unlabeled", "enqueued", "dequeued",
+                                                  "auto_merge_enabled", "auto_merge_disabled"],
                                "release": ["created"]}.items():
             self.assertEqual(actions, mapping["events"][event]["ignored"])
             for action in actions:
@@ -255,10 +256,11 @@ class MappingTests(unittest.TestCase):
         # Through the drain: settled 'ignored', nothing written, not retried.
         spool = gi.Spool(":memory:")
         rec = delivery("pull_request.closed")
-        rec["body"]["action"] = "labeled"
-        spool.add("lb", "pull_request", rec["body"])
+        for action in mapping["events"]["pull_request"]["ignored"]:
+            rec["body"]["action"] = action
+            spool.add(action, "pull_request", rec["body"])
         writer = Collect()
-        self.assertEqual({"ignored": 1}, gi.drain_once(spool, actor="t", writer=writer))
+        self.assertEqual({"ignored": 6}, gi.drain_once(spool, actor="t", writer=writer))
         self.assertEqual([], writer.bodies)
 
     def test_legacy_node_ids_are_hashed_not_sanitized(self):
@@ -1467,8 +1469,8 @@ class SpoolPrivacyTests(unittest.TestCase):
         self.assertEqual(sorted(no_repo(b) for b in raw), sorted(no_repo(b) for b in writer.bodies))
         self.assertEqual(1, sum(n["type"] == "GitHubRepository" for b in writer.bodies for n in b["nodes"]))
 
-    def test_retention_is_short(self):
-        self.assertLessEqual(gi.RETAIN_DAYS, 2)
+    def test_retention_covers_investigation(self):
+        self.assertGreaterEqual(gi.RETAIN_DAYS, 14)
         spool = gi.Spool(":memory:")
         spool.add("d1", "push", delivery("push")["body"], now=0)
         gi.drain_once(spool, actor="t", writer=Collect(), now=1)
