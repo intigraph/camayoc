@@ -17,7 +17,7 @@
 [Watch the 90-second native bootstrap recording](https://github.com/intigraph/camayoc/blob/main/docs/demos/bootstrap-v0.1.2/README.md).
 
 **Camayoc gives AI coding agents a governed memory: a starter vocabulary for
-work, decisions and outcomes, loaded into a [quipu](https://github.com/scbrown/quipu)
+work, decisions and outcomes, loaded into a [quipu](https://github.com/intigraph/quipu)
 knowledge graph that refuses any record that does not say how it was learned
 (observed, declared or inferred).** It is for teams whose agents keep
 re-deciding things a past session already settled. It comes as a Claude Code
@@ -117,7 +117,7 @@ Handoff, Reference), generated from `shapes/agent-memory.shapes.ttl`
 library and is installed with:
 
 ```bash
-uv tool install git+https://github.com/intigraph/camayoc
+uv tool install https://github.com/intigraph/camayoc/releases/download/v0.1.12/camayoc-0.1.12-py3-none-any.whl
 ```
 
 This installs `camayoc` and `cy` (the same entry point). `cy prime` prints
@@ -320,3 +320,12 @@ that writes `DreamLane`; this feature adds a kind value, not a new RDF class.
 Lane signals measure absence of cycle creation, not successful completion or
 available capacity. Shantytown retains its capacity gates and rotates past stale
 queued cycles; this projection never closes a claimed item or starts a crew pane.
+
+### Read shedding retries
+
+`cy` retries safe Quipu reads (`/query`, `/ask`, `/resolve`, `/health`) only
+when HTTP 429 explicitly says `code: read_not_started` and `read_started: false`
+and supplies a valid `Retry-After` of at most 30 seconds. It makes at most three
+attempts within the original request timeout (and any earlier replay deadline).
+An excessive delay or exhausted budget fails explicitly. Other errors and all
+writes retain their existing behavior; writes are never replayed by this policy.

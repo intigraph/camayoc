@@ -1,0 +1,181 @@
+# Quechua capability shapes, v0
+#
+# Commands, calls, binds and receipts: the capability layer's declarations and
+# the record every call leaves. Design: Capability Layer Design (2026-11-25),
+# sections "Initial vocabulary and shapes", "Adding new entities" and
+# "Following the Holon group".
+#
+# SHACL core only. Quipu refuses SHACL-SPARQL, so no sh:sparql constraint and
+# no custom target appears here; scripts/check_shapes.py refuses those, SHACL-JS
+# and the SHACL Advanced Features (rules, node expressions).
+#
+# Names reconciled with the warrants design and Quipu's governance shapes:
+#   - `reach` (read, write, act, outward, spend) is how far a Command reaches.
+#     It is NOT a policy `effect`; that property keeps its shipped values.
+#   - A `Bind` fixes one command parameter. It is NOT a Yupana "binding"
+#     (a policy attached to a boundary).
+#   - Nothing here is a "grant": a grant is a task pendant plus a warrant.
+#   - `callOutcome` and `callRejectionReason` are new and closed, rather than
+#     new values of the shipped `outcome`. `callRejectionReason` is not the
+#     feedback profile's free-text `rejectionReason`: one IRI, one value space.
+#
+# A Command is a governed ToolClass: anything beyond `read` must name the
+# enforcement point it traverses (`governedAt`). Holon and WoT terms are
+# aligned by skos:closeMatch in ../holon-alignments.ttl; their namespaces are
+# not adopted.
+#
+# The governed parent classes (GovernedAsset, GovernedPerson,
+# GovernedMoneyMovement, GovernedCredential, GovernedOutsideParty,
+# GovernedMessage, GovernedSchedule) carry no instance shape here. They are
+# what policies target; a proposed new kind must be an rdfs:subClassOf one of
+# them, which Quipu's schema proposal path checks before a person accepts it.
+
+@prefix quechua: <https://scbrown.github.io/quechua/ns#> .
+@prefix rdf:     <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs:    <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix prov:    <http://www.w3.org/ns/prov#> .
+@prefix sh:      <http://www.w3.org/ns/shacl#> .
+@prefix xsd:     <http://www.w3.org/2001/XMLSchema#> .
+@prefix quipu:   <http://quipu.dev/ontology/> .
+@prefix schema:  <https://schema.org/> .
+
+# ── Command ──────────────────────────────────────────────────────
+# A declared operation. No competency question, no command. Anything that
+# acts names its undo or says it has none. Anything beyond a read is governed.
+quechua:CommandShape a sh:NodeShape ;
+    quipu:onViolation "reject" ;
+    sh:targetClass quechua:Command ;
+    sh:property [ sh:path quechua:commandName ; sh:datatype xsd:string ;
+                  sh:minCount 1 ; sh:maxCount 1 ;
+                  sh:pattern "^[a-z][a-z0-9-]*\\.[a-z][a-z0-9-]*$" ] ;
+    sh:property [ sh:path quechua:reach ; sh:minCount 1 ; sh:maxCount 1 ;
+                  sh:in ( "read" "write" "act" "outward" "spend" ) ] ;
+    sh:property [ sh:path quechua:parameterShape ; sh:maxCount 1 ; sh:nodeKind sh:IRI ] ;
+    sh:property [ sh:path quechua:runsVia ; sh:datatype xsd:string ; sh:minCount 1 ] ;
+    sh:property [ sh:path quechua:competencyQuestion ; sh:datatype xsd:string ; sh:minCount 1 ] ;
+    sh:property [ sh:path quechua:undoneBy ; sh:class quechua:Command ] ;
+    sh:property [ sh:path quechua:irreversible ; sh:datatype xsd:boolean ; sh:maxCount 1 ] ;
+    # The same enforcement-point enum as Quipu's ToolClass governedAt.
+    sh:property [ sh:path quechua:governedAt ; sh:datatype xsd:string ;
+                  sh:in ( "PAG" "ATM" "PAA" "tool_layer" "policy_layer" ) ] ;
+    sh:or (
+        [ sh:path quechua:reach ; sh:in ( "read" "write" ) ]
+        [ sh:path quechua:undoneBy ; sh:minCount 1 ]
+        [ sh:path quechua:irreversible ; sh:hasValue true ]
+    ) ;
+    sh:or (
+        [ sh:path quechua:reach ; sh:hasValue "read" ]
+        [ sh:path quechua:governedAt ; sh:minCount 1 ]
+    ) ;
+    # A Command with no undo does not also name one.
+    sh:not [ sh:and (
+        [ sh:path quechua:irreversible ; sh:hasValue true ]
+        [ sh:path quechua:undoneBy ; sh:minCount 1 ]
+    ) ] ;
+    sh:message "A Command needs one dotted commandName, one reach, a runsVia and a competencyQuestion; act/outward/spend need undoneBy or irreversible true, never both; anything beyond read needs governedAt." .
+
+# ── CommandCall ──────────────────────────────────────────────────
+# The closed envelope: a call carries only the properties below (and its
+# rdf:type). Everything a command takes goes in the one callPayload node, whose
+# shape is the command's own parameterShape; the envelope does not open up.
+# The envelope admits exactly the two triples Quipu's write path adds to every
+# node it writes, rdfs:label and prov:wasGeneratedBy, and nothing else.
+# The caller is not on the call: who acted is reached through underWarrant,
+# so the warrant stays the one source of truth for identity.
+# SHACL core cannot pick a shape from data, so the payload is checked against
+# parameterShape at the enforcement point, not here.
+quechua:CommandCallShape a sh:NodeShape ;
+    quipu:onViolation "reject" ;
+    sh:targetClass quechua:CommandCall ;
+    sh:closed true ;
+    sh:ignoredProperties ( rdf:type ) ;
+    sh:property [ sh:path rdfs:label ; sh:datatype xsd:string ; sh:maxCount 1 ] ;
+    sh:property [ sh:path prov:wasGeneratedBy ; sh:nodeKind sh:IRI ] ;
+    sh:property [ sh:path quechua:callsCommand ; sh:class quechua:Command ;
+                  sh:minCount 1 ; sh:maxCount 1 ] ;
+    # A warrant is an entity with its own IRI, never a free string.
+    sh:property [ sh:path quechua:underWarrant ; sh:nodeKind sh:IRI ;
+                  sh:minCount 1 ; sh:maxCount 1 ] ;
+    sh:property [ sh:path quechua:callPayload ; sh:nodeKind sh:BlankNodeOrIRI ;
+                  sh:maxCount 1 ] ;
+    sh:property [ sh:path schema:expires ; sh:datatype xsd:dateTime ; sh:maxCount 1 ] ;
+    sh:message "A CommandCall is closed: exactly one callsCommand, one underWarrant IRI, at most one callPayload node and one schema:expires, Quipu's write-path rdfs:label and prov:wasGeneratedBy, and nothing else." .
+
+# ── Receipt ──────────────────────────────────────────────────────
+# Every call ends in an assertion or a typed rejection, and a refused call is
+# recorded, never dropped. v0 carries no signature property; signing the
+# receipt is left to the store that writes it.
+# Both clocks are kept.
+quechua:ReceiptShape a sh:NodeShape ;
+    quipu:onViolation "reject" ;
+    sh:targetClass quechua:Receipt ;
+    sh:property [ sh:path quechua:receiptFor ; sh:class quechua:CommandCall ;
+                  sh:minCount 1 ; sh:maxCount 1 ] ;
+    sh:property [ sh:path quechua:assertedAt ; sh:datatype xsd:dateTime ;
+                  sh:minCount 1 ; sh:maxCount 1 ] ;
+    sh:property [ sh:path quechua:receivedAt ; sh:datatype xsd:dateTime ;
+                  sh:minCount 1 ; sh:maxCount 1 ] ;
+    sh:property [ sh:path quechua:callOutcome ; sh:minCount 1 ; sh:maxCount 1 ;
+                  sh:in ( "asserted" "rejected" ) ] ;
+    sh:property [ sh:path quechua:callRejectionReason ; sh:maxCount 1 ;
+                  sh:in ( "validation" "authorisation" "expiry" "precondition" ) ] ;
+    sh:xone (
+        [ sh:property [ sh:path quechua:callOutcome ; sh:hasValue "asserted" ] ,
+                      [ sh:path quechua:callRejectionReason ; sh:maxCount 0 ] ]
+        [ sh:property [ sh:path quechua:callOutcome ; sh:hasValue "rejected" ] ,
+                      [ sh:path quechua:callRejectionReason ; sh:minCount 1 ] ]
+    ) ;
+    sh:message "A Receipt records one receiptFor call, assertedAt and receivedAt, and one callOutcome; a rejected call says which of validation, authorisation, expiry or precondition, and an asserted call carries no callRejectionReason." .
+
+# ── Bind ─────────────────────────────────────────────────────────
+# A dotted path into the seed, the pendant or the warrant, or a constant.
+# No expressions, so a bind can be read, diffed and checked here.
+quechua:BindShape a sh:NodeShape ;
+    quipu:onViolation "reject" ;
+    sh:targetClass quechua:Bind ;
+    sh:property [ sh:path quechua:bindsCommand ; sh:class quechua:Command ;
+                  sh:minCount 1 ; sh:maxCount 1 ] ;
+    sh:property [ sh:path quechua:boundParameter ; sh:datatype xsd:string ;
+                  sh:minCount 1 ; sh:maxCount 1 ; sh:pattern "^[a-z][A-Za-z0-9_]*$" ] ;
+    sh:property [ sh:path quechua:bindFrom ; sh:datatype xsd:string ;
+                  sh:minCount 1 ; sh:maxCount 1 ;
+                  sh:pattern "^((seed|pendant|warrant)(\\.[a-z][A-Za-z0-9_]*)+|const:.+)$" ] ;
+    sh:message "A Bind names one bindsCommand, one boundParameter and one bindFrom (seed., pendant., warrant. or const:)." .
+
+@prefix rdfs:    <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix prov:    <http://www.w3.org/ns/prov#> .
+
+# Class declarations for the capability kinds, from quechua trim/classes.tsv at 11782338.
+<https://scbrown.github.io/quechua/ns#Command> a rdfs:Class ; rdfs:label "Command" ;
+    rdfs:subClassOf <http://www.w3.org/ns/prov#Plan> ;
+    rdfs:comment "one governed operation an interface offers; a governed ToolClass, closeMatch WoT ActionAffordance" .
+<https://scbrown.github.io/quechua/ns#CommandCall> a rdfs:Class ; rdfs:label "CommandCall" ;
+    rdfs:subClassOf <https://schema.org/Action> ;
+    rdfs:comment "the closed envelope of one call to a Command; closeMatch Holon CommandEvent" .
+<https://scbrown.github.io/quechua/ns#Bind> a rdfs:Class ; rdfs:label "Bind" ;
+    rdfs:subClassOf <http://www.w3.org/ns/prov#Entity> ;
+    rdfs:comment "fixes one command parameter from the seed, pendant or warrant" .
+<https://scbrown.github.io/quechua/ns#Receipt> a rdfs:Class ; rdfs:label "Receipt" ;
+    rdfs:subClassOf <http://www.w3.org/ns/prov#Entity> ;
+    rdfs:comment "record of one call: outcome, rejection reason and both clocks" .
+<https://scbrown.github.io/quechua/ns#GovernedAsset> a rdfs:Class ; rdfs:label "GovernedAsset" ;
+    rdfs:subClassOf <http://www.w3.org/ns/prov#Entity> ;
+    rdfs:comment "governed parent class: a policy targets it and a new kind subclasses it" .
+<https://scbrown.github.io/quechua/ns#GovernedCredential> a rdfs:Class ; rdfs:label "GovernedCredential" ;
+    rdfs:subClassOf <http://www.w3.org/ns/prov#Entity> ;
+    rdfs:comment "governed parent class: a policy targets it and a new kind subclasses it" .
+<https://scbrown.github.io/quechua/ns#GovernedMessage> a rdfs:Class ; rdfs:label "GovernedMessage" ;
+    rdfs:subClassOf <https://schema.org/Message> ;
+    rdfs:comment "governed parent class: a policy targets it and a new kind subclasses it" .
+<https://scbrown.github.io/quechua/ns#GovernedMoneyMovement> a rdfs:Class ; rdfs:label "GovernedMoneyMovement" ;
+    rdfs:subClassOf <https://schema.org/MoneyTransfer> ;
+    rdfs:comment "governed parent class: a policy targets it and a new kind subclasses it" .
+<https://scbrown.github.io/quechua/ns#GovernedOutsideParty> a rdfs:Class ; rdfs:label "GovernedOutsideParty" ;
+    rdfs:subClassOf <http://www.w3.org/ns/prov#Agent> ;
+    rdfs:comment "governed parent class: a policy targets it and a new kind subclasses it" .
+<https://scbrown.github.io/quechua/ns#GovernedPerson> a rdfs:Class ; rdfs:label "GovernedPerson" ;
+    rdfs:subClassOf <https://schema.org/Person> ;
+    rdfs:comment "governed parent class: a policy targets it and a new kind subclasses it" .
+<https://scbrown.github.io/quechua/ns#GovernedSchedule> a rdfs:Class ; rdfs:label "GovernedSchedule" ;
+    rdfs:subClassOf <https://schema.org/Schedule> ;
+    rdfs:comment "governed parent class: a policy targets it and a new kind subclasses it" .

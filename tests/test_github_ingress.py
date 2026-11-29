@@ -242,7 +242,8 @@ class MappingTests(unittest.TestCase):
         # production. They carry no modelled fact, so the mapping records the
         # decision to acknowledge them without a write.
         mapping, _ = gi.load_mapping()
-        for event, actions in {"pull_request": ["labeled", "unlabeled", "enqueued", "dequeued"],
+        for event, actions in {"pull_request": ["labeled", "unlabeled", "enqueued", "dequeued",
+                                                  "auto_merge_enabled", "auto_merge_disabled"],
                                "release": ["created"]}.items():
             self.assertEqual(actions, mapping["events"][event]["ignored"])
             for action in actions:
@@ -255,10 +256,11 @@ class MappingTests(unittest.TestCase):
         # Through the drain: settled 'ignored', nothing written, not retried.
         spool = gi.Spool(":memory:")
         rec = delivery("pull_request.closed")
-        rec["body"]["action"] = "labeled"
-        spool.add("lb", "pull_request", rec["body"])
+        for action in mapping["events"]["pull_request"]["ignored"]:
+            rec["body"]["action"] = action
+            spool.add(action, "pull_request", rec["body"])
         writer = Collect()
-        self.assertEqual({"ignored": 1}, gi.drain_once(spool, actor="t", writer=writer))
+        self.assertEqual({"ignored": 6}, gi.drain_once(spool, actor="t", writer=writer))
         self.assertEqual([], writer.bodies)
 
     def test_legacy_node_ids_are_hashed_not_sanitized(self):
@@ -348,6 +350,41 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual({"written": 1}, gi.drain_once(spool, actor="t", writer=writer, now=1000))
         self.assertTrue(any(n["type"] == "GitHubRepository" for n in writer.bodies[0]["nodes"]))
         self.assertIsNotNone(spool.repo_asserted("github.R_kgDOTvaTnA"))
+
+    def test_repository_refusal_retry_survives_an_interleaved_success_and_restart(self):
+        for permanent in (False, True):
+            with self.subTest(permanent=permanent), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "spool.db"
+                spool = gi.Spool(str(path))
+                spool.add("first", "push", delivery("push")["body"], now=0)
+                gi.drain_once(spool, actor="t", writer=Collect(), now=1)
+                spool.add("retry", "pull_request", delivery("pull_request.closed")["body"], now=2)
+
+                def refuse(body):
+                    raise gi.EpisodeRefused("sh:class GitHubRepository")
+
+                self.assertEqual({"retry": 1}, gi.drain_once(
+                    spool, actor="t", writer=refuse, now=3))
+                # A different delivery restores the shared repository digest.
+                spool.add("peer", "check_run", delivery("check_run.completed")["body"], now=4)
+                self.assertEqual({"written": 1}, gi.drain_once(
+                    spool, actor="t", writer=Collect(), now=5))
+                self.assertIsNotNone(spool.repo_asserted("github.R_kgDOTvaTnA"))
+                spool.conn.close()
+                spool = gi.Spool(str(path))
+                seen = []
+
+                def retry(body):
+                    seen.append(body)
+                    if permanent:
+                        raise gi.EpisodeRefused("sh:class GitHubRepository")
+
+                self.assertEqual({"refused" if permanent else "written": 1},
+                                 gi.drain_once(spool, actor="t", writer=retry, now=1000))
+                self.assertEqual(1, len(seen))
+                self.assertTrue(any(n["type"] == "GitHubRepository" for n in seen[0]["nodes"]))
+                self.assertEqual({}, gi.drain_once(spool, actor="t", writer=retry, now=2000))
+                spool.conn.close()
 
     def test_failed_write_stays_pending_then_lands(self):
         spool = gi.Spool(":memory:")
@@ -1432,8 +1469,8 @@ class SpoolPrivacyTests(unittest.TestCase):
         self.assertEqual(sorted(no_repo(b) for b in raw), sorted(no_repo(b) for b in writer.bodies))
         self.assertEqual(1, sum(n["type"] == "GitHubRepository" for b in writer.bodies for n in b["nodes"]))
 
-    def test_retention_is_short(self):
-        self.assertLessEqual(gi.RETAIN_DAYS, 2)
+    def test_retention_covers_investigation(self):
+        self.assertGreaterEqual(gi.RETAIN_DAYS, 14)
         spool = gi.Spool(":memory:")
         spool.add("d1", "push", delivery("push")["body"], now=0)
         gi.drain_once(spool, actor="t", writer=Collect(), now=1)

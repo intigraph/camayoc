@@ -1,0 +1,419 @@
+name = "job"
+graph = "urn:local:graph:job-search"
+namespace = "urn:local:job#"
+private = true
+
+[kinds.rule]
+class = "Rule"
+id_prefix = "rule-"
+required = ["label", "ruleText", "topic", "decidedOn", "decidedBy"]
+summary = ["topic", "decidedOn", "label"]
+[kinds.rule.fields]
+label = "string"
+ruleText = "string"
+topic = "string"
+decidedOn = "date"
+decidedBy = "string"
+enforcedBy = "string"
+example = "string"
+supersedes = "ref"
+note = "string"
+quote = "string"
+
+[kinds.role]
+class = "Role"
+id_prefix = "role-"
+required = ["label", "company", "receivedOn", "status"]
+summary = ["company", "status", "label"]
+[kinds.role.fields]
+label = "string"
+company = "string"
+receivedOn = "date"
+status = "string"
+via = "string"
+topic = "string"
+employment = "string"
+location = "string"
+level = "string"
+compStated = "string"
+compNote = "string"
+recruiter = "ref"
+folder = "string"
+note = "string"
+appliedOn = "date"
+confirmation = "string"
+nextStep = "string"
+nextStepOn = "date"
+
+[kinds.recruiter]
+class = "Recruiter"
+id_prefix = "recruiter-"
+required = ["label"]
+summary = ["firm", "owedReply", "label"]
+[kinds.recruiter.fields]
+label = "string"
+firm = "string"
+kind = "string"
+via = "string"
+cheapSignal = "string"
+note = "string"
+owedReply = "string"
+lastContactOn = "date"
+
+[kinds.band]
+class = "MarketBand"
+id_prefix = "band-"
+required = ["label"]
+summary = ["low", "median", "high", "label"]
+[kinds.band.fields]
+label = "string"
+currency = "string"
+low = "string"
+median = "string"
+high = "string"
+note = "string"
+
+[views.rules]
+kind = "rule"
+arg = "topic"
+fields = ["topic", "decidedOn", "label", "ruleText"]
+
+[views.pipeline]
+kind = "role"
+fields = ["company", "status", "nextStep", "label"]
+where = ["status!~declined", "status!~ignored", "status!~not pursued", "status!~dead", "status!~passed", "status!~rejected", "status!~pass-band", "status!~stopped"]
+
+[views.owed]
+kind = "recruiter"
+where = ["owedReply~"]
+fields = ["firm", "owedReply", "label"]
+
+[[commands]]
+name = "job.add"
+reach = "write"
+runsVia = "local-graph"
+irreversible = false
+summary = "Record one role, recruiter, rule or market band in the local job graph; use when new information arrives."
+records = "local job entity facts"
+[commands.parameters.kind]
+positional = true
+help = "Entity kind: role, recruiter, rule or band; selects the required fields and ID prefix."
+[commands.parameters.fields]
+positional = true
+many = true
+help = "Remaining --field value pairs, including optional --id; required fields depend on kind."
+[[commands.questions]]
+kind = "discovery"
+question = "Record a new role I was sent today"
+routes = "job.add"
+[[commands.questions]]
+kind = "answer"
+question = "Is the new recruiter recorded with the supplied label?"
+arguments = "{\"kind\": \"recruiter\", \"fields\": [\"--id\", \"new\", \"--label\", \"Synthetic New\"]}"
+ask = "ASK { <urn:local:job#recruiter-new> <http://www.w3.org/2000/01/rdf-schema#label> \"Synthetic New\" }"
+contains = ["added recruiter recruiter-new"]
+[[commands.questions]]
+kind = "refusal"
+question = "Is an entity missing its required label refused?"
+arguments = "{\"kind\": \"recruiter\", \"fields\": [\"--id\", \"missing\"]}"
+expect = "refused"
+contains = ["needs: --label"]
+
+[[commands]]
+name = "job.add-many"
+reach = "write"
+runsVia = "local-graph"
+irreversible = false
+summary = "Import a JSONL batch as local job entities in one validated write; use for bulk entry."
+records = "local job entity facts"
+[commands.parameters.kind]
+positional = true
+help = "Entity kind: role, recruiter, rule or band; selects the required fields and ID prefix."
+[commands.parameters.file]
+positional = true
+help = "Path to a local JSONL file containing one entity field map per line, with optional id."
+[commands.parameters.skip_existing]
+type = "boolean"
+help = "Skip duplicate IDs during batch import; otherwise refuse the entire batch."
+[[commands.questions]]
+kind = "discovery"
+question = "Import a batch of recruiters from a JSONL file"
+routes = "job.add-many"
+[[commands.questions]]
+kind = "answer"
+question = "Are the batch recruiter and its label recorded?"
+arguments = "{\"kind\": \"recruiter\", \"file\": \"$BATCH\"}"
+ask = "ASK { <urn:local:job#recruiter-batch> <http://www.w3.org/2000/01/rdf-schema#label> \"Synthetic Batch\" }"
+contains = ["added 1 recruiter"]
+[[commands.questions]]
+kind = "refusal"
+question = "Is a batch containing a duplicate recruiter ID refused without writing?"
+arguments = "{\"kind\": \"recruiter\", \"file\": \"$DUPLICATE_BATCH\"}"
+expect = "refused"
+contains = ["already exists"]
+
+[[commands]]
+name = "job.set"
+reach = "write"
+runsVia = "local-graph"
+irreversible = false
+summary = "Replace or append a field on an existing job entity; use to record application progress or corrections."
+records = "local job entity facts"
+[commands.parameters.id]
+positional = true
+help = "Existing entity ID, such as role-active; accepts a short ID or full IRI."
+[commands.parameters.field]
+positional = true
+help = "Declared field to change, such as status, label or nextStep."
+[commands.parameters.value]
+positional = true
+help = "New field value; dates use YYYY-MM-DD and references use entity IDs."
+[commands.parameters.append]
+type = "boolean"
+help = "Keep existing values and add this value instead of replacing the field."
+[[commands.questions]]
+kind = "discovery"
+question = "Mark that role as applied"
+routes = "job.set"
+[[commands.questions]]
+kind = "answer"
+question = "Does the recruiter have the replacement label and no old label?"
+arguments = "{\"id\": \"recruiter-fixture\", \"field\": \"label\", \"value\": \"Updated\"}"
+ask = "ASK { <urn:local:job#recruiter-fixture> <http://www.w3.org/2000/01/rdf-schema#label> \"Updated\" . FILTER NOT EXISTS { <urn:local:job#recruiter-fixture> <http://www.w3.org/2000/01/rdf-schema#label> \"Synthetic Recruiter\" } }"
+contains = ["recruiter-fixture label = Updated"]
+[[commands.questions]]
+kind = "refusal"
+question = "Is a field outside the declared recruiter schema refused?"
+arguments = "{\"id\": \"recruiter-fixture\", \"field\": \"unknownField\", \"value\": \"Synthetic\"}"
+expect = "refused"
+contains = ["unknown field"]
+
+[[commands]]
+name = "job.rm"
+reach = "write"
+runsVia = "local-graph"
+irreversible = false
+summary = "Remove all facts about one job entity from the local record; use to retract an entry, with recovery through git history."
+records = "local job entity facts"
+[commands.parameters.id]
+positional = true
+help = "Existing entity ID, such as role-active; accepts a short ID or full IRI."
+[[commands.questions]]
+kind = "discovery"
+question = "Remove an accidentally recorded recruiter"
+routes = "job.rm"
+[[commands.questions]]
+kind = "answer"
+question = "Have all facts about the removed recruiter been retracted?"
+arguments = "{\"id\": \"recruiter-fixture\"}"
+ask = "ASK { FILTER NOT EXISTS { <urn:local:job#recruiter-fixture> ?p ?o } }"
+contains = ["removed recruiter-fixture"]
+[[commands.questions]]
+kind = "refusal"
+question = "Is removing an unknown entity refused?"
+arguments = "{\"id\": \"recruiter-missing\"}"
+expect = "refused"
+contains = ["not found"]
+
+[[commands]]
+name = "job.list"
+reach = "read"
+runsVia = "local-graph"
+irreversible = false
+summary = "List local job entities of one kind with optional field filters and columns; records nothing."
+records = "none"
+[commands.parameters.kind]
+positional = true
+help = "Entity kind: role, recruiter, rule or band; selects the required fields and ID prefix."
+[commands.parameters.where]
+repeat = true
+help = "Repeatable filter: field=value, field~substring or field!~substring."
+[commands.parameters.fields]
+help = "Comma-separated columns to display; defaults to the selected kind summary."
+[commands.parameters.json]
+type = "boolean"
+help = "Return entity fields as JSON instead of a tabular listing."
+[[commands.questions]]
+kind = "discovery"
+question = "Show recruiters whose reply is still owed, as JSON"
+routes = "job.list"
+[[commands.questions]]
+kind = "answer"
+question = "Does the recruiter listing include the fixture label and owed reply?"
+arguments = "{\"kind\": \"recruiter\", \"where\": [\"owedReply~Follow\"], \"json\": true}"
+ask = "ASK { <urn:local:job#recruiter-fixture> <urn:local:job#owedReply> \"Follow up\" }"
+contains = ["recruiter-fixture", "Synthetic Recruiter", "Follow up"]
+
+[[commands]]
+name = "job.show"
+reach = "read"
+runsVia = "local-graph"
+irreversible = false
+summary = "Show every recorded field of one local job entity by ID; use to inspect its details, records nothing."
+records = "none"
+[commands.parameters.id]
+positional = true
+help = "Existing entity ID, such as role-active; accepts a short ID or full IRI."
+[[commands.questions]]
+kind = "discovery"
+question = "Show all details for a particular recruiter"
+routes = "job.show"
+[[commands.questions]]
+kind = "answer"
+question = "Does the detail view show the recruiter label and owed reply?"
+arguments = "{\"id\": \"recruiter-fixture\"}"
+ask = "ASK { <urn:local:job#recruiter-fixture> <urn:local:job#owedReply> \"Follow up\" }"
+contains = ["recruiter-fixture", "label: Synthetic Recruiter", "owedReply: Follow up"]
+
+[[commands]]
+name = "job.q"
+reach = "read"
+runsVia = "local-graph"
+irreversible = false
+summary = "Run a SPARQL read against the local job store for custom questions; records nothing and refuses federation."
+records = "none"
+[commands.parameters.sparql]
+positional = true
+help = "SPARQL read query for the local graph; remote SERVICE clauses are refused."
+[[commands.questions]]
+kind = "discovery"
+question = "Run a custom SPARQL query over my job graph"
+routes = "job.q"
+[[commands.questions]]
+kind = "answer"
+question = "Does the local query return the fixture recruiter label?"
+arguments = "{\"sparql\": \"SELECT ?label WHERE { <urn:local:job#recruiter-fixture> rdfs:label ?label }\"}"
+ask = "ASK { <urn:local:job#recruiter-fixture> <http://www.w3.org/2000/01/rdf-schema#label> \"Synthetic Recruiter\" }"
+contains = ["Synthetic Recruiter"]
+[[commands.questions]]
+kind = "refusal"
+question = "Is a federated query refused before reading private data remotely?"
+arguments = "{\"sparql\": \"SELECT ?s WHERE { SERVICE <https://example.invalid/query> { ?s ?p ?o } }\"}"
+expect = "refused"
+contains = ["SERVICE"]
+
+[[commands]]
+name = "job.doctor"
+reach = "read"
+runsVia = "local-graph"
+irreversible = false
+summary = "Check local job shapes, file/store agreement and uncommitted records; use to diagnose drift, records nothing."
+records = "none"
+[[commands.questions]]
+kind = "discovery"
+question = "Check whether my local job file and database agree"
+routes = "job.doctor"
+[[commands.questions]]
+kind = "answer"
+question = "Does a rebuilt synthetic graph pass the job health checks?"
+arguments = "{}"
+ask = "ASK { <urn:local:job#recruiter-fixture> a <urn:local:job#Recruiter> }"
+contains = ["ok: file, store and shapes agree"]
+[[commands.questions]]
+kind = "refusal"
+question = "Does doctor report a missing local database as a problem?"
+arguments = "{}"
+expect = "refused"
+contains = ["doctor found problems"]
+missing_db = true
+
+[[commands]]
+name = "job.rebuild"
+reach = "write"
+runsVia = "local-graph"
+irreversible = false
+summary = "Validate the tracked job record and replace its local database from those facts; use to repair store drift."
+records = "local database rebuilt from tracked facts"
+[[commands.questions]]
+kind = "discovery"
+question = "Recreate my local job database from the tracked record"
+routes = "job.rebuild"
+[[commands.questions]]
+kind = "answer"
+question = "Does rebuilding load the synthetic record into the local database?"
+arguments = "{}"
+ask = "ASK { <urn:local:job#recruiter-fixture> a <urn:local:job#Recruiter> }"
+contains = ["ok: rebuilt"]
+[[commands.questions]]
+kind = "refusal"
+question = "Is rebuilding a record with a missing required label refused?"
+arguments = "{}"
+expect = "refused"
+contains = ["shape validation failed"]
+fixture = "missing-label.nt"
+
+[[commands]]
+name = "job.rules"
+reach = "read"
+runsVia = "local-graph"
+irreversible = false
+summary = "List recorded job-search rules, optionally by topic; use to recall constraints before deciding, records nothing."
+records = "none"
+[commands.parameters.arg]
+positional = true
+optional = true
+help = "Optional topic to match when recalling recorded rules."
+[commands.parameters.json]
+type = "boolean"
+help = "Return entity fields as JSON instead of a tabular listing."
+[[commands.questions]]
+kind = "discovery"
+question = "What rules have I recorded about compensation?"
+routes = "job.rules"
+[[commands.questions]]
+kind = "answer"
+question = "Does the compensation view return the recorded synthetic rule?"
+arguments = "{\"arg\": \"comp\"}"
+ask = "ASK { <urn:local:job#rule-fixture> <urn:local:job#topic> \"comp\" }"
+contains = ["rule-fixture", "Synthetic Rule", "Synthetic constraint"]
+
+[[commands]]
+name = "job.pipeline"
+reach = "read"
+runsVia = "local-graph"
+irreversible = false
+summary = "List roles whose status remains active with their next steps; use to review live applications, records nothing."
+records = "none"
+[commands.parameters.arg]
+positional = true
+optional = true
+help = "Reserved optional view argument; this view has no positional filter. Use list --where for filtering."
+[commands.parameters.json]
+type = "boolean"
+help = "Return entity fields as JSON instead of a tabular listing."
+[[commands.questions]]
+kind = "discovery"
+question = "Which applications are still live?"
+routes = "job.pipeline"
+[[commands.questions]]
+kind = "answer"
+question = "Does the pipeline show the active role and exclude the rejected role?"
+arguments = "{}"
+ask = "ASK { <urn:local:job#role-active> <urn:local:job#status> \"applied\" . <urn:local:job#role-closed> <urn:local:job#status> \"rejected\" }"
+contains = ["role-active", "applied", "Follow up"]
+excludes = ["role-closed"]
+
+[[commands]]
+name = "job.owed"
+reach = "read"
+runsVia = "local-graph"
+irreversible = false
+summary = "List recruiters with a recorded reply obligation; use to plan follow-ups, records nothing."
+records = "none"
+[commands.parameters.arg]
+positional = true
+optional = true
+help = "Reserved optional view argument; this view has no positional filter. Use list --where for filtering."
+[commands.parameters.json]
+type = "boolean"
+help = "Return entity fields as JSON instead of a tabular listing."
+[[commands.questions]]
+kind = "discovery"
+question = "Which recruiters do I owe a reply to?"
+routes = "job.owed"
+[[commands.questions]]
+kind = "answer"
+question = "Does the owed-replies view show the synthetic recruiter obligation?"
+arguments = "{}"
+ask = "ASK { <urn:local:job#recruiter-fixture> <urn:local:job#owedReply> \"Follow up\" }"
+contains = ["recruiter-fixture", "Follow up"]

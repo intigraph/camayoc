@@ -1,0 +1,96 @@
+<urn:camayoc:command:job.add-many> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://scbrown.github.io/quechua/ns#Command> .
+<urn:camayoc:command:job.add-many> <https://scbrown.github.io/quechua/ns#commandName> "job.add-many" .
+<urn:camayoc:command:job.add-many> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Are the batch recruiter and its label recorded?" .
+<urn:camayoc:command:job.add-many> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Import a batch of recruiters from a JSONL file" .
+<urn:camayoc:command:job.add-many> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Is a batch containing a duplicate recruiter ID refused without writing?" .
+<urn:camayoc:command:job.add-many> <https://scbrown.github.io/quechua/ns#governedAt> "tool_layer" .
+<urn:camayoc:command:job.add-many> <https://scbrown.github.io/quechua/ns#irreversible> "false"^^<http://www.w3.org/2001/XMLSchema#boolean> .
+<urn:camayoc:command:job.add-many> <https://scbrown.github.io/quechua/ns#reach> "write" .
+<urn:camayoc:command:job.add-many> <https://scbrown.github.io/quechua/ns#runsVia> "local-graph" .
+<urn:camayoc:command:job.add> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://scbrown.github.io/quechua/ns#Command> .
+<urn:camayoc:command:job.add> <https://scbrown.github.io/quechua/ns#commandName> "job.add" .
+<urn:camayoc:command:job.add> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Is an entity missing its required label refused?" .
+<urn:camayoc:command:job.add> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Is the new recruiter recorded with the supplied label?" .
+<urn:camayoc:command:job.add> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Record a new role I was sent today" .
+<urn:camayoc:command:job.add> <https://scbrown.github.io/quechua/ns#governedAt> "tool_layer" .
+<urn:camayoc:command:job.add> <https://scbrown.github.io/quechua/ns#irreversible> "false"^^<http://www.w3.org/2001/XMLSchema#boolean> .
+<urn:camayoc:command:job.add> <https://scbrown.github.io/quechua/ns#reach> "write" .
+<urn:camayoc:command:job.add> <https://scbrown.github.io/quechua/ns#runsVia> "local-graph" .
+<urn:camayoc:command:job.doctor> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://scbrown.github.io/quechua/ns#Command> .
+<urn:camayoc:command:job.doctor> <https://scbrown.github.io/quechua/ns#commandName> "job.doctor" .
+<urn:camayoc:command:job.doctor> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Check whether my local job file and database agree" .
+<urn:camayoc:command:job.doctor> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does a rebuilt synthetic graph pass the job health checks?" .
+<urn:camayoc:command:job.doctor> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does doctor report a missing local database as a problem?" .
+<urn:camayoc:command:job.doctor> <https://scbrown.github.io/quechua/ns#irreversible> "false"^^<http://www.w3.org/2001/XMLSchema#boolean> .
+<urn:camayoc:command:job.doctor> <https://scbrown.github.io/quechua/ns#reach> "read" .
+<urn:camayoc:command:job.doctor> <https://scbrown.github.io/quechua/ns#runsVia> "local-graph" .
+<urn:camayoc:command:job.list> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://scbrown.github.io/quechua/ns#Command> .
+<urn:camayoc:command:job.list> <https://scbrown.github.io/quechua/ns#commandName> "job.list" .
+<urn:camayoc:command:job.list> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does the recruiter listing include the fixture label and owed reply?" .
+<urn:camayoc:command:job.list> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Show recruiters whose reply is still owed, as JSON" .
+<urn:camayoc:command:job.list> <https://scbrown.github.io/quechua/ns#irreversible> "false"^^<http://www.w3.org/2001/XMLSchema#boolean> .
+<urn:camayoc:command:job.list> <https://scbrown.github.io/quechua/ns#reach> "read" .
+<urn:camayoc:command:job.list> <https://scbrown.github.io/quechua/ns#runsVia> "local-graph" .
+<urn:camayoc:command:job.owed> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://scbrown.github.io/quechua/ns#Command> .
+<urn:camayoc:command:job.owed> <https://scbrown.github.io/quechua/ns#commandName> "job.owed" .
+<urn:camayoc:command:job.owed> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does the owed-replies view show the synthetic recruiter obligation?" .
+<urn:camayoc:command:job.owed> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Which recruiters do I owe a reply to?" .
+<urn:camayoc:command:job.owed> <https://scbrown.github.io/quechua/ns#irreversible> "false"^^<http://www.w3.org/2001/XMLSchema#boolean> .
+<urn:camayoc:command:job.owed> <https://scbrown.github.io/quechua/ns#reach> "read" .
+<urn:camayoc:command:job.owed> <https://scbrown.github.io/quechua/ns#runsVia> "local-graph" .
+<urn:camayoc:command:job.pipeline> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://scbrown.github.io/quechua/ns#Command> .
+<urn:camayoc:command:job.pipeline> <https://scbrown.github.io/quechua/ns#commandName> "job.pipeline" .
+<urn:camayoc:command:job.pipeline> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does the pipeline show the active role and exclude the rejected role?" .
+<urn:camayoc:command:job.pipeline> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Which applications are still live?" .
+<urn:camayoc:command:job.pipeline> <https://scbrown.github.io/quechua/ns#irreversible> "false"^^<http://www.w3.org/2001/XMLSchema#boolean> .
+<urn:camayoc:command:job.pipeline> <https://scbrown.github.io/quechua/ns#reach> "read" .
+<urn:camayoc:command:job.pipeline> <https://scbrown.github.io/quechua/ns#runsVia> "local-graph" .
+<urn:camayoc:command:job.q> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://scbrown.github.io/quechua/ns#Command> .
+<urn:camayoc:command:job.q> <https://scbrown.github.io/quechua/ns#commandName> "job.q" .
+<urn:camayoc:command:job.q> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does the local query return the fixture recruiter label?" .
+<urn:camayoc:command:job.q> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Is a federated query refused before reading private data remotely?" .
+<urn:camayoc:command:job.q> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Run a custom SPARQL query over my job graph" .
+<urn:camayoc:command:job.q> <https://scbrown.github.io/quechua/ns#irreversible> "false"^^<http://www.w3.org/2001/XMLSchema#boolean> .
+<urn:camayoc:command:job.q> <https://scbrown.github.io/quechua/ns#reach> "read" .
+<urn:camayoc:command:job.q> <https://scbrown.github.io/quechua/ns#runsVia> "local-graph" .
+<urn:camayoc:command:job.rebuild> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://scbrown.github.io/quechua/ns#Command> .
+<urn:camayoc:command:job.rebuild> <https://scbrown.github.io/quechua/ns#commandName> "job.rebuild" .
+<urn:camayoc:command:job.rebuild> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does rebuilding load the synthetic record into the local database?" .
+<urn:camayoc:command:job.rebuild> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Is rebuilding a record with a missing required label refused?" .
+<urn:camayoc:command:job.rebuild> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Recreate my local job database from the tracked record" .
+<urn:camayoc:command:job.rebuild> <https://scbrown.github.io/quechua/ns#governedAt> "tool_layer" .
+<urn:camayoc:command:job.rebuild> <https://scbrown.github.io/quechua/ns#irreversible> "false"^^<http://www.w3.org/2001/XMLSchema#boolean> .
+<urn:camayoc:command:job.rebuild> <https://scbrown.github.io/quechua/ns#reach> "write" .
+<urn:camayoc:command:job.rebuild> <https://scbrown.github.io/quechua/ns#runsVia> "local-graph" .
+<urn:camayoc:command:job.rm> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://scbrown.github.io/quechua/ns#Command> .
+<urn:camayoc:command:job.rm> <https://scbrown.github.io/quechua/ns#commandName> "job.rm" .
+<urn:camayoc:command:job.rm> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Have all facts about the removed recruiter been retracted?" .
+<urn:camayoc:command:job.rm> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Is removing an unknown entity refused?" .
+<urn:camayoc:command:job.rm> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Remove an accidentally recorded recruiter" .
+<urn:camayoc:command:job.rm> <https://scbrown.github.io/quechua/ns#governedAt> "tool_layer" .
+<urn:camayoc:command:job.rm> <https://scbrown.github.io/quechua/ns#irreversible> "false"^^<http://www.w3.org/2001/XMLSchema#boolean> .
+<urn:camayoc:command:job.rm> <https://scbrown.github.io/quechua/ns#reach> "write" .
+<urn:camayoc:command:job.rm> <https://scbrown.github.io/quechua/ns#runsVia> "local-graph" .
+<urn:camayoc:command:job.rules> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://scbrown.github.io/quechua/ns#Command> .
+<urn:camayoc:command:job.rules> <https://scbrown.github.io/quechua/ns#commandName> "job.rules" .
+<urn:camayoc:command:job.rules> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does the compensation view return the recorded synthetic rule?" .
+<urn:camayoc:command:job.rules> <https://scbrown.github.io/quechua/ns#competencyQuestion> "What rules have I recorded about compensation?" .
+<urn:camayoc:command:job.rules> <https://scbrown.github.io/quechua/ns#irreversible> "false"^^<http://www.w3.org/2001/XMLSchema#boolean> .
+<urn:camayoc:command:job.rules> <https://scbrown.github.io/quechua/ns#reach> "read" .
+<urn:camayoc:command:job.rules> <https://scbrown.github.io/quechua/ns#runsVia> "local-graph" .
+<urn:camayoc:command:job.set> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://scbrown.github.io/quechua/ns#Command> .
+<urn:camayoc:command:job.set> <https://scbrown.github.io/quechua/ns#commandName> "job.set" .
+<urn:camayoc:command:job.set> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does the recruiter have the replacement label and no old label?" .
+<urn:camayoc:command:job.set> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Is a field outside the declared recruiter schema refused?" .
+<urn:camayoc:command:job.set> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Mark that role as applied" .
+<urn:camayoc:command:job.set> <https://scbrown.github.io/quechua/ns#governedAt> "tool_layer" .
+<urn:camayoc:command:job.set> <https://scbrown.github.io/quechua/ns#irreversible> "false"^^<http://www.w3.org/2001/XMLSchema#boolean> .
+<urn:camayoc:command:job.set> <https://scbrown.github.io/quechua/ns#reach> "write" .
+<urn:camayoc:command:job.set> <https://scbrown.github.io/quechua/ns#runsVia> "local-graph" .
+<urn:camayoc:command:job.show> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://scbrown.github.io/quechua/ns#Command> .
+<urn:camayoc:command:job.show> <https://scbrown.github.io/quechua/ns#commandName> "job.show" .
+<urn:camayoc:command:job.show> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does the detail view show the recruiter label and owed reply?" .
+<urn:camayoc:command:job.show> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Show all details for a particular recruiter" .
+<urn:camayoc:command:job.show> <https://scbrown.github.io/quechua/ns#irreversible> "false"^^<http://www.w3.org/2001/XMLSchema#boolean> .
+<urn:camayoc:command:job.show> <https://scbrown.github.io/quechua/ns#reach> "read" .
+<urn:camayoc:command:job.show> <https://scbrown.github.io/quechua/ns#runsVia> "local-graph" .

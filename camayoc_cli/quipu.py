@@ -8,6 +8,8 @@ an error. Writes carry the stack's X-Quipu-* provenance headers.
 from __future__ import annotations
 
 import json
+import email.utils
+import math
 import os
 import re
 import socket
@@ -24,6 +26,23 @@ _UNSAFE = re.compile(r"[^\x21-\x7e ]")
 
 class QuipuError(RuntimeError):
     """A request failed for a reason other than SHACL refusal."""
+
+
+class _ReadNotStarted(QuipuError):
+    """Only the server's explicit safe-read shedding contract is retryable."""
+
+    def __init__(self, message, delay):
+        super().__init__(message)
+        self.delay = delay
+
+
+def _retry_after(value):
+    try:
+        delay = float(value) if str(value).isdigit() else (
+            email.utils.parsedate_to_datetime(value).timestamp() - time.time())
+        return max(0.0, delay) if math.isfinite(delay) and delay <= 30 else None
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 class Unreachable(QuipuError):
@@ -96,6 +115,27 @@ class Client:
         self.provenance_env = provenance_env
 
     def _request(self, path: str, body: dict | None = None, timeout: float | None = None) -> dict:
+        if path not in READ_PATHS:
+            return self._request_once(path, body, timeout)
+        # One time budget covers admission, every send and every Retry-After.
+        # Never retry writes, generic 429s, or reads that may have started.
+        deadline = time.monotonic() + (timeout or self.timeout)
+        if self.deadline is not None:
+            deadline = min(deadline, self.deadline)
+        for attempt in range(3):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimedOut("Quipu safe-read retry deadline reached")
+            try:
+                return self._request_once(path, body, remaining)
+            except _ReadNotStarted as exc:
+                if attempt == 2:
+                    raise QuipuError(f"{exc}; safe-read retry limit reached (3 attempts)") from None
+                if exc.delay >= deadline - time.monotonic():
+                    raise TimedOut(f"{exc}; Retry-After exceeds remaining safe-read deadline") from None
+                time.sleep(exc.delay)
+
+    def _request_once(self, path: str, body: dict | None = None, timeout: float | None = None) -> dict:
         headers = {"Content-Type": "application/json", "X-Quipu-Client": "camayoc-cy", **provenance_headers(self.provenance_env)}
         bearer = token()
         if bearer:
@@ -114,6 +154,7 @@ class Client:
                 return json.loads(resp.read() or b"{}")
         except urllib.error.HTTPError as exc:
             detail = exc.read()[:4000].decode(errors="replace")
+            retry_after = exc.headers.get("Retry-After")
             exc.close()
             if exc.code == 401:
                 raise QuipuError("Quipu refused the credential (HTTP 401); configure QUIPU_AUTH_TOKEN, "
@@ -122,6 +163,13 @@ class Client:
                 parsed = json.loads(detail)
             except ValueError:
                 parsed = {"error": detail}
+            if (exc.code == 429 and path in READ_PATHS and isinstance(parsed, dict)
+                    and parsed.get("code") == "read_not_started"
+                    and parsed.get("read_started") is False):
+                delay = _retry_after(retry_after)
+                if delay is not None:
+                    raise _ReadNotStarted(
+                        f"{path} failed: HTTP 429 {str(parsed.get('error', detail))[:300]}", delay) from None
             if exc.code == 400 and path == "/knot" and "unknown rdf:type" in str(parsed.get("error", "")):
                 raise Refused([f"Not recorded: this store has no agent-memory shapes loaded ({parsed['error'][:160]})."]) from None
             if "unknown graph" in str(parsed.get("error", "")):

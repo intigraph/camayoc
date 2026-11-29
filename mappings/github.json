@@ -3,7 +3,7 @@
   "events": {
     "pull_request": {
       "actions": ["opened", "reopened", "closed", "synchronize", "ready_for_review", "converted_to_draft", "edited", "observed"],
-      "ignored": ["labeled", "unlabeled", "enqueued", "dequeued"],
+      "ignored": ["labeled", "unlabeled", "enqueued", "dequeued", "auto_merge_enabled", "auto_merge_disabled"],
       "class": "GitHubPullRequest",
       "object": "pull_request"
     },
