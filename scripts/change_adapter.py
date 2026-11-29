@@ -276,6 +276,7 @@ def _directive(kind, post, request, instant, now):
     `directive` (verdict UNTRACED drives the proposer) and `directive-lapse`
     (LAPSED drives the alert, with the grace deadline as a next check)."""
     import directive_edges as de
+    from directive_deadline import DeadlineUnknown
     if request.get("discover"):
         return {"version": 1, "items": de.discover(post)}
     if "route" in request:
@@ -290,12 +291,17 @@ def _directive(kind, post, request, instant, now):
         # Filtering the scope itself makes the entire mixed batch UNKNOWN.
         if not de.is_directive(post, name):
             continue
-        # One Directive's conflicting or malformed deadline made the whole
-        # batch exit 1 and stay UNKNOWN (aegis-ztja/aegis-b9k). It is a fact
-        # about that item: its verdict stands, its lapse is LAPSED with the
-        # reason in evidence, and the rest is judged. A failed read still
-        # fails the batch.
-        r = de.judge(post, name, instant, isolate_deadline=True)
+        # An ambiguous deadline is not a lapse or a reason to clear prior
+        # state. UNKNOWN keeps this key present while the consumer retains its
+        # verdict and outbox unchanged (aegis-b9k c37). Only item-data errors
+        # are isolated; transport and request-budget failures still propagate.
+        try:
+            r = de.judge(post, name, instant)
+        except DeadlineUnknown as exc:
+            records.append({"entity": name, "verdict": "UNKNOWN", "event_id": None,
+                            "due_at": None, "quarantine": "deadline-unknown",
+                            "evidence": f"{name}: deadline UNKNOWN: {exc}"})
+            continue
         if kind == "directive-lapse":
             r = {**r, "verdict": r["lapse"], "event_id": r["lapse_event_id"]}
         elif r["verdict"] == de.PROPOSED:
@@ -308,6 +314,7 @@ def _directive(kind, post, request, instant, now):
             r = {**r, "verdict": de.UNTRACED, "event_id": de.event_id(name)}
         records.append(r)
     return {"version": 1, "scope": None if full else scope, "records": records,
+            "quarantined_count": sum(r.get("quarantine") == "deadline-unknown" for r in records),
             "next_checks": {r["entity"]: next_check(post, kind, r, now) for r in records}}
 
 
