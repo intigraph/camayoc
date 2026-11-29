@@ -93,3 +93,7 @@ repository-pendant-tests:
     python3 scripts/test-repository-knowledge.py
     python3 scripts/test-repository-share-query.py
     python3 scripts/test-repository-share-publication.py
+
+# Regenerate capability interfaces and fail on declaration drift.
+interface-tools *args:
+    uv run --frozen --python 3.11 --group review python scripts/interface_tools.py {{args}}

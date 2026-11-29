@@ -19,7 +19,8 @@ PROTOCOL = "2025-06-18"
 
 
 def tools() -> list[dict]:
-    return json.loads(TOOLS.read_text(encoding="utf-8"))["tools"]
+    return (json.loads(TOOLS.read_text(encoding="utf-8"))["tools"] +
+            json.loads((TOOLS.parent / "interface-mcp-tools.json").read_text())["tools"])
 
 
 def _routes() -> dict[str, tuple[str, str, dict | None]]:
@@ -32,6 +33,11 @@ def _routes() -> dict[str, tuple[str, str, dict | None]]:
 
 
 def call(name: str, arguments: dict) -> memory.Outcome:
+    from . import interfaces
+    for domain in interfaces.definitions().values():
+        for command in domain["commands"]:
+            if name == command["name"].replace(".", "_").replace("-", "_"):
+                return interfaces.call(command["name"], arguments)
     route = _routes().get(name)
     if route is None:
         return memory.Outcome(2, [f"unknown tool {name}"])

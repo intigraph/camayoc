@@ -181,7 +181,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install rdflib==7.6.0
+      - run: pip install rdflib==7.6.0 pyshacl==0.40.1
       - name: Fetch quipu CLI
         env:
           QUIPU_TAG: quipu-ai-v0.16.1
@@ -202,6 +202,11 @@ jobs:
           python3 -m unittest discover -s tests -p test_stable_namespace_reports.py -v 2>&1 | tee reports.log
           grep -q '^Ran 2 tests' reports.log
           ! grep -q 'skipped' reports.log
+      - name: Execute generated interface competency questions
+        run: |
+          export LIFEGRAPH_QP="$QUIPU_REPORT_BIN"
+          python3 scripts/interface_tools.py --check
+          python3 -m unittest discover -s tests -p test_interfaces.py -v
       - name: Verify graph-derived delivery catalog with the pinned CLI
         run: |
           export QUIPU_BIN="$QUIPU_REPORT_BIN"

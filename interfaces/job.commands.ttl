@@ -1,0 +1,90 @@
+<urn:camayoc:command:job.add-many> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://scbrown.github.io/quechua/ns#Command> .
+<urn:camayoc:command:job.add-many> <https://scbrown.github.io/quechua/ns#commandName> "job.add-many" .
+<urn:camayoc:command:job.add-many> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does job.add-many produce the declared fixture result?" .
+<urn:camayoc:command:job.add-many> <https://scbrown.github.io/quechua/ns#competencyQuestion> "How do I add-many in the local job graph?" .
+<urn:camayoc:command:job.add-many> <https://scbrown.github.io/quechua/ns#governedAt> "tool_layer" .
+<urn:camayoc:command:job.add-many> <https://scbrown.github.io/quechua/ns#irreversible> "false"^^<http://www.w3.org/2001/XMLSchema#boolean> .
+<urn:camayoc:command:job.add-many> <https://scbrown.github.io/quechua/ns#reach> "write" .
+<urn:camayoc:command:job.add-many> <https://scbrown.github.io/quechua/ns#runsVia> "local-graph" .
+<urn:camayoc:command:job.add> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://scbrown.github.io/quechua/ns#Command> .
+<urn:camayoc:command:job.add> <https://scbrown.github.io/quechua/ns#commandName> "job.add" .
+<urn:camayoc:command:job.add> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does job.add produce the declared fixture result?" .
+<urn:camayoc:command:job.add> <https://scbrown.github.io/quechua/ns#competencyQuestion> "How do I add in the local job graph?" .
+<urn:camayoc:command:job.add> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Is a recruiter without its required label refused?" .
+<urn:camayoc:command:job.add> <https://scbrown.github.io/quechua/ns#governedAt> "tool_layer" .
+<urn:camayoc:command:job.add> <https://scbrown.github.io/quechua/ns#irreversible> "false"^^<http://www.w3.org/2001/XMLSchema#boolean> .
+<urn:camayoc:command:job.add> <https://scbrown.github.io/quechua/ns#reach> "write" .
+<urn:camayoc:command:job.add> <https://scbrown.github.io/quechua/ns#runsVia> "local-graph" .
+<urn:camayoc:command:job.doctor> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://scbrown.github.io/quechua/ns#Command> .
+<urn:camayoc:command:job.doctor> <https://scbrown.github.io/quechua/ns#commandName> "job.doctor" .
+<urn:camayoc:command:job.doctor> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does job.doctor produce the declared fixture result?" .
+<urn:camayoc:command:job.doctor> <https://scbrown.github.io/quechua/ns#competencyQuestion> "How do I doctor in the local job graph?" .
+<urn:camayoc:command:job.doctor> <https://scbrown.github.io/quechua/ns#irreversible> "false"^^<http://www.w3.org/2001/XMLSchema#boolean> .
+<urn:camayoc:command:job.doctor> <https://scbrown.github.io/quechua/ns#reach> "read" .
+<urn:camayoc:command:job.doctor> <https://scbrown.github.io/quechua/ns#runsVia> "local-graph" .
+<urn:camayoc:command:job.list> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://scbrown.github.io/quechua/ns#Command> .
+<urn:camayoc:command:job.list> <https://scbrown.github.io/quechua/ns#commandName> "job.list" .
+<urn:camayoc:command:job.list> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does job.list produce the declared fixture result?" .
+<urn:camayoc:command:job.list> <https://scbrown.github.io/quechua/ns#competencyQuestion> "How do I list in the local job graph?" .
+<urn:camayoc:command:job.list> <https://scbrown.github.io/quechua/ns#irreversible> "false"^^<http://www.w3.org/2001/XMLSchema#boolean> .
+<urn:camayoc:command:job.list> <https://scbrown.github.io/quechua/ns#reach> "read" .
+<urn:camayoc:command:job.list> <https://scbrown.github.io/quechua/ns#runsVia> "local-graph" .
+<urn:camayoc:command:job.owed> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://scbrown.github.io/quechua/ns#Command> .
+<urn:camayoc:command:job.owed> <https://scbrown.github.io/quechua/ns#commandName> "job.owed" .
+<urn:camayoc:command:job.owed> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does job.owed produce the declared fixture result?" .
+<urn:camayoc:command:job.owed> <https://scbrown.github.io/quechua/ns#competencyQuestion> "How do I owed in the local job graph?" .
+<urn:camayoc:command:job.owed> <https://scbrown.github.io/quechua/ns#irreversible> "false"^^<http://www.w3.org/2001/XMLSchema#boolean> .
+<urn:camayoc:command:job.owed> <https://scbrown.github.io/quechua/ns#reach> "read" .
+<urn:camayoc:command:job.owed> <https://scbrown.github.io/quechua/ns#runsVia> "local-graph" .
+<urn:camayoc:command:job.pipeline> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://scbrown.github.io/quechua/ns#Command> .
+<urn:camayoc:command:job.pipeline> <https://scbrown.github.io/quechua/ns#commandName> "job.pipeline" .
+<urn:camayoc:command:job.pipeline> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does job.pipeline produce the declared fixture result?" .
+<urn:camayoc:command:job.pipeline> <https://scbrown.github.io/quechua/ns#competencyQuestion> "How do I pipeline in the local job graph?" .
+<urn:camayoc:command:job.pipeline> <https://scbrown.github.io/quechua/ns#irreversible> "false"^^<http://www.w3.org/2001/XMLSchema#boolean> .
+<urn:camayoc:command:job.pipeline> <https://scbrown.github.io/quechua/ns#reach> "read" .
+<urn:camayoc:command:job.pipeline> <https://scbrown.github.io/quechua/ns#runsVia> "local-graph" .
+<urn:camayoc:command:job.q> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://scbrown.github.io/quechua/ns#Command> .
+<urn:camayoc:command:job.q> <https://scbrown.github.io/quechua/ns#commandName> "job.q" .
+<urn:camayoc:command:job.q> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does job.q produce the declared fixture result?" .
+<urn:camayoc:command:job.q> <https://scbrown.github.io/quechua/ns#competencyQuestion> "How do I q in the local job graph?" .
+<urn:camayoc:command:job.q> <https://scbrown.github.io/quechua/ns#irreversible> "false"^^<http://www.w3.org/2001/XMLSchema#boolean> .
+<urn:camayoc:command:job.q> <https://scbrown.github.io/quechua/ns#reach> "read" .
+<urn:camayoc:command:job.q> <https://scbrown.github.io/quechua/ns#runsVia> "local-graph" .
+<urn:camayoc:command:job.rebuild> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://scbrown.github.io/quechua/ns#Command> .
+<urn:camayoc:command:job.rebuild> <https://scbrown.github.io/quechua/ns#commandName> "job.rebuild" .
+<urn:camayoc:command:job.rebuild> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does job.rebuild produce the declared fixture result?" .
+<urn:camayoc:command:job.rebuild> <https://scbrown.github.io/quechua/ns#competencyQuestion> "How do I rebuild in the local job graph?" .
+<urn:camayoc:command:job.rebuild> <https://scbrown.github.io/quechua/ns#governedAt> "tool_layer" .
+<urn:camayoc:command:job.rebuild> <https://scbrown.github.io/quechua/ns#irreversible> "false"^^<http://www.w3.org/2001/XMLSchema#boolean> .
+<urn:camayoc:command:job.rebuild> <https://scbrown.github.io/quechua/ns#reach> "write" .
+<urn:camayoc:command:job.rebuild> <https://scbrown.github.io/quechua/ns#runsVia> "local-graph" .
+<urn:camayoc:command:job.rm> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://scbrown.github.io/quechua/ns#Command> .
+<urn:camayoc:command:job.rm> <https://scbrown.github.io/quechua/ns#commandName> "job.rm" .
+<urn:camayoc:command:job.rm> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does job.rm produce the declared fixture result?" .
+<urn:camayoc:command:job.rm> <https://scbrown.github.io/quechua/ns#competencyQuestion> "How do I rm in the local job graph?" .
+<urn:camayoc:command:job.rm> <https://scbrown.github.io/quechua/ns#governedAt> "tool_layer" .
+<urn:camayoc:command:job.rm> <https://scbrown.github.io/quechua/ns#irreversible> "false"^^<http://www.w3.org/2001/XMLSchema#boolean> .
+<urn:camayoc:command:job.rm> <https://scbrown.github.io/quechua/ns#reach> "write" .
+<urn:camayoc:command:job.rm> <https://scbrown.github.io/quechua/ns#runsVia> "local-graph" .
+<urn:camayoc:command:job.rules> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://scbrown.github.io/quechua/ns#Command> .
+<urn:camayoc:command:job.rules> <https://scbrown.github.io/quechua/ns#commandName> "job.rules" .
+<urn:camayoc:command:job.rules> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does job.rules produce the declared fixture result?" .
+<urn:camayoc:command:job.rules> <https://scbrown.github.io/quechua/ns#competencyQuestion> "How do I rules in the local job graph?" .
+<urn:camayoc:command:job.rules> <https://scbrown.github.io/quechua/ns#irreversible> "false"^^<http://www.w3.org/2001/XMLSchema#boolean> .
+<urn:camayoc:command:job.rules> <https://scbrown.github.io/quechua/ns#reach> "read" .
+<urn:camayoc:command:job.rules> <https://scbrown.github.io/quechua/ns#runsVia> "local-graph" .
+<urn:camayoc:command:job.set> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://scbrown.github.io/quechua/ns#Command> .
+<urn:camayoc:command:job.set> <https://scbrown.github.io/quechua/ns#commandName> "job.set" .
+<urn:camayoc:command:job.set> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does job.set produce the declared fixture result?" .
+<urn:camayoc:command:job.set> <https://scbrown.github.io/quechua/ns#competencyQuestion> "How do I set in the local job graph?" .
+<urn:camayoc:command:job.set> <https://scbrown.github.io/quechua/ns#governedAt> "tool_layer" .
+<urn:camayoc:command:job.set> <https://scbrown.github.io/quechua/ns#irreversible> "false"^^<http://www.w3.org/2001/XMLSchema#boolean> .
+<urn:camayoc:command:job.set> <https://scbrown.github.io/quechua/ns#reach> "write" .
+<urn:camayoc:command:job.set> <https://scbrown.github.io/quechua/ns#runsVia> "local-graph" .
+<urn:camayoc:command:job.show> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://scbrown.github.io/quechua/ns#Command> .
+<urn:camayoc:command:job.show> <https://scbrown.github.io/quechua/ns#commandName> "job.show" .
+<urn:camayoc:command:job.show> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does job.show produce the declared fixture result?" .
+<urn:camayoc:command:job.show> <https://scbrown.github.io/quechua/ns#competencyQuestion> "How do I show in the local job graph?" .
+<urn:camayoc:command:job.show> <https://scbrown.github.io/quechua/ns#irreversible> "false"^^<http://www.w3.org/2001/XMLSchema#boolean> .
+<urn:camayoc:command:job.show> <https://scbrown.github.io/quechua/ns#reach> "read" .
+<urn:camayoc:command:job.show> <https://scbrown.github.io/quechua/ns#runsVia> "local-graph" .

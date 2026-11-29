@@ -1,0 +1,355 @@
+{
+  "tools": [
+    {
+      "_meta": {
+        "irreversible": false,
+        "reach": "write",
+        "records": "domain entity",
+        "runsVia": "local-graph"
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "add in the local job graph",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "fields": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "kind": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
+      "name": "job_add"
+    },
+    {
+      "_meta": {
+        "irreversible": false,
+        "reach": "write",
+        "records": "domain entity",
+        "runsVia": "local-graph"
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "add-many in the local job graph",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "file": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "skip_existing": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "kind",
+          "file"
+        ],
+        "type": "object"
+      },
+      "name": "job_add_many"
+    },
+    {
+      "_meta": {
+        "irreversible": false,
+        "reach": "write",
+        "records": "domain entity",
+        "runsVia": "local-graph"
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "set in the local job graph",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "append": {
+            "type": "boolean"
+          },
+          "field": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "field",
+          "value"
+        ],
+        "type": "object"
+      },
+      "name": "job_set"
+    },
+    {
+      "_meta": {
+        "irreversible": false,
+        "reach": "write",
+        "records": "domain entity",
+        "runsVia": "local-graph"
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "rm in the local job graph",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "name": "job_rm"
+    },
+    {
+      "_meta": {
+        "irreversible": false,
+        "reach": "read",
+        "records": "domain entity",
+        "runsVia": "local-graph"
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "list in the local job graph",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "fields": {
+            "type": "string"
+          },
+          "json": {
+            "type": "boolean"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "where": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
+      "name": "job_list"
+    },
+    {
+      "_meta": {
+        "irreversible": false,
+        "reach": "read",
+        "records": "domain entity",
+        "runsVia": "local-graph"
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "show in the local job graph",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "name": "job_show"
+    },
+    {
+      "_meta": {
+        "irreversible": false,
+        "reach": "read",
+        "records": "domain entity",
+        "runsVia": "local-graph"
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "q in the local job graph",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "sparql": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sparql"
+        ],
+        "type": "object"
+      },
+      "name": "job_q"
+    },
+    {
+      "_meta": {
+        "irreversible": false,
+        "reach": "read",
+        "records": "domain entity",
+        "runsVia": "local-graph"
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "doctor in the local job graph",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "name": "job_doctor"
+    },
+    {
+      "_meta": {
+        "irreversible": false,
+        "reach": "write",
+        "records": "domain entity",
+        "runsVia": "local-graph"
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "rebuild in the local job graph",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "name": "job_rebuild"
+    },
+    {
+      "_meta": {
+        "irreversible": false,
+        "reach": "read",
+        "records": "domain entity",
+        "runsVia": "local-graph"
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "rules in the local job graph",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "arg": {
+            "type": "string"
+          },
+          "json": {
+            "type": "boolean"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "name": "job_rules"
+    },
+    {
+      "_meta": {
+        "irreversible": false,
+        "reach": "read",
+        "records": "domain entity",
+        "runsVia": "local-graph"
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "pipeline in the local job graph",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "arg": {
+            "type": "string"
+          },
+          "json": {
+            "type": "boolean"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "name": "job_pipeline"
+    },
+    {
+      "_meta": {
+        "irreversible": false,
+        "reach": "read",
+        "records": "domain entity",
+        "runsVia": "local-graph"
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "owed in the local job graph",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "arg": {
+            "type": "string"
+          },
+          "json": {
+            "type": "boolean"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "name": "job_owed"
+    }
+  ]
+}

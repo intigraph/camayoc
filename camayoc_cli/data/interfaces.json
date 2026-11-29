@@ -1,0 +1,506 @@
+{
+  "job": {
+    "name": "job",
+    "graph": "urn:local:graph:job-search",
+    "namespace": "urn:local:job#",
+    "private": true,
+    "kinds": {
+      "rule": {
+        "class": "Rule",
+        "id_prefix": "rule-",
+        "required": [
+          "label",
+          "ruleText",
+          "topic",
+          "decidedOn",
+          "decidedBy"
+        ],
+        "summary": [
+          "topic",
+          "decidedOn",
+          "label"
+        ],
+        "fields": {
+          "label": "string",
+          "ruleText": "string",
+          "topic": "string",
+          "decidedOn": "date",
+          "decidedBy": "string",
+          "enforcedBy": "string",
+          "example": "string",
+          "supersedes": "ref",
+          "note": "string",
+          "quote": "string"
+        }
+      },
+      "role": {
+        "class": "Role",
+        "id_prefix": "role-",
+        "required": [
+          "label",
+          "company",
+          "receivedOn",
+          "status"
+        ],
+        "summary": [
+          "company",
+          "status",
+          "label"
+        ],
+        "fields": {
+          "label": "string",
+          "company": "string",
+          "receivedOn": "date",
+          "status": "string",
+          "via": "string",
+          "topic": "string",
+          "employment": "string",
+          "location": "string",
+          "level": "string",
+          "compStated": "string",
+          "compNote": "string",
+          "recruiter": "ref",
+          "folder": "string",
+          "note": "string",
+          "appliedOn": "date",
+          "confirmation": "string",
+          "nextStep": "string",
+          "nextStepOn": "date"
+        }
+      },
+      "recruiter": {
+        "class": "Recruiter",
+        "id_prefix": "recruiter-",
+        "required": [
+          "label"
+        ],
+        "summary": [
+          "firm",
+          "owedReply",
+          "label"
+        ],
+        "fields": {
+          "label": "string",
+          "firm": "string",
+          "kind": "string",
+          "via": "string",
+          "cheapSignal": "string",
+          "note": "string",
+          "owedReply": "string",
+          "lastContactOn": "date"
+        }
+      },
+      "band": {
+        "class": "MarketBand",
+        "id_prefix": "band-",
+        "required": [
+          "label"
+        ],
+        "summary": [
+          "low",
+          "median",
+          "high",
+          "label"
+        ],
+        "fields": {
+          "label": "string",
+          "currency": "string",
+          "low": "string",
+          "median": "string",
+          "high": "string",
+          "note": "string"
+        }
+      }
+    },
+    "views": {
+      "rules": {
+        "kind": "rule",
+        "arg": "topic",
+        "fields": [
+          "topic",
+          "decidedOn",
+          "label",
+          "ruleText"
+        ]
+      },
+      "pipeline": {
+        "kind": "role",
+        "fields": [
+          "company",
+          "status",
+          "nextStep",
+          "label"
+        ],
+        "where": [
+          "status!~declined",
+          "status!~ignored",
+          "status!~not pursued",
+          "status!~dead",
+          "status!~passed",
+          "status!~rejected",
+          "status!~pass-band",
+          "status!~stopped"
+        ]
+      },
+      "owed": {
+        "kind": "recruiter",
+        "where": [
+          "owedReply~"
+        ],
+        "fields": [
+          "firm",
+          "owedReply",
+          "label"
+        ]
+      }
+    },
+    "commands": [
+      {
+        "name": "job.add",
+        "reach": "write",
+        "runsVia": "local-graph",
+        "irreversible": false,
+        "records": "domain entity",
+        "summary": "add in the local job graph",
+        "parameters": {
+          "kind": {
+            "positional": true
+          },
+          "fields": {
+            "positional": true,
+            "many": true
+          }
+        },
+        "questions": [
+          {
+            "kind": "discovery",
+            "question": "How do I add in the local job graph?",
+            "routes": "job.add"
+          },
+          {
+            "kind": "answer",
+            "question": "Does job.add produce the declared fixture result?",
+            "arguments": "{\"kind\": \"recruiter\", \"fields\": [\"--id\", \"new\", \"--label\", \"Synthetic New\"]}",
+            "ask": "ASK { ?s ?p ?o }"
+          },
+          {
+            "kind": "refusal",
+            "question": "Is a recruiter without its required label refused?",
+            "arguments": "{\"kind\": \"recruiter\", \"fields\": [\"--id\", \"missing\"]}",
+            "expect": "refused"
+          }
+        ]
+      },
+      {
+        "name": "job.add-many",
+        "reach": "write",
+        "runsVia": "local-graph",
+        "irreversible": false,
+        "records": "domain entity",
+        "summary": "add-many in the local job graph",
+        "parameters": {
+          "kind": {
+            "positional": true
+          },
+          "file": {
+            "positional": true
+          },
+          "skip_existing": {
+            "type": "boolean"
+          }
+        },
+        "questions": [
+          {
+            "kind": "discovery",
+            "question": "How do I add-many in the local job graph?",
+            "routes": "job.add-many"
+          },
+          {
+            "kind": "answer",
+            "question": "Does job.add-many produce the declared fixture result?",
+            "arguments": "{\"kind\": \"recruiter\", \"file\": \"$BATCH\"}",
+            "ask": "ASK { ?s ?p ?o }"
+          }
+        ]
+      },
+      {
+        "name": "job.set",
+        "reach": "write",
+        "runsVia": "local-graph",
+        "irreversible": false,
+        "records": "domain entity",
+        "summary": "set in the local job graph",
+        "parameters": {
+          "id": {
+            "positional": true
+          },
+          "field": {
+            "positional": true
+          },
+          "value": {
+            "positional": true
+          },
+          "append": {
+            "type": "boolean"
+          }
+        },
+        "questions": [
+          {
+            "kind": "discovery",
+            "question": "How do I set in the local job graph?",
+            "routes": "job.set"
+          },
+          {
+            "kind": "answer",
+            "question": "Does job.set produce the declared fixture result?",
+            "arguments": "{\"id\": \"recruiter-fixture\", \"field\": \"label\", \"value\": \"Updated\"}",
+            "ask": "ASK { <urn:local:job#recruiter-fixture> <http://www.w3.org/2000/01/rdf-schema#label> \"Updated\" }"
+          }
+        ]
+      },
+      {
+        "name": "job.rm",
+        "reach": "write",
+        "runsVia": "local-graph",
+        "irreversible": false,
+        "records": "domain entity",
+        "summary": "rm in the local job graph",
+        "parameters": {
+          "id": {
+            "positional": true
+          }
+        },
+        "questions": [
+          {
+            "kind": "discovery",
+            "question": "How do I rm in the local job graph?",
+            "routes": "job.rm"
+          },
+          {
+            "kind": "answer",
+            "question": "Does job.rm produce the declared fixture result?",
+            "arguments": "{\"id\": \"recruiter-fixture\"}",
+            "ask": "ASK { FILTER NOT EXISTS { <urn:local:job#recruiter-fixture> ?p ?o } }"
+          }
+        ]
+      },
+      {
+        "name": "job.list",
+        "reach": "read",
+        "runsVia": "local-graph",
+        "irreversible": false,
+        "records": "domain entity",
+        "summary": "list in the local job graph",
+        "parameters": {
+          "kind": {
+            "positional": true
+          },
+          "where": {
+            "repeat": true
+          },
+          "fields": {},
+          "json": {
+            "type": "boolean"
+          }
+        },
+        "questions": [
+          {
+            "kind": "discovery",
+            "question": "How do I list in the local job graph?",
+            "routes": "job.list"
+          },
+          {
+            "kind": "answer",
+            "question": "Does job.list produce the declared fixture result?",
+            "arguments": "{\"kind\": \"recruiter\", \"json\": true}",
+            "ask": "ASK { ?s ?p ?o }"
+          }
+        ]
+      },
+      {
+        "name": "job.show",
+        "reach": "read",
+        "runsVia": "local-graph",
+        "irreversible": false,
+        "records": "domain entity",
+        "summary": "show in the local job graph",
+        "parameters": {
+          "id": {
+            "positional": true
+          }
+        },
+        "questions": [
+          {
+            "kind": "discovery",
+            "question": "How do I show in the local job graph?",
+            "routes": "job.show"
+          },
+          {
+            "kind": "answer",
+            "question": "Does job.show produce the declared fixture result?",
+            "arguments": "{\"id\": \"recruiter-fixture\"}",
+            "ask": "ASK { ?s ?p ?o }"
+          }
+        ]
+      },
+      {
+        "name": "job.q",
+        "reach": "read",
+        "runsVia": "local-graph",
+        "irreversible": false,
+        "records": "domain entity",
+        "summary": "q in the local job graph",
+        "parameters": {
+          "sparql": {
+            "positional": true
+          }
+        },
+        "questions": [
+          {
+            "kind": "discovery",
+            "question": "How do I q in the local job graph?",
+            "routes": "job.q"
+          },
+          {
+            "kind": "answer",
+            "question": "Does job.q produce the declared fixture result?",
+            "arguments": "{\"sparql\": \"SELECT ?s WHERE { ?s ?p ?o }\"}",
+            "ask": "ASK { ?s ?p ?o }"
+          }
+        ]
+      },
+      {
+        "name": "job.doctor",
+        "reach": "read",
+        "runsVia": "local-graph",
+        "irreversible": false,
+        "records": "domain entity",
+        "summary": "doctor in the local job graph",
+        "questions": [
+          {
+            "kind": "discovery",
+            "question": "How do I doctor in the local job graph?",
+            "routes": "job.doctor"
+          },
+          {
+            "kind": "refusal",
+            "question": "Does job.doctor produce the declared fixture result?",
+            "arguments": "{}",
+            "expect": "refused"
+          }
+        ]
+      },
+      {
+        "name": "job.rebuild",
+        "reach": "write",
+        "runsVia": "local-graph",
+        "irreversible": false,
+        "records": "domain entity",
+        "summary": "rebuild in the local job graph",
+        "questions": [
+          {
+            "kind": "discovery",
+            "question": "How do I rebuild in the local job graph?",
+            "routes": "job.rebuild"
+          },
+          {
+            "kind": "answer",
+            "question": "Does job.rebuild produce the declared fixture result?",
+            "arguments": "{}",
+            "ask": "ASK { ?s ?p ?o }"
+          }
+        ]
+      },
+      {
+        "name": "job.rules",
+        "reach": "read",
+        "runsVia": "local-graph",
+        "irreversible": false,
+        "records": "domain entity",
+        "summary": "rules in the local job graph",
+        "parameters": {
+          "arg": {
+            "positional": true,
+            "optional": true
+          },
+          "json": {
+            "type": "boolean"
+          }
+        },
+        "questions": [
+          {
+            "kind": "discovery",
+            "question": "How do I rules in the local job graph?",
+            "routes": "job.rules"
+          },
+          {
+            "kind": "answer",
+            "question": "Does job.rules produce the declared fixture result?",
+            "arguments": "{}",
+            "ask": "ASK { ?s ?p ?o }"
+          }
+        ]
+      },
+      {
+        "name": "job.pipeline",
+        "reach": "read",
+        "runsVia": "local-graph",
+        "irreversible": false,
+        "records": "domain entity",
+        "summary": "pipeline in the local job graph",
+        "parameters": {
+          "arg": {
+            "positional": true,
+            "optional": true
+          },
+          "json": {
+            "type": "boolean"
+          }
+        },
+        "questions": [
+          {
+            "kind": "discovery",
+            "question": "How do I pipeline in the local job graph?",
+            "routes": "job.pipeline"
+          },
+          {
+            "kind": "answer",
+            "question": "Does job.pipeline produce the declared fixture result?",
+            "arguments": "{}",
+            "ask": "ASK { ?s ?p ?o }"
+          }
+        ]
+      },
+      {
+        "name": "job.owed",
+        "reach": "read",
+        "runsVia": "local-graph",
+        "irreversible": false,
+        "records": "domain entity",
+        "summary": "owed in the local job graph",
+        "parameters": {
+          "arg": {
+            "positional": true,
+            "optional": true
+          },
+          "json": {
+            "type": "boolean"
+          }
+        },
+        "questions": [
+          {
+            "kind": "discovery",
+            "question": "How do I owed in the local job graph?",
+            "routes": "job.owed"
+          },
+          {
+            "kind": "answer",
+            "question": "Does job.owed produce the declared fixture result?",
+            "arguments": "{}",
+            "ask": "ASK { ?s ?p ?o }"
+          }
+        ]
+      }
+    ]
+  }
+}
