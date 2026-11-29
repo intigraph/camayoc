@@ -56,7 +56,8 @@ class SurfaceAgreementTests(unittest.TestCase):
 
     def test_mcp_server_serves_the_generated_list(self):
         generated = json.loads((ROOT / "camayoc_cli/data/mcp-tools.json").read_text())["tools"]
-        self.assertEqual([t["name"] for t in generated], list(self.tools))
+        interfaces = json.loads((ROOT / "camayoc_cli/data/interface-mcp-tools.json").read_text())["tools"]
+        self.assertEqual([t["name"] for t in generated + interfaces], list(self.tools))
         self.assertEqual("camayoc-memory", self.init["serverInfo"]["name"])
         self.assertIn("tools", self.init["capabilities"])
 

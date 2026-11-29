@@ -129,6 +129,8 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--json", action="store_true")
     pr.add_argument("--static", action="store_true")
     pr.add_argument("--section")
+    from . import interfaces
+    interfaces.add_parsers(sub)
     return ap
 
 
@@ -148,6 +150,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.command is None:
         ap.print_help()
         return 2
+    from . import interfaces
+    if args.command in interfaces.definitions():
+        command = args.command + "." + args.interface_verb
+        return _emit(interfaces.call(command, {k: v for k, v in vars(args).items() if k not in ("command", "interface_verb")}), False)
     if args.command == "backlog":
         from . import offline
         print(json.dumps(offline.backlog()))

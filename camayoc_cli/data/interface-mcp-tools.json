@@ -1,0 +1,377 @@
+{
+  "tools": [
+    {
+      "_meta": {
+        "irreversible": false,
+        "reach": "write",
+        "records": "local job entity facts",
+        "runsVia": "local-graph"
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Record one role, recruiter, rule or market band in the local job graph; use when new information arrives.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "fields": {
+            "description": "Remaining --field value pairs, including optional --id; required fields depend on kind.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "kind": {
+            "description": "Entity kind: role, recruiter, rule or band; selects the required fields and ID prefix.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
+      "name": "job_add"
+    },
+    {
+      "_meta": {
+        "irreversible": false,
+        "reach": "write",
+        "records": "local job entity facts",
+        "runsVia": "local-graph"
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Import a JSONL batch as local job entities in one validated write; use for bulk entry.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "file": {
+            "description": "Path to a local JSONL file containing one entity field map per line, with optional id.",
+            "type": "string"
+          },
+          "kind": {
+            "description": "Entity kind: role, recruiter, rule or band; selects the required fields and ID prefix.",
+            "type": "string"
+          },
+          "skip_existing": {
+            "description": "Skip duplicate IDs during batch import; otherwise refuse the entire batch.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "kind",
+          "file"
+        ],
+        "type": "object"
+      },
+      "name": "job_add_many"
+    },
+    {
+      "_meta": {
+        "irreversible": false,
+        "reach": "write",
+        "records": "local job entity facts",
+        "runsVia": "local-graph"
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Replace or append a field on an existing job entity; use to record application progress or corrections.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "append": {
+            "description": "Keep existing values and add this value instead of replacing the field.",
+            "type": "boolean"
+          },
+          "field": {
+            "description": "Declared field to change, such as status, label or nextStep.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Existing entity ID, such as role-active; accepts a short ID or full IRI.",
+            "type": "string"
+          },
+          "value": {
+            "description": "New field value; dates use YYYY-MM-DD and references use entity IDs.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "field",
+          "value"
+        ],
+        "type": "object"
+      },
+      "name": "job_set"
+    },
+    {
+      "_meta": {
+        "irreversible": false,
+        "reach": "write",
+        "records": "local job entity facts",
+        "runsVia": "local-graph"
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Remove all facts about one job entity from the local record; use to retract an entry, with recovery through git history.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "Existing entity ID, such as role-active; accepts a short ID or full IRI.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "name": "job_rm"
+    },
+    {
+      "_meta": {
+        "irreversible": false,
+        "reach": "read",
+        "records": "none",
+        "runsVia": "local-graph"
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "List local job entities of one kind with optional field filters and columns; records nothing.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "fields": {
+            "description": "Comma-separated columns to display; defaults to the selected kind summary.",
+            "type": "string"
+          },
+          "json": {
+            "description": "Return entity fields as JSON instead of a tabular listing.",
+            "type": "boolean"
+          },
+          "kind": {
+            "description": "Entity kind: role, recruiter, rule or band; selects the required fields and ID prefix.",
+            "type": "string"
+          },
+          "where": {
+            "description": "Repeatable filter: field=value, field~substring or field!~substring.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
+      "name": "job_list"
+    },
+    {
+      "_meta": {
+        "irreversible": false,
+        "reach": "read",
+        "records": "none",
+        "runsVia": "local-graph"
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Show every recorded field of one local job entity by ID; use to inspect its details, records nothing.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "Existing entity ID, such as role-active; accepts a short ID or full IRI.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "name": "job_show"
+    },
+    {
+      "_meta": {
+        "irreversible": false,
+        "reach": "read",
+        "records": "none",
+        "runsVia": "local-graph"
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Run a SPARQL read against the local job store for custom questions; records nothing and refuses federation.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "sparql": {
+            "description": "SPARQL read query for the local graph; remote SERVICE clauses are refused.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sparql"
+        ],
+        "type": "object"
+      },
+      "name": "job_q"
+    },
+    {
+      "_meta": {
+        "irreversible": false,
+        "reach": "read",
+        "records": "none",
+        "runsVia": "local-graph"
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Check local job shapes, file/store agreement and uncommitted records; use to diagnose drift, records nothing.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "name": "job_doctor"
+    },
+    {
+      "_meta": {
+        "irreversible": false,
+        "reach": "write",
+        "records": "local database rebuilt from tracked facts",
+        "runsVia": "local-graph"
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Validate the tracked job record and replace its local database from those facts; use to repair store drift.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "name": "job_rebuild"
+    },
+    {
+      "_meta": {
+        "irreversible": false,
+        "reach": "read",
+        "records": "none",
+        "runsVia": "local-graph"
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "List recorded job-search rules, optionally by topic; use to recall constraints before deciding, records nothing.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "arg": {
+            "description": "Optional topic to match when recalling recorded rules.",
+            "type": "string"
+          },
+          "json": {
+            "description": "Return entity fields as JSON instead of a tabular listing.",
+            "type": "boolean"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "name": "job_rules"
+    },
+    {
+      "_meta": {
+        "irreversible": false,
+        "reach": "read",
+        "records": "none",
+        "runsVia": "local-graph"
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "List roles whose status remains active with their next steps; use to review live applications, records nothing.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "arg": {
+            "description": "Reserved optional view argument; this view has no positional filter. Use list --where for filtering.",
+            "type": "string"
+          },
+          "json": {
+            "description": "Return entity fields as JSON instead of a tabular listing.",
+            "type": "boolean"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "name": "job_pipeline"
+    },
+    {
+      "_meta": {
+        "irreversible": false,
+        "reach": "read",
+        "records": "none",
+        "runsVia": "local-graph"
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "List recruiters with a recorded reply obligation; use to plan follow-ups, records nothing.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "arg": {
+            "description": "Reserved optional view argument; this view has no positional filter. Use list --where for filtering.",
+            "type": "string"
+          },
+          "json": {
+            "description": "Return entity fields as JSON instead of a tabular listing.",
+            "type": "boolean"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "name": "job_owed"
+    }
+  ]
+}

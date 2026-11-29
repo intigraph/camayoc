@@ -1,0 +1,20 @@
+<urn:local:job#recruiter-fixture> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <urn:local:job#Recruiter> .
+<urn:local:job#recruiter-fixture> <http://www.w3.org/2000/01/rdf-schema#label> "Synthetic Recruiter" .
+<urn:local:job#recruiter-fixture> <urn:local:job#owedReply> "Follow up" .
+<urn:local:job#role-active> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <urn:local:job#Role> .
+<urn:local:job#role-active> <http://www.w3.org/2000/01/rdf-schema#label> "Synthetic Active Role" .
+<urn:local:job#role-active> <urn:local:job#company> "Synthetic Company" .
+<urn:local:job#role-active> <urn:local:job#receivedOn> "2026-01-01"^^<http://www.w3.org/2001/XMLSchema#date> .
+<urn:local:job#role-active> <urn:local:job#status> "applied" .
+<urn:local:job#role-active> <urn:local:job#nextStep> "Follow up" .
+<urn:local:job#role-closed> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <urn:local:job#Role> .
+<urn:local:job#role-closed> <http://www.w3.org/2000/01/rdf-schema#label> "Synthetic Closed Role" .
+<urn:local:job#role-closed> <urn:local:job#company> "Synthetic Company" .
+<urn:local:job#role-closed> <urn:local:job#receivedOn> "2026-01-01"^^<http://www.w3.org/2001/XMLSchema#date> .
+<urn:local:job#role-closed> <urn:local:job#status> "rejected" .
+<urn:local:job#rule-fixture> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <urn:local:job#Rule> .
+<urn:local:job#rule-fixture> <http://www.w3.org/2000/01/rdf-schema#label> "Synthetic Rule" .
+<urn:local:job#rule-fixture> <urn:local:job#ruleText> "Synthetic constraint" .
+<urn:local:job#rule-fixture> <urn:local:job#topic> "comp" .
+<urn:local:job#rule-fixture> <urn:local:job#decidedOn> "2026-01-01"^^<http://www.w3.org/2001/XMLSchema#date> .
+<urn:local:job#rule-fixture> <urn:local:job#decidedBy> "Synthetic Operator" .

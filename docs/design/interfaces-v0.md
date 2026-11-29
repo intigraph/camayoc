@@ -1,0 +1,70 @@
+# Declarative interfaces v0
+
+**Implementation status:** job slice implemented; fin, print, other adapters,
+pendant recipes and warrant binding remain follow-up work. No release or
+private-store migration is performed by this change.
+
+## Declaration and generated surfaces
+
+`interfaces/job.toml` contains public schemas and command definitions only.
+It ports the job schema and local graph semantics from lifegraph. Personal
+field `steveQuote` becomes `quote`; personal defaults are omitted. Publication
+is deliberately omitted from v0. The original memory tool files remain unchanged.
+
+Run `just interface-tools` to generate CLI definitions, MCP definitions,
+Command Turtle and domain shapes. Run `just interface-tools --check` to refuse
+drift. CLI and MCP dispatch the same adapter using these generated definitions.
+The generator validates Command nodes with pySHACL against the vendored Quechua
+capability profile from commit `09080a24815c65e5ab81bff252ba8e93cd078460`.
+Its required SHA-256 is
+`b132da422abcf7d5ad08319bf7c0ce23254e6299fe4de12bf3de979b11d2558d`.
+A missing question is refused by that profile's competencyQuestion constraint.
+
+## Private configuration
+
+Interface commands require Python 3.11+ for standard-library TOML parsing;
+Python 3.10 refuses them with a plain message while the memory commands remain
+available. The wheel has no runtime dependencies.
+
+The adapter requires `~/.config/camayoc/interfaces/job.toml`. Nothing falls back
+to the central Quipu server. Example configuration, using synthetic paths:
+
+```toml
+repo = "/path/to/private/repository"
+data = "pendant/export.nt"
+db = ".quipu/local.db"
+# Optional existing local store identifiers and shapes:
+# graph = "urn:local:graph:job-search"
+# namespace = "urn:local:job#"
+# shapes = "pendant/shapes.ttl"
+
+[field_map]
+quote = "legacyQuote"
+```
+
+Host-local `[defaults.<kind>]` tables may supply defaults. Private configuration
+is checked recursively: an HTTP(S) URL anywhere is refused before invoking a
+process. SPARQL SERVICE queries are also refused. The adapter uses only the
+local `quipu` CLI; `LIFEGRAPH_QP` selects its executable for testing or installation.
+The namespace and graph may be overridden locally for an existing store.
+Generated shapes are used unless a local shapes path is explicitly configured.
+
+Writes validate the complete prospective graph, build a fresh database, load
+shapes and verify the triple count before replacing the record and database.
+Keep the N-Triples record under Git as in lifegraph. The adapter preserves
+lifegraph's single-writer assumption; concurrent writers are not supported.
+Database and file replacement are separate filesystem operations: a crash between
+them requires `cy job rebuild`. `cy job doctor` detects count disagreement and
+uncommitted changes. No commit or push is performed by the adapter.
+
+## Competency gate
+
+Every command declares at least one question. Answer cases run their calls on
+a synthetic temporary local store and evaluate their SPARQL ASK against the
+resulting N-Triples, and assert command-specific output (including excluded
+closed roles). Each write command has a refusal case that must fail with the
+expected reason and preserve the tracked record. Discovery cases call the existing
+Jev `map_question` when a key is available, requiring the declared route at
+confidence 0.75 or greater. With no key they print `NOT RUN` by question name;
+this is not discovery acceptance. Both integration and namespace-reports CI supply a checksum-pinned
+Quipu CLI and runs the generator drift gate and all local fixture checks.

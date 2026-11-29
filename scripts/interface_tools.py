@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Generate interface CLI definitions, MCP tools, shapes and capability nodes."""
+from __future__ import annotations
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import sys
+import tomllib
+
+ROOT = Path(__file__).resolve().parents[1]
+PIN = 'b132da422abcf7d5ad08319bf7c0ce23254e6299fe4de12bf3de979b11d2558d'
+Q = 'https://scbrown.github.io/quechua/ns#'
+
+
+def generate(root=ROOT):
+    from rdflib import Graph, Namespace, URIRef, Literal, RDF, RDFS, XSD, BNode
+    from pyshacl import validate
+    profile = root / 'vendor/quechua/capability.shapes.ttl'
+    if hashlib.sha256(profile.read_bytes()).hexdigest() != PIN:
+        raise ValueError('capability profile checksum differs from pinned upstream')
+    domains, tools, outputs = {}, [], {}
+    for path in sorted((root / 'interfaces').glob('*.toml')):
+        d = tomllib.loads(path.read_text())
+        name = d['name']
+        if name != path.stem or name in domains:
+            raise ValueError('domain name must match its unique filename')
+        g, shapes = Graph(), Graph()
+        q, sh = Namespace(Q), Namespace('http://www.w3.org/ns/shacl#')
+        for c in d['commands']:
+            if not c['name'].startswith(name + '.'):
+                raise ValueError('command must belong to its domain')
+            node = URIRef('urn:camayoc:command:' + c['name'])
+            g.add((node, RDF.type, q.Command))
+            for key in ('commandName', 'reach', 'runsVia'):
+                g.add((node, q[key], Literal(c['name'] if key == 'commandName' else c[key])))
+            for question in c.get('questions', []):
+                if question['kind'] not in ('answer', 'discovery', 'refusal'):
+                    raise ValueError('unknown competency question kind')
+                g.add((node, q.competencyQuestion, Literal(question['question'])))
+            if 'irreversible' in c:
+                g.add((node, q.irreversible, Literal(c['irreversible'])))
+            if c.get('undoneBy'):
+                g.add((node, q.undoneBy, URIRef('urn:camayoc:command:' + c['undoneBy'])))
+            if c['reach'] != 'read':
+                g.add((node, q.governedAt, Literal('tool_layer')))
+            props, required = {}, []
+            for p, spec in c.get('parameters', {}).items():
+                typ = spec.get('type', 'string')
+                props[p] = {'type': 'array', 'items': {'type': 'string'}} if spec.get('many') or spec.get('repeat') else {'type': typ}
+                props[p]['description'] = spec['help']
+                if spec.get('positional') and not spec.get('optional') and not spec.get('many'):
+                    required.append(p)
+            tools.append({'name': c['name'].replace('.', '_').replace('-', '_'), 'description': c['summary'],
+                          'inputSchema': {'type': 'object', 'properties': props, 'required': required, 'additionalProperties': False},
+                          'annotations': {'readOnlyHint': c['reach'] == 'read', 'destructiveHint': c.get('irreversible', False), 'openWorldHint': False},
+                          '_meta': {k: c[k] for k in ('reach', 'runsVia', 'records', 'irreversible', 'undoneBy') if k in c}})
+        conforms, report, text = validate(g, shacl_graph=Graph().parse(profile))
+        if not conforms:
+            raise ValueError(text)
+        for k in d['kinds'].values():
+            node = URIRef(d['namespace'] + k['class'] + 'Shape')
+            shapes.add((node, RDF.type, sh.NodeShape))
+            shapes.add((node, sh.targetClass, URIRef(d['namespace'] + k['class'])))
+            for field, typ in k['fields'].items():
+                prop = BNode()
+                shapes.add((node, sh.property, prop))
+                shapes.add((prop, sh.path, RDFS.label if field == 'label' else URIRef(d['namespace'] + field)))
+                if field in k['required']:
+                    shapes.add((prop, sh.minCount, Literal(1)))
+                if typ == 'ref':
+                    shapes.add((prop, sh.nodeKind, sh.IRI))
+                else:
+                    shapes.add((prop, sh.datatype, {'string': XSD.string, 'date': XSD.date, 'decimal': XSD.decimal, 'bool': XSD.boolean}[typ]))
+        # Canonical N-Triples is valid Turtle and avoids random blank-node labels.
+        from rdflib.compare import to_canonical_graph
+        def stable(graph):
+            return '\n'.join(sorted(to_canonical_graph(graph).serialize(format='nt').splitlines())) + '\n'
+        outputs[root / f'interfaces/{name}.commands.ttl'] = stable(g)
+        outputs[root / f'camayoc_cli/data/{name}.shapes.ttl'] = stable(shapes)
+        domains[name] = d
+    outputs[root / 'camayoc_cli/data/interfaces.json'] = json.dumps(domains, indent=2) + '\n'
+    outputs[root / 'camayoc_cli/data/interface-mcp-tools.json'] = json.dumps({'tools': tools}, indent=2, sort_keys=True) + '\n'
+    return outputs
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('--check', action='store_true')
+    args = ap.parse_args()
+    try:
+        for path, data in generate().items():
+            if args.check:
+                if not path.exists() or path.read_text() != data:
+                    raise ValueError(f'generated interface drift: {path.relative_to(ROOT)}')
+            else:
+                path.write_text(data)
+    except (ValueError, KeyError) as exc:
+        print(f'REFUSED: {exc}', file=sys.stderr)
+        return 1
+    return 0
+
+if __name__ == '__main__':
+    sys.exit(main())

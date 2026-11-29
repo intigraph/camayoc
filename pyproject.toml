@@ -23,7 +23,7 @@ cy = "camayoc_cli.cli:main"
 packages = ["camayoc_cli"]
 
 [tool.setuptools.package-data]
-camayoc_cli = ["data/*.json", "primer.md"]
+camayoc_cli = ["data/*.json", "data/*.ttl", "primer.md"]
 
 [dependency-groups]
 review = [
