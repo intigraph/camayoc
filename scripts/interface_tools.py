@@ -51,14 +51,14 @@ def generate(root=ROOT):
                 props[p]['description'] = spec['help']
                 if spec.get('positional') and not spec.get('optional') and not spec.get('many'):
                     required.append(p)
-            tools.append({'name': c['name'].replace('.', '_').replace('-', '_'), 'description': c['summary'],
+            tools.append({'name': c['name'].replace('.', '_').replace('-', '_'), 'description': c['summary'] + (' (not yet tested on this device)' if c.get('tested') is False else ''),
                           'inputSchema': {'type': 'object', 'properties': props, 'required': required, 'additionalProperties': False},
-                          'annotations': {'readOnlyHint': c['reach'] == 'read', 'destructiveHint': c.get('irreversible', False), 'openWorldHint': False},
-                          '_meta': {k: c[k] for k in ('reach', 'runsVia', 'records', 'irreversible', 'undoneBy') if k in c}})
+                          'annotations': {'readOnlyHint': c['reach'] == 'read', 'destructiveHint': c.get('irreversible', False), 'openWorldHint': c['runsVia'] == 'external-cli'},
+                          '_meta': {k: c[k] for k in ('reach', 'runsVia', 'records', 'irreversible', 'undoneBy', 'tested') if k in c}})
         conforms, report, text = validate(g, shacl_graph=Graph().parse(profile))
         if not conforms:
             raise ValueError(text)
-        for k in d['kinds'].values():
+        for k in d.get('kinds', {}).values():
             node = URIRef(d['namespace'] + k['class'] + 'Shape')
             shapes.add((node, RDF.type, sh.NodeShape))
             shapes.add((node, sh.targetClass, URIRef(d['namespace'] + k['class'])))

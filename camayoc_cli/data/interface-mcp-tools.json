@@ -3,6 +3,253 @@
     {
       "_meta": {
         "irreversible": false,
+        "reach": "act",
+        "records": "digest-only host-local CommandCall and Receipt",
+        "runsVia": "external-cli",
+        "tested": true,
+        "undoneBy": "home.stop"
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Play a selected movie on a requested Cast device.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm": {
+            "description": "Mark an explicit request from a person; v0 duty marker, not a warrant.",
+            "type": "boolean"
+          },
+          "device": {
+            "description": "Requested device; must be allowed by host-local device policy.",
+            "type": "string"
+          },
+          "what": {
+            "description": "Movie title or library key to play.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device",
+          "what"
+        ],
+        "type": "object"
+      },
+      "name": "home_play"
+    },
+    {
+      "_meta": {
+        "irreversible": false,
+        "reach": "act",
+        "records": "digest-only host-local CommandCall and Receipt",
+        "runsVia": "external-cli",
+        "tested": true,
+        "undoneBy": "home.tv-input"
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Read the current TV input, then change it and return the previous input.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm": {
+            "description": "Mark an explicit request from a person; v0 duty marker, not a warrant.",
+            "type": "boolean"
+          },
+          "input": {
+            "description": "Requested TV input; the previous input is returned for undo.",
+            "type": "string"
+          },
+          "tv": {
+            "description": "Requested device; must be allowed by host-local device policy.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tv",
+          "input"
+        ],
+        "type": "object"
+      },
+      "name": "home_tv_input"
+    },
+    {
+      "_meta": {
+        "irreversible": false,
+        "reach": "read",
+        "records": "digest-only host-local CommandCall and Receipt",
+        "runsVia": "external-cli",
+        "tested": true
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": true
+      },
+      "description": "Read Cast status and Plex sessions for a requested device.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "device": {
+            "description": "Requested device; must be allowed by host-local device policy.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device"
+        ],
+        "type": "object"
+      },
+      "name": "home_status"
+    },
+    {
+      "_meta": {
+        "irreversible": false,
+        "reach": "act",
+        "records": "digest-only host-local CommandCall and Receipt",
+        "runsVia": "external-cli",
+        "tested": false,
+        "undoneBy": "home.resume"
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Pause the current Cast playback. (not yet tested on this device)",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm": {
+            "description": "Mark an explicit request from a person; v0 duty marker, not a warrant.",
+            "type": "boolean"
+          },
+          "device": {
+            "description": "Requested device; must be allowed by host-local device policy.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device"
+        ],
+        "type": "object"
+      },
+      "name": "home_pause"
+    },
+    {
+      "_meta": {
+        "irreversible": false,
+        "reach": "act",
+        "records": "digest-only host-local CommandCall and Receipt",
+        "runsVia": "external-cli",
+        "tested": false,
+        "undoneBy": "home.pause"
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Resume the current Cast playback. (not yet tested on this device)",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm": {
+            "description": "Mark an explicit request from a person; v0 duty marker, not a warrant.",
+            "type": "boolean"
+          },
+          "device": {
+            "description": "Requested device; must be allowed by host-local device policy.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device"
+        ],
+        "type": "object"
+      },
+      "name": "home_resume"
+    },
+    {
+      "_meta": {
+        "irreversible": false,
+        "reach": "act",
+        "records": "digest-only host-local CommandCall and Receipt",
+        "runsVia": "external-cli",
+        "tested": false,
+        "undoneBy": "home.play"
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Stop the current Cast playback. (not yet tested on this device)",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm": {
+            "description": "Mark an explicit request from a person; v0 duty marker, not a warrant.",
+            "type": "boolean"
+          },
+          "device": {
+            "description": "Requested device; must be allowed by host-local device policy.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device"
+        ],
+        "type": "object"
+      },
+      "name": "home_stop"
+    },
+    {
+      "_meta": {
+        "irreversible": true,
+        "reach": "act",
+        "records": "digest-only host-local CommandCall and Receipt",
+        "runsVia": "external-cli",
+        "tested": true
+      },
+      "annotations": {
+        "destructiveHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Speak requested text through a Cast device.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm": {
+            "description": "Mark an explicit request from a person; v0 duty marker, not a warrant.",
+            "type": "boolean"
+          },
+          "device": {
+            "description": "Requested device; must be allowed by host-local device policy.",
+            "type": "string"
+          },
+          "text": {
+            "description": "Requested speech text.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device",
+          "text"
+        ],
+        "type": "object"
+      },
+      "name": "home_speak"
+    },
+    {
+      "_meta": {
+        "irreversible": false,
         "reach": "write",
         "records": "local job entity facts",
         "runsVia": "local-graph"

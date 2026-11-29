@@ -1,0 +1,80 @@
+<urn:camayoc:command:home.pause> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://scbrown.github.io/quechua/ns#Command> .
+<urn:camayoc:command:home.pause> <https://scbrown.github.io/quechua/ns#commandName> "home.pause" .
+<urn:camayoc:command:home.pause> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does pause invoke the declared argv and leave an asserted receipt?" .
+<urn:camayoc:command:home.pause> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does pause refuse denied device and leave a rejected receipt?" .
+<urn:camayoc:command:home.pause> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does pause refuse missing confirm and leave a rejected receipt?" .
+<urn:camayoc:command:home.pause> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does pause refuse unknown device and leave a rejected receipt?" .
+<urn:camayoc:command:home.pause> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Pause the living-room TV" .
+<urn:camayoc:command:home.pause> <https://scbrown.github.io/quechua/ns#governedAt> "tool_layer" .
+<urn:camayoc:command:home.pause> <https://scbrown.github.io/quechua/ns#irreversible> "false"^^<http://www.w3.org/2001/XMLSchema#boolean> .
+<urn:camayoc:command:home.pause> <https://scbrown.github.io/quechua/ns#reach> "act" .
+<urn:camayoc:command:home.pause> <https://scbrown.github.io/quechua/ns#runsVia> "external-cli" .
+<urn:camayoc:command:home.pause> <https://scbrown.github.io/quechua/ns#undoneBy> <urn:camayoc:command:home.resume> .
+<urn:camayoc:command:home.play> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://scbrown.github.io/quechua/ns#Command> .
+<urn:camayoc:command:home.play> <https://scbrown.github.io/quechua/ns#commandName> "home.play" .
+<urn:camayoc:command:home.play> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does play invoke the declared argv and leave an asserted receipt?" .
+<urn:camayoc:command:home.play> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does play refuse denied device and leave a rejected receipt?" .
+<urn:camayoc:command:home.play> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does play refuse missing confirm and leave a rejected receipt?" .
+<urn:camayoc:command:home.play> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does play refuse unknown device and leave a rejected receipt?" .
+<urn:camayoc:command:home.play> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Put a requested movie on the living-room TV" .
+<urn:camayoc:command:home.play> <https://scbrown.github.io/quechua/ns#governedAt> "tool_layer" .
+<urn:camayoc:command:home.play> <https://scbrown.github.io/quechua/ns#irreversible> "false"^^<http://www.w3.org/2001/XMLSchema#boolean> .
+<urn:camayoc:command:home.play> <https://scbrown.github.io/quechua/ns#reach> "act" .
+<urn:camayoc:command:home.play> <https://scbrown.github.io/quechua/ns#runsVia> "external-cli" .
+<urn:camayoc:command:home.play> <https://scbrown.github.io/quechua/ns#undoneBy> <urn:camayoc:command:home.stop> .
+<urn:camayoc:command:home.resume> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://scbrown.github.io/quechua/ns#Command> .
+<urn:camayoc:command:home.resume> <https://scbrown.github.io/quechua/ns#commandName> "home.resume" .
+<urn:camayoc:command:home.resume> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does resume invoke the declared argv and leave an asserted receipt?" .
+<urn:camayoc:command:home.resume> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does resume refuse denied device and leave a rejected receipt?" .
+<urn:camayoc:command:home.resume> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does resume refuse missing confirm and leave a rejected receipt?" .
+<urn:camayoc:command:home.resume> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does resume refuse unknown device and leave a rejected receipt?" .
+<urn:camayoc:command:home.resume> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Resume the living-room TV" .
+<urn:camayoc:command:home.resume> <https://scbrown.github.io/quechua/ns#governedAt> "tool_layer" .
+<urn:camayoc:command:home.resume> <https://scbrown.github.io/quechua/ns#irreversible> "false"^^<http://www.w3.org/2001/XMLSchema#boolean> .
+<urn:camayoc:command:home.resume> <https://scbrown.github.io/quechua/ns#reach> "act" .
+<urn:camayoc:command:home.resume> <https://scbrown.github.io/quechua/ns#runsVia> "external-cli" .
+<urn:camayoc:command:home.resume> <https://scbrown.github.io/quechua/ns#undoneBy> <urn:camayoc:command:home.pause> .
+<urn:camayoc:command:home.speak> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://scbrown.github.io/quechua/ns#Command> .
+<urn:camayoc:command:home.speak> <https://scbrown.github.io/quechua/ns#commandName> "home.speak" .
+<urn:camayoc:command:home.speak> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does speak invoke the declared argv and leave an asserted receipt?" .
+<urn:camayoc:command:home.speak> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does speak refuse denied device and leave a rejected receipt?" .
+<urn:camayoc:command:home.speak> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does speak refuse missing confirm and leave a rejected receipt?" .
+<urn:camayoc:command:home.speak> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does speak refuse unknown device and leave a rejected receipt?" .
+<urn:camayoc:command:home.speak> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Say this message on the living-room TV" .
+<urn:camayoc:command:home.speak> <https://scbrown.github.io/quechua/ns#governedAt> "tool_layer" .
+<urn:camayoc:command:home.speak> <https://scbrown.github.io/quechua/ns#irreversible> "true"^^<http://www.w3.org/2001/XMLSchema#boolean> .
+<urn:camayoc:command:home.speak> <https://scbrown.github.io/quechua/ns#reach> "act" .
+<urn:camayoc:command:home.speak> <https://scbrown.github.io/quechua/ns#runsVia> "external-cli" .
+<urn:camayoc:command:home.status> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://scbrown.github.io/quechua/ns#Command> .
+<urn:camayoc:command:home.status> <https://scbrown.github.io/quechua/ns#commandName> "home.status" .
+<urn:camayoc:command:home.status> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does status invoke the declared argv and leave an asserted receipt?" .
+<urn:camayoc:command:home.status> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does status refuse denied device and leave a rejected receipt?" .
+<urn:camayoc:command:home.status> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does status refuse unknown device and leave a rejected receipt?" .
+<urn:camayoc:command:home.status> <https://scbrown.github.io/quechua/ns#competencyQuestion> "What is playing on the living-room TV?" .
+<urn:camayoc:command:home.status> <https://scbrown.github.io/quechua/ns#irreversible> "false"^^<http://www.w3.org/2001/XMLSchema#boolean> .
+<urn:camayoc:command:home.status> <https://scbrown.github.io/quechua/ns#reach> "read" .
+<urn:camayoc:command:home.status> <https://scbrown.github.io/quechua/ns#runsVia> "external-cli" .
+<urn:camayoc:command:home.stop> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://scbrown.github.io/quechua/ns#Command> .
+<urn:camayoc:command:home.stop> <https://scbrown.github.io/quechua/ns#commandName> "home.stop" .
+<urn:camayoc:command:home.stop> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does stop invoke the declared argv and leave an asserted receipt?" .
+<urn:camayoc:command:home.stop> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does stop refuse denied device and leave a rejected receipt?" .
+<urn:camayoc:command:home.stop> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does stop refuse missing confirm and leave a rejected receipt?" .
+<urn:camayoc:command:home.stop> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does stop refuse unknown device and leave a rejected receipt?" .
+<urn:camayoc:command:home.stop> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Stop the living-room TV" .
+<urn:camayoc:command:home.stop> <https://scbrown.github.io/quechua/ns#governedAt> "tool_layer" .
+<urn:camayoc:command:home.stop> <https://scbrown.github.io/quechua/ns#irreversible> "false"^^<http://www.w3.org/2001/XMLSchema#boolean> .
+<urn:camayoc:command:home.stop> <https://scbrown.github.io/quechua/ns#reach> "act" .
+<urn:camayoc:command:home.stop> <https://scbrown.github.io/quechua/ns#runsVia> "external-cli" .
+<urn:camayoc:command:home.stop> <https://scbrown.github.io/quechua/ns#undoneBy> <urn:camayoc:command:home.play> .
+<urn:camayoc:command:home.tv-input> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://scbrown.github.io/quechua/ns#Command> .
+<urn:camayoc:command:home.tv-input> <https://scbrown.github.io/quechua/ns#commandName> "home.tv-input" .
+<urn:camayoc:command:home.tv-input> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Change the living-room TV input and remember its previous input" .
+<urn:camayoc:command:home.tv-input> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does tv-input invoke the declared argv and leave an asserted receipt?" .
+<urn:camayoc:command:home.tv-input> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does tv-input refuse denied device and leave a rejected receipt?" .
+<urn:camayoc:command:home.tv-input> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does tv-input refuse missing confirm and leave a rejected receipt?" .
+<urn:camayoc:command:home.tv-input> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does tv-input refuse unknown device and leave a rejected receipt?" .
+<urn:camayoc:command:home.tv-input> <https://scbrown.github.io/quechua/ns#governedAt> "tool_layer" .
+<urn:camayoc:command:home.tv-input> <https://scbrown.github.io/quechua/ns#irreversible> "false"^^<http://www.w3.org/2001/XMLSchema#boolean> .
+<urn:camayoc:command:home.tv-input> <https://scbrown.github.io/quechua/ns#reach> "act" .
+<urn:camayoc:command:home.tv-input> <https://scbrown.github.io/quechua/ns#runsVia> "external-cli" .
+<urn:camayoc:command:home.tv-input> <https://scbrown.github.io/quechua/ns#undoneBy> <urn:camayoc:command:home.tv-input> .
