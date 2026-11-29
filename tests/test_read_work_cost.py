@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import sys
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -14,6 +13,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import read_work_cost as reader
+from quipu_bin_guard import QUIPU, requires_quipu
 
 
 class WorkCostReaderTests(unittest.TestCase):
@@ -98,7 +98,7 @@ class WorkCostReaderTests(unittest.TestCase):
         self.assertNotIn('secret', output.getvalue())
         self.assertEqual(json.loads(output.getvalue())['status'], 'UNKNOWN')
 
-    @unittest.skipUnless(shutil.which('quipu'), 'optional installed Quipu isolation control')
+    @requires_quipu
     def test_disposable_quipu_graph_isolation(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -112,14 +112,14 @@ class WorkCostReaderTests(unittest.TestCase):
  a:tokensConsumed {total} ; a:outputTokens 4 ; a:inputTokensUncached 3 ;
  a:cacheReadInputTokens 10 ; a:cacheWriteInputTokens 0 .
 ''')
-                subprocess.run(['quipu', 'ingest', str(source), '--format', 'ttl',
+                subprocess.run([QUIPU, 'ingest', str(source), '--format', 'ttl',
                                 '--graph', graph, '--timestamp', '2026-11-29T00:00:00Z',
                                 '--declare-count', '10', '--declare-sha256',
                                 hashlib.sha256(source.read_bytes()).hexdigest(),
                                 '--db', database], check=True, capture_output=True, timeout=20)
             statement = reader.query('p-one').replace(
                 ' WHERE {', ' FROM <urn:cost:observed> WHERE {', 1)
-            result = subprocess.run(['quipu', 'read', statement, '--db', database],
+            result = subprocess.run([QUIPU, 'read', statement, '--db', database],
                                     check=True, capture_output=True, text=True, timeout=15)
             lines = result.stdout.splitlines()
             values = lines[2].split('\t')
@@ -130,6 +130,6 @@ class WorkCostReaderTests(unittest.TestCase):
             self.assertNotIn('999', result.stdout)
             missing = reader.query('p-missing').replace(
                 ' WHERE {', ' FROM <urn:cost:observed> WHERE {', 1)
-            result = subprocess.run(['quipu', 'read', missing, '--db', database],
+            result = subprocess.run([QUIPU, 'read', missing, '--db', database],
                                     check=True, capture_output=True, text=True, timeout=15)
             self.assertIn('0 results', result.stdout)
