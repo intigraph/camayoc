@@ -19,8 +19,17 @@ PROTOCOL = "2025-06-18"
 
 
 def tools() -> list[dict]:
-    return (json.loads(TOOLS.read_text(encoding="utf-8"))["tools"] +
-            json.loads((TOOLS.parent / "interface-mcp-tools.json").read_text())["tools"])
+    from . import grant, interfaces
+    interface_tools = json.loads((TOOLS.parent / "interface-mcp-tools.json").read_text())["tools"]
+    names = {c['name'].replace('.', '_').replace('-', '_'): c['name']
+             for d in interfaces.definitions().values() for c in d['commands']}
+    for tool in interface_tools:
+        bindings = grant.bound(names[tool['name']])
+        schema = tool['inputSchema']
+        for key in bindings:
+            schema['properties'].pop(key, None)
+        schema['required'] = [key for key in schema['required'] if key not in bindings]
+    return json.loads(TOOLS.read_text(encoding="utf-8"))["tools"] + interface_tools
 
 
 def _routes() -> dict[str, tuple[str, str, dict | None]]:

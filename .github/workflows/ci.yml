@@ -42,6 +42,8 @@ jobs:
       - run: pip install boto3 cryptography rdflib pyyaml pyshacl==0.40.1
       - name: Prove private-key refusal boundaries
         run: python3 -m unittest discover -s tests -p test_private_keys.py -v
+      - name: Prove observe-mode grant contract
+        run: python3 -m unittest discover -s tests -p test_grant.py -v
       - name: Reject tracked private signing material
         run: python3 scripts/check_private_keys.py
       - name: Install just
