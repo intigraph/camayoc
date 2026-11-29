@@ -38,8 +38,8 @@ class HomeTests(unittest.TestCase):
         self.commands = interfaces.definitions()['home']['commands']
         self.write_config()
 
-    def write_config(self, extra='', allow=('living-room TV','nolan tv')):
-        text = 'allow_devices = '+json.dumps(allow)+'\ndeny_devices = ["nolan tv"]\ntimeout = 5\nplex_url = "http://example.invalid"\n'+extra
+    def write_config(self, extra='', allow=('living-room TV','denied TV')):
+        text = 'allow_devices = '+json.dumps(allow)+'\ndeny_devices = ["denied TV"]\ntimeout = 5\nplex_url = "http://example.invalid"\n'+extra
         text += '\n[secret_files]\nTEST_TOKEN = '+json.dumps(str(self.token))+'\n'
         for command in self.commands:
             specs = command.get('parameters', {})
@@ -81,7 +81,7 @@ class HomeTests(unittest.TestCase):
                     case = question.get('case')
                     key = 'tv' if 'tv' in args else 'device'
                     if case=='unknown device': args[key] = 'unknown'
-                    if case=='denied device': args[key] = 'nolan tv'
+                    if case=='denied device': args[key] = 'denied TV'
                     if case=='missing confirm': args.pop('confirm')
                     # Observe real subprocess argv while preventing network-capable programs.
                     original = subprocess.run
