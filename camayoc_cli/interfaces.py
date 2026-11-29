@@ -24,6 +24,8 @@ def add_parsers(sub):
     for name, domain in definitions().items():
         verbs = sub.add_parser(name, help=f'{name}: declared interface commands').add_subparsers(dest='interface_verb', required=True)
         for command in domain['commands']:
+            from . import grant
+            bindings = grant.bound(command['name'])
             summary = command['summary'] + (' (not yet tested on this device)' if command.get('tested') is False else '')
             p = verbs.add_parser(command['name'].split('.')[1], help=summary, description=summary)
             for key, spec in command.get('parameters', {}).items():
@@ -32,8 +34,12 @@ def add_parsers(sub):
                     opts['nargs'] = argparse.REMAINDER
                 elif spec.get('optional'):
                     opts['nargs'] = '?'
+                elif spec.get('positional') and key in bindings:
+                    opts['nargs'] = '?'
                 if spec.get('type') == 'boolean':
                     opts['action'] = 'store_true'
+                    if key in bindings:
+                        opts['default'] = argparse.SUPPRESS
                 elif spec.get('repeat'):
                     opts['action'] = 'append'
                 p.add_argument(key if spec.get('positional') else '--' + key.replace('_', '-'), **opts)
@@ -75,6 +81,8 @@ def resolve(name):
 
 
 def call(name, arguments):
+    from . import grant
+    arguments = grant.observe(name, arguments)
     domain_name, verb = name.split('.', 1)
     try:
         declaration = definitions()[domain_name]

@@ -131,6 +131,10 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--section")
     from . import interfaces
     interfaces.add_parsers(sub)
+    grant = sub.add_parser('grant', help='inspect an unsigned observe-mode grant')
+    check = grant.add_subparsers(dest='grant_verb', required=True).add_parser('check')
+    check.add_argument('grant_command')
+    check.add_argument('--arg', action='append', default=[], metavar='KEY=VALUE')
     return ap
 
 
@@ -151,6 +155,16 @@ def main(argv: list[str] | None = None) -> int:
         ap.print_help()
         return 2
     from . import interfaces
+    if args.command == 'grant':
+        from . import grant
+        values = {}
+        for arg in args.arg:
+            key, sep, value = arg.partition('=')
+            if not sep or not key:
+                ap.error('--arg requires KEY=VALUE')
+            values[key] = value
+        print(json.dumps(grant.check(args.grant_command, values), sort_keys=True))
+        return 0
     if args.command in interfaces.definitions():
         command = args.command + "." + args.interface_verb
         return _emit(interfaces.call(command, {k: v for k, v in vars(args).items() if k not in ("command", "interface_verb")}), False)
