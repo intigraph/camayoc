@@ -8,7 +8,7 @@
       "source": "docs/why-camayoc.md",
       "subject": "http://aegis.gastown.local/ontology/doc/camayoc/docs%2Fwhy-camayoc.md",
       "summary": "Camayoc owns ontology, provenance-aware ingress and domain knowledge packs outside the governed store; competency questions precede new classes.",
-      "source_sha256": "7f2c9c65e67d7a222f434136d72208f6ba0d6d29a5f7ea97af349e71b156f75b",
+      "source_sha256": "7f489d2361497560ef032d32573ca5bf90d37f697fafbbcb7015937bd52e6197",
       "type": "Concept"
     },
     {
@@ -75,7 +75,7 @@
       "source": "docs/why-camayoc.md",
       "subject": "http://aegis.gastown.local/ontology/doc/camayoc/docs%2Fwhy-camayoc.md",
       "summary": "Start with the ownership boundary between ontology, ingress, storage and retrieval.",
-      "source_sha256": "7f2c9c65e67d7a222f434136d72208f6ba0d6d29a5f7ea97af349e71b156f75b",
+      "source_sha256": "7f489d2361497560ef032d32573ca5bf90d37f697fafbbcb7015937bd52e6197",
       "properties": {
         "startHereOrder": 1,
         "glossaryTerm": "https://scbrown.github.io/quechua/ns#Decision"
