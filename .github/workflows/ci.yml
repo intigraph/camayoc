@@ -210,6 +210,7 @@ jobs:
           export LIFEGRAPH_QP="$QUIPU_REPORT_BIN"
           python3 scripts/interface_tools.py --check
           python3 -m unittest discover -s tests -p test_interfaces.py -v
+          python3 -m unittest discover -s tests -p test_home_interface.py -v
       - name: Verify graph-derived delivery catalog with the pinned CLI
         run: |
           export QUIPU_BIN="$QUIPU_REPORT_BIN"

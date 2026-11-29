@@ -1,6 +1,6 @@
 # Declarative interfaces v0
 
-**Implementation status:** job slice implemented; fin, print, other adapters,
+**Implementation status:** job and home slices implemented; fin, print, other adapters,
 pendant recipes and warrant binding remain follow-up work. No release or
 private-store migration is performed by this change.
 
@@ -68,3 +68,8 @@ Jev `map_question` when a key is available, requiring the declared route at
 confidence 0.75 or greater. With no key they print `NOT RUN` by question name;
 this is not discovery acceptance. Both integration and namespace-reports CI supply a checksum-pinned
 Quipu CLI and runs the generator drift gate and all local fixture checks.
+
+## Home entertainment
+
+See [the home interface](home-interface-v0.md) for host-local recipes, device
+policy, receipt limitations and the offline competency gate.

@@ -22,9 +22,10 @@ def definitions():
 
 def add_parsers(sub):
     for name, domain in definitions().items():
-        verbs = sub.add_parser(name, help=f'{name}: declared local graph commands').add_subparsers(dest='interface_verb', required=True)
+        verbs = sub.add_parser(name, help=f'{name}: declared interface commands').add_subparsers(dest='interface_verb', required=True)
         for command in domain['commands']:
-            p = verbs.add_parser(command['name'].split('.')[1], help=command['summary'])
+            summary = command['summary'] + (' (not yet tested on this device)' if command.get('tested') is False else '')
+            p = verbs.add_parser(command['name'].split('.')[1], help=summary, description=summary)
             for key, spec in command.get('parameters', {}).items():
                 opts = {'help': spec['help']}
                 if spec.get('many'):
@@ -78,6 +79,10 @@ def call(name, arguments):
     try:
         declaration = definitions()[domain_name]
         command = next(c for c in declaration['commands'] if c['name'] == name)
+        if command['runsVia'] == 'external-cli':
+            from . import external_cli
+            config = Path.home() / '.config/camayoc/interfaces' / (domain_name + '.toml')
+            return external_cli.call(declaration, command, arguments, config)
         specs = command.get('parameters', {})
         if set(arguments) - set(specs):
             raise adapter.Refused('unknown parameters')

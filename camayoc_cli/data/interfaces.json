@@ -1,4 +1,336 @@
 {
+  "home": {
+    "name": "home",
+    "private": true,
+    "allowed_url_keys": [
+      "plex_url"
+    ],
+    "commands": [
+      {
+        "name": "home.play",
+        "reach": "act",
+        "runsVia": "external-cli",
+        "summary": "Play a selected movie on a requested Cast device.",
+        "records": "digest-only host-local CommandCall and Receipt",
+        "tested": true,
+        "irreversible": false,
+        "undoneBy": "home.stop",
+        "parameters": {
+          "device": {
+            "positional": true,
+            "help": "Requested device; must be allowed by host-local device policy."
+          },
+          "what": {
+            "positional": true,
+            "help": "Movie title or library key to play."
+          },
+          "confirm": {
+            "type": "boolean",
+            "help": "Mark an explicit request from a person; v0 duty marker, not a warrant."
+          }
+        },
+        "questions": [
+          {
+            "kind": "discovery",
+            "question": "Put a requested movie on the living-room TV",
+            "routes": "home.play"
+          },
+          {
+            "kind": "answer",
+            "question": "Does play invoke the declared argv and leave an asserted receipt?"
+          },
+          {
+            "kind": "refusal",
+            "question": "Does play refuse unknown device and leave a rejected receipt?",
+            "case": "unknown device"
+          },
+          {
+            "kind": "refusal",
+            "question": "Does play refuse denied device and leave a rejected receipt?",
+            "case": "denied device"
+          },
+          {
+            "kind": "refusal",
+            "question": "Does play refuse missing confirm and leave a rejected receipt?",
+            "case": "missing confirm"
+          }
+        ]
+      },
+      {
+        "name": "home.tv-input",
+        "reach": "act",
+        "runsVia": "external-cli",
+        "summary": "Read the current TV input, then change it and return the previous input.",
+        "records": "digest-only host-local CommandCall and Receipt",
+        "tested": true,
+        "irreversible": false,
+        "undoneBy": "home.tv-input",
+        "parameters": {
+          "tv": {
+            "positional": true,
+            "help": "Requested device; must be allowed by host-local device policy."
+          },
+          "input": {
+            "positional": true,
+            "help": "Requested TV input; the previous input is returned for undo."
+          },
+          "confirm": {
+            "type": "boolean",
+            "help": "Mark an explicit request from a person; v0 duty marker, not a warrant."
+          }
+        },
+        "questions": [
+          {
+            "kind": "discovery",
+            "question": "Change the living-room TV input and remember its previous input",
+            "routes": "home.tv-input"
+          },
+          {
+            "kind": "answer",
+            "question": "Does tv-input invoke the declared argv and leave an asserted receipt?"
+          },
+          {
+            "kind": "refusal",
+            "question": "Does tv-input refuse unknown device and leave a rejected receipt?",
+            "case": "unknown device"
+          },
+          {
+            "kind": "refusal",
+            "question": "Does tv-input refuse denied device and leave a rejected receipt?",
+            "case": "denied device"
+          },
+          {
+            "kind": "refusal",
+            "question": "Does tv-input refuse missing confirm and leave a rejected receipt?",
+            "case": "missing confirm"
+          }
+        ]
+      },
+      {
+        "name": "home.status",
+        "reach": "read",
+        "runsVia": "external-cli",
+        "summary": "Read Cast status and Plex sessions for a requested device.",
+        "records": "digest-only host-local CommandCall and Receipt",
+        "tested": true,
+        "irreversible": false,
+        "parameters": {
+          "device": {
+            "positional": true,
+            "help": "Requested device; must be allowed by host-local device policy."
+          }
+        },
+        "questions": [
+          {
+            "kind": "discovery",
+            "question": "What is playing on the living-room TV?",
+            "routes": "home.status"
+          },
+          {
+            "kind": "answer",
+            "question": "Does status invoke the declared argv and leave an asserted receipt?"
+          },
+          {
+            "kind": "refusal",
+            "question": "Does status refuse unknown device and leave a rejected receipt?",
+            "case": "unknown device"
+          },
+          {
+            "kind": "refusal",
+            "question": "Does status refuse denied device and leave a rejected receipt?",
+            "case": "denied device"
+          }
+        ]
+      },
+      {
+        "name": "home.pause",
+        "reach": "act",
+        "runsVia": "external-cli",
+        "summary": "Pause the current Cast playback.",
+        "records": "digest-only host-local CommandCall and Receipt",
+        "tested": false,
+        "irreversible": false,
+        "undoneBy": "home.resume",
+        "parameters": {
+          "device": {
+            "positional": true,
+            "help": "Requested device; must be allowed by host-local device policy."
+          },
+          "confirm": {
+            "type": "boolean",
+            "help": "Mark an explicit request from a person; v0 duty marker, not a warrant."
+          }
+        },
+        "questions": [
+          {
+            "kind": "discovery",
+            "question": "Pause the living-room TV",
+            "routes": "home.pause"
+          },
+          {
+            "kind": "answer",
+            "question": "Does pause invoke the declared argv and leave an asserted receipt?"
+          },
+          {
+            "kind": "refusal",
+            "question": "Does pause refuse unknown device and leave a rejected receipt?",
+            "case": "unknown device"
+          },
+          {
+            "kind": "refusal",
+            "question": "Does pause refuse denied device and leave a rejected receipt?",
+            "case": "denied device"
+          },
+          {
+            "kind": "refusal",
+            "question": "Does pause refuse missing confirm and leave a rejected receipt?",
+            "case": "missing confirm"
+          }
+        ]
+      },
+      {
+        "name": "home.resume",
+        "reach": "act",
+        "runsVia": "external-cli",
+        "summary": "Resume the current Cast playback.",
+        "records": "digest-only host-local CommandCall and Receipt",
+        "tested": false,
+        "irreversible": false,
+        "undoneBy": "home.pause",
+        "parameters": {
+          "device": {
+            "positional": true,
+            "help": "Requested device; must be allowed by host-local device policy."
+          },
+          "confirm": {
+            "type": "boolean",
+            "help": "Mark an explicit request from a person; v0 duty marker, not a warrant."
+          }
+        },
+        "questions": [
+          {
+            "kind": "discovery",
+            "question": "Resume the living-room TV",
+            "routes": "home.resume"
+          },
+          {
+            "kind": "answer",
+            "question": "Does resume invoke the declared argv and leave an asserted receipt?"
+          },
+          {
+            "kind": "refusal",
+            "question": "Does resume refuse unknown device and leave a rejected receipt?",
+            "case": "unknown device"
+          },
+          {
+            "kind": "refusal",
+            "question": "Does resume refuse denied device and leave a rejected receipt?",
+            "case": "denied device"
+          },
+          {
+            "kind": "refusal",
+            "question": "Does resume refuse missing confirm and leave a rejected receipt?",
+            "case": "missing confirm"
+          }
+        ]
+      },
+      {
+        "name": "home.stop",
+        "reach": "act",
+        "runsVia": "external-cli",
+        "summary": "Stop the current Cast playback.",
+        "records": "digest-only host-local CommandCall and Receipt",
+        "tested": false,
+        "irreversible": false,
+        "undoneBy": "home.play",
+        "parameters": {
+          "device": {
+            "positional": true,
+            "help": "Requested device; must be allowed by host-local device policy."
+          },
+          "confirm": {
+            "type": "boolean",
+            "help": "Mark an explicit request from a person; v0 duty marker, not a warrant."
+          }
+        },
+        "questions": [
+          {
+            "kind": "discovery",
+            "question": "Stop the living-room TV",
+            "routes": "home.stop"
+          },
+          {
+            "kind": "answer",
+            "question": "Does stop invoke the declared argv and leave an asserted receipt?"
+          },
+          {
+            "kind": "refusal",
+            "question": "Does stop refuse unknown device and leave a rejected receipt?",
+            "case": "unknown device"
+          },
+          {
+            "kind": "refusal",
+            "question": "Does stop refuse denied device and leave a rejected receipt?",
+            "case": "denied device"
+          },
+          {
+            "kind": "refusal",
+            "question": "Does stop refuse missing confirm and leave a rejected receipt?",
+            "case": "missing confirm"
+          }
+        ]
+      },
+      {
+        "name": "home.speak",
+        "reach": "act",
+        "runsVia": "external-cli",
+        "summary": "Speak requested text through a Cast device.",
+        "records": "digest-only host-local CommandCall and Receipt",
+        "tested": true,
+        "irreversible": true,
+        "parameters": {
+          "device": {
+            "positional": true,
+            "help": "Requested device; must be allowed by host-local device policy."
+          },
+          "text": {
+            "positional": true,
+            "help": "Requested speech text."
+          },
+          "confirm": {
+            "type": "boolean",
+            "help": "Mark an explicit request from a person; v0 duty marker, not a warrant."
+          }
+        },
+        "questions": [
+          {
+            "kind": "discovery",
+            "question": "Say this message on the living-room TV",
+            "routes": "home.speak"
+          },
+          {
+            "kind": "answer",
+            "question": "Does speak invoke the declared argv and leave an asserted receipt?"
+          },
+          {
+            "kind": "refusal",
+            "question": "Does speak refuse unknown device and leave a rejected receipt?",
+            "case": "unknown device"
+          },
+          {
+            "kind": "refusal",
+            "question": "Does speak refuse denied device and leave a rejected receipt?",
+            "case": "denied device"
+          },
+          {
+            "kind": "refusal",
+            "question": "Does speak refuse missing confirm and leave a rejected receipt?",
+            "case": "missing confirm"
+          }
+        ]
+      }
+    ]
+  },
   "job": {
     "name": "job",
     "graph": "urn:local:graph:job-search",
