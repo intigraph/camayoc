@@ -366,8 +366,9 @@ the mapper reads:</p>
 comment or review body is replaced by its <code>@</code>-mentions. Mention extraction
 gives the same result on the replacement, so a replay maps byte-identically.
 The spool file and its <code>-wal</code> and <code>-shm</code> files are created with mode 0600.
-Entries are kept for <code>--retain-days</code> (default 2), which covers a remap
-replay and a Quipu outage. The activity-key ledger holds keys only, and is
+Settled entries are kept for <code>--retain-days</code> (default and minimum 14),
+so a legacy shorter flag cannot purge quarantine evidence before investigation.
+Pending/hydrate rows and activity-key deduplication remain exempt from purge. The activity-key ledger holds keys only, and is
 kept.</p>
 </li>
 <li>
@@ -568,15 +569,15 @@ content hash makes the second write a no-op.</p>
 <p><strong>Mapping change.</strong> The mapping sha in <code>source</code> changes, so a re-mapped
 activity is a NEW episode over the same activity node. It is replayable
 from the spool, which keeps redacted bodies for <code>--retain-days</code> (default
-2).</p>
+and minimum 14 days).</p>
 </li>
 <li>
 <p><strong>Unknown event or action.</strong> The entry is quarantined with a reason and
 counted. It is never guessed or dropped. An action that is known but
 carries no modelled fact is listed under the event's <code>ignored</code> key in
 <code>mappings/github.json</code> and settles <code>ignored</code> with its reason (aegis-ov41:
-<code>pull_request</code> labeled/unlabeled/enqueued/dequeued, no label or merge-queue
-shape; <code>release.created</code>, whose fact is <code>published</code>).</p>
+<code>pull_request</code> labeled/unlabeled/enqueued/dequeued/auto_merge_enabled/
+auto_merge_disabled, no label, merge-queue or auto-merge setting shape; <code>release.created</code>, whose fact is <code>published</code>).</p>
 </li>
 <li>
 <p><strong>Receiver down.</strong> GitHub marks the delivery failed and does not retry
@@ -721,6 +722,21 @@ not a claim to support every GitHub action.</p>
 added for discussions. Shapes activation, reviewed deployment pins and IaC
 webhook subscription precede live delivery. This source change does not
 install hooks, enable Discussions, notify a phone, or launch a draft job.</p>
+<h2 id="quarantine-evidence-monitoring"><a class="header" href="#quarantine-evidence-monitoring">Quarantine evidence monitoring</a></h2>
+<p>The integrated drain, standalone <code>drain</code>, and <code>poll</code> support
+<code>--spool-metrics-file /path/to/separate-spool.prom</code>. The optional file publishes
+<code>camayoc_github_ingress_quarantined_deliveries</code> and
+<code>camayoc_github_ingress_spool_snapshot_timestamp_seconds</code>. This is the retained
+quarantine population, not a lifetime refusal counter. Read failure preserves
+the previous snapshot; use its timestamp to detect stale/unknown observations.
+No delivery IDs, reasons, payloads or credentials appear in labels.</p>
+<p>Use a different file from the receiver's <code>--metrics-file</code>; a receiver running
+<code>--no-drain</code> cannot publish spool snapshots. Configure its separately running
+drain instead. The textfile path and scrape/alert installation require the normal
+deployment change; source support alone does not establish monitoring coverage.
+The 14-day settled-row floor is independent of the two-day in-memory signed-body
+replay cache. Longer operator retention remains effective. Historical purged
+deliveries are not reconstructed, and deploying this source never replays rows.</p>
 
                     </main>
 
