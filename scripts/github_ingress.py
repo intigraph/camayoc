@@ -71,11 +71,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from ingest_cdevents import Quarantined, event_month
+from github_ingress_spool_metrics import publish_spool_metrics
 
 ROOT = Path(__file__).resolve().parents[1]
 MAPPING_FILE = ROOT / "mappings" / "github.json"
 GRAPH_NAME = "github"
-RETAIN_DAYS = 2  # long enough to replay a remap or a Quipu outage; no longer
+RETAIN_DAYS = 14  # minimum settled evidence window (aegis-ov41 / aegis-i76h)
+BODY_REPLAY_TTL = 2 * 86400  # independent bounded in-memory replay cache
 MAX_PENDING = 10000  # above this the receiver answers 503 instead of filling the disk
 GROUP = "github"
 CLIENT = "camayoc-github-ingress"
@@ -773,7 +775,7 @@ class Spool:
     def purge(self, retain_days: float, now: float) -> int:
         with self.lock:
             cur = self.conn.execute("DELETE FROM deliveries WHERE state NOT IN ('pending','hydrate') AND received_at<?",
-                                    (now - retain_days * 86400,))
+                                    (now - max(RETAIN_DAYS, retain_days) * 86400,))
         return cur.rowcount
 
     # poller state
@@ -1073,7 +1075,7 @@ class SeenBodies:
     id is a replay too. In memory only: a restart forgets, and the drain's
     activity-key ledger still stops a second write."""
 
-    def __init__(self, limit: int = MAX_PENDING, ttl: float = RETAIN_DAYS * 86400, clock=time.time):
+    def __init__(self, limit: int = MAX_PENDING, ttl: float = BODY_REPLAY_TTL, clock=time.time):
         self.limit, self.ttl, self.clock = limit, ttl, clock
         self.seen: collections.OrderedDict[str, float] = collections.OrderedDict()
         self.lock = threading.Lock()
@@ -1385,13 +1387,15 @@ def make_handler(spool: Spool, secret: bytes, repos: set[str], path: str, wake: 
 
 
 def run_drain_loop(spool: Spool, *, actor: str, writer, repos: set[str], wake: threading.Event,
-                   stop: threading.Event, period: float = 15.0, retain_days: float = RETAIN_DAYS) -> None:
+                   stop: threading.Event, period: float = 15.0, retain_days: float = RETAIN_DAYS,
+                   spool_metrics_file: Path | None = None) -> None:
     while not stop.is_set():
         try:
             counts = drain_once(spool, actor=actor, writer=writer, repos=repos)
             if counts:
                 sys.stderr.write(f"github-ingress drain {json.dumps(counts, sort_keys=True)}\n")
             spool.purge(retain_days, time.time())
+            publish_spool_metrics(spool, spool_metrics_file)
         except Exception as exc:  # noqa: BLE001 - the loop must survive one bad tick
             sys.stderr.write(f"github-ingress drain error {type(exc).__name__}: {exc}\n")
         wake.wait(period)
@@ -1794,6 +1798,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="keep draining every SECONDS, purging past --retain-days")
     d.add_argument("--retain-days", type=float, default=RETAIN_DAYS)
     for cmd in (s, p, d):
+        cmd.add_argument("--spool-metrics-file", type=Path,
+                         help="separate node_exporter textfile for quarantine count and freshness")
         cmd.add_argument("--spool-group-shared", action="store_true",
                          help="spool files 0660, for a receiver and a drain that run as different users")
     st = sub.add_parser("status", help="spool counts by state")
@@ -1832,8 +1838,10 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(drain_once(spool, actor=args.actor, writer=writer, repos=repos),
                              sort_keys=True), flush=True)
             if args.loop is None:
+                publish_spool_metrics(spool, args.spool_metrics_file)
                 return 0
             spool.purge(args.retain_days, time.time())
+            publish_spool_metrics(spool, args.spool_metrics_file)
             time.sleep(max(args.loop, 1.0))
 
     for full in args.repo:
@@ -1844,6 +1852,9 @@ def main(argv: list[str] | None = None) -> int:
     writer = print_writer if args.dry_run else Writer()
     wake, stop = threading.Event(), threading.Event()
     if args.cmd == "serve":
+        if args.spool_metrics_file and (args.no_drain or (args.metrics_file and
+                args.spool_metrics_file.resolve() == args.metrics_file.resolve())):
+            ap.error("--spool-metrics-file needs an active drain and a separate receiver textfile")
         secret = read_secret(args.secret_file)
         if not secret:
             sys.stderr.write("github-ingress: secret file empty or unreadable; every delivery will be refused\n")
@@ -1862,7 +1873,7 @@ def main(argv: list[str] | None = None) -> int:
         if not args.no_drain:
             worker = threading.Thread(target=run_drain_loop, daemon=True, kwargs=dict(
                 spool=spool, actor=args.actor, writer=writer, repos=repos, wake=wake, stop=stop,
-                retain_days=args.retain_days))
+                retain_days=args.retain_days, spool_metrics_file=args.spool_metrics_file))
             worker.start()
         try:
             server.serve_forever()
@@ -1876,6 +1887,7 @@ def main(argv: list[str] | None = None) -> int:
         receipt = poller.cycle()
         receipt["drain"] = drain_once(spool, actor=args.actor, writer=writer, repos=repos)
         spool.purge(args.retain_days, time.time())
+        publish_spool_metrics(spool, args.spool_metrics_file)
         print(json.dumps(receipt, sort_keys=True), flush=True)
         if args.once:
             return 0
