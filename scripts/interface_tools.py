@@ -48,6 +48,7 @@ def generate(root=ROOT):
             for p, spec in c.get('parameters', {}).items():
                 typ = spec.get('type', 'string')
                 props[p] = {'type': 'array', 'items': {'type': 'string'}} if spec.get('many') or spec.get('repeat') else {'type': typ}
+                props[p]['description'] = spec['help']
                 if spec.get('positional') and not spec.get('optional') and not spec.get('many'):
                     required.append(p)
             tools.append({'name': c['name'].replace('.', '_').replace('-', '_'), 'description': c['summary'],

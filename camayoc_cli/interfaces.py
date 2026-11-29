@@ -9,7 +9,7 @@ import re
 try:
     import tomllib
 except ModuleNotFoundError:  # Python 3.10
-    import tomli as tomllib
+    tomllib = None
 from . import memory
 from . import local_graph as adapter
 
@@ -26,7 +26,7 @@ def add_parsers(sub):
         for command in domain['commands']:
             p = verbs.add_parser(command['name'].split('.')[1], help=command['summary'])
             for key, spec in command.get('parameters', {}).items():
-                opts = {}
+                opts = {'help': spec['help']}
                 if spec.get('many'):
                     opts['nargs'] = argparse.REMAINDER
                 elif spec.get('optional'):
@@ -39,6 +39,8 @@ def add_parsers(sub):
 
 
 def resolve(name):
+    if tomllib is None:
+        raise adapter.Refused('interface commands need Python 3.11+ for the host-local TOML config')
     declaration = definitions()[name]
     config = Path.home() / '.config/camayoc/interfaces' / (name + '.toml')
     if not config.is_file():

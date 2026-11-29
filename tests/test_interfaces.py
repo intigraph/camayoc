@@ -37,6 +37,8 @@ class InterfaceTests(unittest.TestCase):
         self.config.write_text(f'repo = {json.dumps(str(self.repo))}\ndata = "export.nt"\ndb = "store.db"\n')
         self.batch = self.repo / 'batch.jsonl'
         self.batch.write_text('{"id":"batch", "label":"Synthetic Batch"}\n')
+        self.duplicate_batch = self.repo / 'duplicate.jsonl'
+        self.duplicate_batch.write_text('{"id":"fixture", "label":"Duplicate"}\n')
 
     def reset(self):
         shutil.copyfile(ROOT / 'tests/fixtures/interfaces/job.nt', self.data)
@@ -67,6 +69,17 @@ class InterfaceTests(unittest.TestCase):
                 interface_tools.generate(root)
             print('negative fixture: REFUSED: no competencyQuestion')
 
+    def test_parameter_help_reaches_cli_and_mcp(self):
+        tools = {t['name']: t for t in mcp.tools()}
+        for command in interfaces.definitions()['job']['commands']:
+            name = command['name'].replace('.', '_').replace('-', '_')
+            with patch('sys.stdout', new_callable=io.StringIO) as out:
+                with self.assertRaises(SystemExit):
+                    cli.build_parser().parse_args(['job', command['name'].split('.')[1], '--help'])
+            for key, spec in command.get('parameters', {}).items():
+                self.assertEqual(spec['help'], tools[name]['inputSchema']['properties'][key]['description'])
+                self.assertIn(spec['help'], ' '.join(out.getvalue().split()))
+
     def test_remote_config_refused_before_process(self):
         for text in ('repo = "https://example.invalid/store"', 'repo = "/tmp"\n[nested]\nendpoint = "HTTPS://example.invalid"'):
             self.config.write_text(text)
@@ -96,15 +109,24 @@ class InterfaceTests(unittest.TestCase):
                             self.assertGreaterEqual(verdict['confidence'], 0.75)
                         continue
                     self.reset()
-                    if command['name'] == 'job.doctor':
+                    if question.get('fixture'):
+                        shutil.copyfile(ROOT / 'tests/fixtures/interfaces' / question['fixture'], self.data)
+                    if question.get('missing_db'):
                         (self.repo / 'store.db').unlink(missing_ok=True)
-                    if command['name'] != 'job.doctor':
+                    if not question.get('missing_db') and not question.get('fixture'):
                         rebuilt = interfaces.call('job.rebuild', {})
                         self.assertEqual(0, rebuilt.code, rebuilt.lines)
-                    arguments = json.loads(question['arguments'].replace('$BATCH', str(self.batch)))
+                    arguments = json.loads(question['arguments'].replace('$BATCH', str(self.batch)).replace('$DUPLICATE_BATCH', str(self.duplicate_batch)))
+                    before = self.data.read_bytes()
                     out = interfaces.call(command['name'], arguments)
+                    output = '\n'.join(out.lines)
+                    for expected in question.get('contains', []):
+                        self.assertIn(expected, output)
+                    for excluded in question.get('excludes', []):
+                        self.assertNotIn(excluded, output)
                     if question['kind'] == 'refusal':
                         self.assertNotEqual(0, out.code, out.lines)
+                        self.assertEqual(before, self.data.read_bytes())
                     else:
                         self.assertEqual(0, out.code, out.lines)
                         self.assertTrue(bool(Graph().parse(self.data, format='nt').query(question['ask'])))

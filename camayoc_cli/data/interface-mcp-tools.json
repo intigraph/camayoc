@@ -4,7 +4,7 @@
       "_meta": {
         "irreversible": false,
         "reach": "write",
-        "records": "domain entity",
+        "records": "local job entity facts",
         "runsVia": "local-graph"
       },
       "annotations": {
@@ -12,17 +12,19 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "add in the local job graph",
+      "description": "Record one role, recruiter, rule or market band in the local job graph; use when new information arrives.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "fields": {
+            "description": "Remaining --field value pairs, including optional --id; required fields depend on kind.",
             "items": {
               "type": "string"
             },
             "type": "array"
           },
           "kind": {
+            "description": "Entity kind: role, recruiter, rule or band; selects the required fields and ID prefix.",
             "type": "string"
           }
         },
@@ -37,7 +39,7 @@
       "_meta": {
         "irreversible": false,
         "reach": "write",
-        "records": "domain entity",
+        "records": "local job entity facts",
         "runsVia": "local-graph"
       },
       "annotations": {
@@ -45,17 +47,20 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "add-many in the local job graph",
+      "description": "Import a JSONL batch as local job entities in one validated write; use for bulk entry.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "file": {
+            "description": "Path to a local JSONL file containing one entity field map per line, with optional id.",
             "type": "string"
           },
           "kind": {
+            "description": "Entity kind: role, recruiter, rule or band; selects the required fields and ID prefix.",
             "type": "string"
           },
           "skip_existing": {
+            "description": "Skip duplicate IDs during batch import; otherwise refuse the entire batch.",
             "type": "boolean"
           }
         },
@@ -71,7 +76,7 @@
       "_meta": {
         "irreversible": false,
         "reach": "write",
-        "records": "domain entity",
+        "records": "local job entity facts",
         "runsVia": "local-graph"
       },
       "annotations": {
@@ -79,20 +84,24 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "set in the local job graph",
+      "description": "Replace or append a field on an existing job entity; use to record application progress or corrections.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "append": {
+            "description": "Keep existing values and add this value instead of replacing the field.",
             "type": "boolean"
           },
           "field": {
+            "description": "Declared field to change, such as status, label or nextStep.",
             "type": "string"
           },
           "id": {
+            "description": "Existing entity ID, such as role-active; accepts a short ID or full IRI.",
             "type": "string"
           },
           "value": {
+            "description": "New field value; dates use YYYY-MM-DD and references use entity IDs.",
             "type": "string"
           }
         },
@@ -109,7 +118,7 @@
       "_meta": {
         "irreversible": false,
         "reach": "write",
-        "records": "domain entity",
+        "records": "local job entity facts",
         "runsVia": "local-graph"
       },
       "annotations": {
@@ -117,11 +126,12 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "rm in the local job graph",
+      "description": "Remove all facts about one job entity from the local record; use to retract an entry, with recovery through git history.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "id": {
+            "description": "Existing entity ID, such as role-active; accepts a short ID or full IRI.",
             "type": "string"
           }
         },
@@ -136,7 +146,7 @@
       "_meta": {
         "irreversible": false,
         "reach": "read",
-        "records": "domain entity",
+        "records": "none",
         "runsVia": "local-graph"
       },
       "annotations": {
@@ -144,20 +154,24 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "list in the local job graph",
+      "description": "List local job entities of one kind with optional field filters and columns; records nothing.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "fields": {
+            "description": "Comma-separated columns to display; defaults to the selected kind summary.",
             "type": "string"
           },
           "json": {
+            "description": "Return entity fields as JSON instead of a tabular listing.",
             "type": "boolean"
           },
           "kind": {
+            "description": "Entity kind: role, recruiter, rule or band; selects the required fields and ID prefix.",
             "type": "string"
           },
           "where": {
+            "description": "Repeatable filter: field=value, field~substring or field!~substring.",
             "items": {
               "type": "string"
             },
@@ -175,7 +189,7 @@
       "_meta": {
         "irreversible": false,
         "reach": "read",
-        "records": "domain entity",
+        "records": "none",
         "runsVia": "local-graph"
       },
       "annotations": {
@@ -183,11 +197,12 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "show in the local job graph",
+      "description": "Show every recorded field of one local job entity by ID; use to inspect its details, records nothing.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "id": {
+            "description": "Existing entity ID, such as role-active; accepts a short ID or full IRI.",
             "type": "string"
           }
         },
@@ -202,7 +217,7 @@
       "_meta": {
         "irreversible": false,
         "reach": "read",
-        "records": "domain entity",
+        "records": "none",
         "runsVia": "local-graph"
       },
       "annotations": {
@@ -210,11 +225,12 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "q in the local job graph",
+      "description": "Run a SPARQL read against the local job store for custom questions; records nothing and refuses federation.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "sparql": {
+            "description": "SPARQL read query for the local graph; remote SERVICE clauses are refused.",
             "type": "string"
           }
         },
@@ -229,7 +245,7 @@
       "_meta": {
         "irreversible": false,
         "reach": "read",
-        "records": "domain entity",
+        "records": "none",
         "runsVia": "local-graph"
       },
       "annotations": {
@@ -237,7 +253,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "doctor in the local job graph",
+      "description": "Check local job shapes, file/store agreement and uncommitted records; use to diagnose drift, records nothing.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {},
@@ -250,7 +266,7 @@
       "_meta": {
         "irreversible": false,
         "reach": "write",
-        "records": "domain entity",
+        "records": "local database rebuilt from tracked facts",
         "runsVia": "local-graph"
       },
       "annotations": {
@@ -258,7 +274,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "rebuild in the local job graph",
+      "description": "Validate the tracked job record and replace its local database from those facts; use to repair store drift.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {},
@@ -271,7 +287,7 @@
       "_meta": {
         "irreversible": false,
         "reach": "read",
-        "records": "domain entity",
+        "records": "none",
         "runsVia": "local-graph"
       },
       "annotations": {
@@ -279,14 +295,16 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "rules in the local job graph",
+      "description": "List recorded job-search rules, optionally by topic; use to recall constraints before deciding, records nothing.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "arg": {
+            "description": "Optional topic to match when recalling recorded rules.",
             "type": "string"
           },
           "json": {
+            "description": "Return entity fields as JSON instead of a tabular listing.",
             "type": "boolean"
           }
         },
@@ -299,7 +317,7 @@
       "_meta": {
         "irreversible": false,
         "reach": "read",
-        "records": "domain entity",
+        "records": "none",
         "runsVia": "local-graph"
       },
       "annotations": {
@@ -307,14 +325,16 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "pipeline in the local job graph",
+      "description": "List roles whose status remains active with their next steps; use to review live applications, records nothing.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "arg": {
+            "description": "Reserved optional view argument; this view has no positional filter. Use list --where for filtering.",
             "type": "string"
           },
           "json": {
+            "description": "Return entity fields as JSON instead of a tabular listing.",
             "type": "boolean"
           }
         },
@@ -327,7 +347,7 @@
       "_meta": {
         "irreversible": false,
         "reach": "read",
-        "records": "domain entity",
+        "records": "none",
         "runsVia": "local-graph"
       },
       "annotations": {
@@ -335,14 +355,16 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "owed in the local job graph",
+      "description": "List recruiters with a recorded reply obligation; use to plan follow-ups, records nothing.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "arg": {
+            "description": "Reserved optional view argument; this view has no positional filter. Use list --where for filtering.",
             "type": "string"
           },
           "json": {
+            "description": "Return entity fields as JSON instead of a tabular listing.",
             "type": "boolean"
           }
         },

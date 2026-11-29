@@ -13,7 +13,7 @@ description = "Camayoc agent-memory CLI: record and recall typed entities in a Q
 readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"
-dependencies = ["tomli>=2; python_version < '3.11'"]
+dependencies = []
 
 [project.scripts]
 camayoc = "camayoc_cli.cli:main"

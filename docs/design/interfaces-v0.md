@@ -22,6 +22,10 @@ A missing question is refused by that profile's competencyQuestion constraint.
 
 ## Private configuration
 
+Interface commands require Python 3.11+ for standard-library TOML parsing;
+Python 3.10 refuses them with a plain message while the memory commands remain
+available. The wheel has no runtime dependencies.
+
 The adapter requires `~/.config/camayoc/interfaces/job.toml`. Nothing falls back
 to the central Quipu server. Example configuration, using synthetic paths:
 
@@ -57,8 +61,10 @@ uncommitted changes. No commit or push is performed by the adapter.
 
 Every command declares at least one question. Answer cases run their calls on
 a synthetic temporary local store and evaluate their SPARQL ASK against the
-resulting N-Triples. Refusal cases must fail. Discovery cases call the existing
+resulting N-Triples, and assert command-specific output (including excluded
+closed roles). Each write command has a refusal case that must fail with the
+expected reason and preserve the tracked record. Discovery cases call the existing
 Jev `map_question` when a key is available, requiring the declared route at
 confidence 0.75 or greater. With no key they print `NOT RUN` by question name;
-this is not discovery acceptance. Namespace-reports CI supplies a checksum-pinned
+this is not discovery acceptance. Both integration and namespace-reports CI supply a checksum-pinned
 Quipu CLI and runs the generator drift gate and all local fixture checks.
