@@ -195,7 +195,7 @@ never as <em>"nothing exists"</em>.</li>
 <li><strong><code>/camayoc:bootstrap</code></strong> — from nothing to governed memory, idempotently:
 if no quipu is reachable it <strong>installs one</strong> (writes <code>.bobbin/config.toml</code>
 with <code>validate_on_write = true</code>, downloads the latest
-<a href="https://github.com/scbrown/quipu/releases">quipu release</a> binary —
+<a href="https://github.com/intigraph/quipu/releases">quipu release</a> binary —
 sha256-checked — or cargo-installs it, starts it against
 <code>.quipu/store.db</code>, gitignores <code>.quipu/</code>), loads the core ontology +
 SHACL shapes, registers and labels the quarantine planes (both or
@@ -215,10 +215,10 @@ merges the session status hook into <code>.claude/settings.json</code>.)</p>
 <p>After the core succeeds, <strong>bootstrap offers the rest of the stack</strong> — your
 choice, per component, never assumed:</p>
 <ul>
-<li><strong><a href="https://github.com/scbrown/bobbin">bobbin</a></strong> — semantic code search +
+<li><strong><a href="https://github.com/intigraph/bobbin">bobbin</a></strong> — semantic code search +
 context bundles; installed from crates.io, project indexed, <code>bobbin serve</code>
 added to <code>.mcp.json</code>.</li>
-<li><strong><a href="https://github.com/scbrown/yupana">Yupana</a></strong> — defs/refs, call graph,
+<li><strong><a href="https://github.com/intigraph/yupana">Yupana</a></strong> — defs/refs, call graph,
 blast radius, and change-time policy checks; installed from git
 (pre-release), <code>yupana serve</code> added to <code>.mcp.json</code> (<code>hank</code> remains a
 compatibility alias).</li>
@@ -226,7 +226,7 @@ compatibility alias).</li>
 work-item tracker (<code>bd</code>). Dual role: shantytown's first-class tracker
 backend, and a deterministic observed-tier <strong>ingress path</strong> — a bead is a
 <code>WorkItem</code> record camayoc can govern into the graph.</li>
-<li><strong><a href="https://github.com/scbrown/shantytown">shantytown</a></strong> — the crew
+<li><strong><a href="https://github.com/intigraph/shantytown">shantytown</a></strong> — the crew
 harness; pip-installed, then <code>st init</code> is <em>left to you</em> — it asks its five
 questions itself and shows every path before writing.</li>
 </ul>
