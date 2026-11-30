@@ -368,15 +368,16 @@ class PendingCoalescingTests(unittest.TestCase):
     def test_coalescing_transaction_rolls_back_and_terminal_is_retained_on_write_failure(self):
         spool = gi.Spool(":memory:")
         spool.add("old", "workflow_run", self.run_payload(), now=0)
+        spool.add("middle", "workflow_run", self.run_payload(stamp="2026-11-01T01:30:00Z"), now=.5)
         spool.add("new", "workflow_run", self.run_payload(terminal=True,
                   stamp="2026-11-01T02:00:00Z"), now=1)
         spool.conn.execute("CREATE TRIGGER refuse_supersede BEFORE UPDATE ON deliveries "
-                           "WHEN NEW.state='superseded' BEGIN SELECT RAISE(ABORT, 'test'); END")
+                           "WHEN NEW.state='superseded' AND NEW.id='middle' BEGIN SELECT RAISE(ABORT, 'test'); END")
         with self.assertRaises(sqlite3.IntegrityError):
             gi.drain_once(spool, actor="t", writer=Collect(), now=2)
-        self.assertEqual({"pending": 2}, spool.counts())
+        self.assertEqual({"pending": 3}, spool.counts())
         spool.conn.execute("DROP TRIGGER refuse_supersede")
-        self.assertEqual({"superseded": 1, "retry": 1},
+        self.assertEqual({"superseded": 2, "retry": 1},
                          gi.drain_once(spool, actor="t", writer=Collect(fail=1), now=2))
         self.assertEqual({"written": 1}, gi.drain_once(spool, actor="t", writer=Collect(), now=100))
 
