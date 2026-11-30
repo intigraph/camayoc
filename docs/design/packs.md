@@ -217,8 +217,10 @@ only downward.
 A JobRun (`iq:WorkflowRun`) has `iq:runOf` (the definition), the definition's
 `iq:contentHash` at launch, `iq:firedBy` (the ReactionFiring, when a reaction
 recruited it), `iq:trackedBy` (the work item), `iq:repoRef`, `iq:prRef`,
-`iq:outcome`, `iq:tokensConsumed` and one `iq:Verdict`. Shantytown writes it
-through Camayoc's governed write path when a run ends.
+`iq:outcome`, `iq:tokensConsumed` and one `iq:Verdict`. Shantytown emits the
+observed launch/end envelope and cost through Camayoc ingress. Camayoc owns validation and persistence semantics. Missing or failed
+run delivery stays durable for retry and UNKNOWN; it never manufactures a
+completed verdict.
 
 ### What Quechua needs
 
@@ -238,8 +240,13 @@ through Camayoc's governed write path when a run ends.
 
 ### What stays in Shantytown as the bootstrap
 
-- The definition **identities** (`NAMES` in `job_definitions.py`), so a
-  launch can name the definition it expects and refuse a digest it does not.
+- Legacy definition **identities** (`NAMES` in `job_definitions.py`) only as
+  compatibility/fallback references for existing callers, never as the
+  long-term registry or a fixed kind allowlist. Generic resolution takes an
+  explicitly admitted identity, version and content hash from binding/pack
+  data, validates its shape and deployment bounds, and refuses unknown or
+  unadmitted definitions. A new pack can supply a new identity without a
+  Shantytown code change.
 - The two **shapes**, as reader-side checks, refreshed from the Camayoc pack
   rather than written by hand.
 - **One built-in fallback** per existing kind, used only when the resolver is
@@ -252,22 +259,31 @@ through Camayoc's governed write path when a run ends.
 
 | slice | owner | ships | done when |
 |---|---|---|---|
-| **S1** | Shantytown | Reads every definition through the shapes above, resolving through the #894 resolver. `SHANTY_JOB_DEFINITIONS=quipu` is turned on for the live crew host once S2's definitions load. | A review job's briefing, inputs and verdict words come from the resolved definition, and changing the definition in the pack changes the next job with no Shantytown code change. Rollback: unset the variable. |
+| **S1** | Shantytown | Extends the #894 resolver to read admitted identity/version/hash from binding/pack data through the shapes above. Live resolver activation is a separately admitted rollout, not part of loading definitions. | A review job's briefing, inputs and verdict words come from the resolved definition, and changing the definition in the pack changes the next job with no Shantytown code change. Unknown/unadmitted identities and digest mismatches are refused before launch. |
 | **S2** | Camayoc | A `jobs` pack: the four current kinds plus revert on red (aegis-vpr) as governed definitions and one disabled Reaction. Each finished run writes one JobRun with its Verdict, cost and definition hash. | `cy pack check` passes, the pack loads after a dry run, and one finished job leaves a JobRun that the question "what did job X conclude on item Y?" answers. |
-| **S3** | Camayoc | The `jobs` pack released as a pendant with its competency questions, for example "which jobs react to CI red?" and "what did job X conclude on item Y?". Tambo can install it. | A second install loads the pendant and runs a review job with no Shantytown code change. |
+| **S3** | Camayoc | The `jobs` pack released as a pendant with its competency questions, for example "which jobs react to CI red?" and "what did job X conclude on item Y?". Tambo can install it. | A second install loads the pendant and runs a review job with no Shantytown code change. A second pack then supplies a new definition identity, absent from legacy `NAMES`, and an explicitly admitted test launch resolves and runs it with no Shantytown code change; an unadmitted identity is refused. |
 
-Enabling any reaction is a separate operator decision after S2. Loading the
-pack never turns one on.
+S0 and pack installation leave runtime selection and reactions unchanged.
+Loading definitions does not admit a live rollout. Activating
+`SHANTY_JOB_DEFINITIONS=quipu` requires a separate rollout admission naming the
+exact pack hash, definition identities/versions/hashes, executing reader
+identity and revision, a smoke launch and its expected resolved definition and
+verdict, and rollback to the prior local selection (unset the variable when
+previously unset). Record the observed smoke result before claiming activation
+accepted. Enabling any reaction remains a separate operator decision after S2;
+loading the pack never turns one on.
 
-### Open questions for review
+### Review decisions
 
-1. Is a job a `WorkflowDefinition` with one agent step, or does it need its own
-   subclass? This note reuses the existing class. A subclass would only be
-   needed if a job must be told apart from a multi-step Shuttle workflow in a
-   query.
-2. Should JobRun be written by Shantytown (the launcher, which knows the cost)
-   or by Camayoc ingress from the job's report? This note proposes Shantytown
-   through Camayoc's governed write path, with Camayoc owning the shape.
+Dearing's S0 review (2026-11-30) resolves the initial questions:
+
+1. Reuse `WorkflowDefinition`. Add a subclass only if a demonstrated query or
+   constraint needs it.
+2. Shantytown emits the observed launch/end envelope and cost through Camayoc
+   ingress; Camayoc owns validation and persistence semantics. Missing/failed
+   run delivery stays durable and UNKNOWN, without a completed verdict.
+
+These design decisions grant no runtime enablement.
 
 ## Fit with the stack
 
