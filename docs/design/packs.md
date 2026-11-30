@@ -1,7 +1,8 @@
 # Design: packs and one front door
 
 **Status: accepted, not built (2026-11-28).** Nothing on this page is built
-unless a "today" column says so.
+unless a "today" column says so. The section on job definitions
+is proposed (2026-11-30) and is not yet accepted.
 
 Camayoc promises a memory that is checked on the way in. That holds on a store
 someone has prepared by hand, and it does not hold for a person starting
@@ -127,6 +128,147 @@ contract. A pack supplies all three.
 A deployment then installs a workflow, its commands, its checks and its
 vocabulary as one reviewed bundle.
 
+## Job definitions as shared data
+
+**Status: proposed (2026-11-30), aegis-8pg S0. Not built.**
+
+Stiwi, 2026-11-30 (verbatim): "we need to be thoughtful about where these
+boundaries are, especially I feel like these specific job definitions, like
+shantytown should have an awareness of a high-level shape and about shapes
+affecting event triggers, but the rest kind of belong in this intersection
+between Kamayak and Chosky. Whereas Kamayak, I think, could hold the specifics
+around this event ingress, and then should probably be the home of these
+pendant ideas that you mentioned so that others can reuse these ideas via
+shantytown or whatever if they want." (Kamayak is Camayoc, Chosky is Chaski.)
+
+An ephemeral job is a pack's content like any other. Its definition, the event
+that recruits it and the questions that test it ship in one pack, and an
+orchestrator loads the pack instead of carrying the job in its code.
+
+### Today
+
+| what | where it lives today |
+|---|---|
+| The job kinds (task, review, merge, triage) | Hardcoded in Shantytown: the briefing text, the inputs each kind takes, the harness and the verdict words. |
+| A job's lifecycle | Shantytown's `job_definitions.py` resolves `st-ephemeral-task-v1`, `st-ephemeral-review-v1` and `st-code-change-v1` through `shuttle definition NAME --version 1`. It checks the digest and the state machine (`initial`, `terminal`, `transitions`). This runs only when `SHANTY_JOB_DEFINITIONS=quipu`, and the default is `local`. |
+| Bounds | Shantytown configuration: `[ephemeral.limits.<job>]` and `[ephemeral.repo_limits."owner/name".<job>]`. |
+| What recruits a job | A person or a lead running `st agent spawn`. No Chaski reaction recruits a job yet. aegis-vpr (revert on red) is the first one planned. |
+| What a run concluded | About 2,150 JSON run records on one host, plus item comments and PR comments. Quipu holds no fact about a run. |
+
+### Who owns what
+
+| part | owner | what it holds | what it never holds |
+|---|---|---|---|
+| The JobDefinition **shape** and the trigger-binding **shape** | Shantytown, as a reader: it validates against them | What any job definition must say, and how a reaction names the definition it recruits. | Any specific job. |
+| Launch, supervision, teardown | Shantytown | Panes, worktrees, the ledger that refuses a second job on one item, the governor and the bounds an operator sets. | Which event recruits which job. |
+| Specific definitions and their triggers | Camayoc and Chaski together | Camayoc governs each definition and reaction record. Chaski evaluates the condition and fires. | Launch mechanics. |
+| Event ingress | Camayoc | The GitHub, Forgejo and work-item adapters (`cy admit`) that turn outside events into the facts a condition reads. | The decision to recruit. |
+| The **pack** that carries jobs | Camayoc | Definitions, reactions, shapes and competency questions, released as a pendant. | Run data. |
+| Storage | Quipu | Every record above, generically. | Any knowledge of Shantytown or Chaski (Stiwi, 2026-11-20: no client coupling). |
+
+### The records, in Quechua terms
+
+Terms are written with `iq:` for `https://w3id.org/intigraph/quechua/ns#`,
+the stable twin of each legacy `quechua:` term. Every class below already
+exists in Quechua 0.16.0, so a job reuses them.
+
+| record | class | why this class |
+|---|---|---|
+| JobDefinition | `iq:WorkflowDefinition` (a `prov:Plan`) | It is already what `job_definitions.py` resolves through Shuttle. A job is a definition with one agent step. |
+| Trigger binding | `iq:Reaction` (a `prov:Plan`) | Chaski already writes Reaction and ReactionFiring, with `iq:condition`, `iq:action`, `iq:owner`, `iq:schedule` and `iq:severity`. |
+| One firing | `iq:ReactionFiring` (a `prov:Activity`) | Chaski's graph sink already emits it. |
+| Parameter binding | `iq:Bind` | The capability profile's Bind names one `iq:boundParameter` and one `iq:bindFrom`. |
+| JobRun | `iq:WorkflowRun` (a `prov:Activity`) | A run of one definition, with `iq:runOf`. |
+| A run's conclusion | `iq:Verdict` and `iq:Receipt` | The same records a command call leaves. |
+| The released pack | `iq:CertifiedShareBundle` | The pendant Camayoc already certifies. |
+
+**JobDefinition** (`iq:WorkflowDefinition`):
+
+| property | count | meaning |
+|---|---|---|
+| `schema:identifier` | 1 | The definition name, for example `st-ephemeral-review-v1`. The kind is the definition: a review and a task are two definitions, not one definition with a kind flag. |
+| `schema:version` | 1 | The definition version. |
+| `iq:contentHash` | 1 | SHA-256 of the canonical definition. The resolver refuses on mismatch, as `job_definitions.py` does today. |
+| the Shuttle state machine | 1 | `initial`, `terminal` and `transitions`, exactly as the resolver checks today. |
+| `iq:parameterShape` | 1 | A SHACL shape for the job's inputs (item, repository, PR, SHA). A launch that does not conform is refused before a pane starts. |
+| `iq:reach` | 1 | `read` for review and triage, `act` for task and merge. |
+| `iq:bindsCommand` | 0..n | The pack commands the job's grant offers (aegis-ssx5). |
+| `iq:competencyQuestion` | 1..n | At least one answer question, as for any pack content. |
+| `iq:owner` | 1 | Who answers for the definition. |
+| NEW `iq:harness` | 0..n | Allowed harnesses (`codex`, `claude`). None means the deployment's default. |
+| NEW `iq:turnBudget` | 0..1 | The default turn bound. |
+| NEW `iq:lifetimeSeconds` | 0..1 | The default lifetime bound. |
+| NEW `iq:verdictShape` | 1 | The shape of the job's report: its verdict words (for example DONE, BLOCKED, APPROVE, REQUEST-CHANGES) and required fields. |
+
+A deployment may tighten the default bounds and never loosen them. The
+`repo_limits` table stays operator configuration and overrides a definition
+only downward.
+
+**Trigger binding** (`iq:Reaction`):
+
+| property | count | meaning |
+|---|---|---|
+| `iq:condition` | 1 | A SPARQL ASK over the facts ingress wrote. Chaski evaluates it. |
+| `iq:eventTypes` | 1..n | The event types that wake the evaluation, so nothing polls. |
+| `iq:assignsWorkflow` | 1 | The JobDefinition the reaction recruits. |
+| NEW `iq:hasBind` | 1..n | One `iq:Bind` per input in the definition's `parameterShape`. Each Bind's `boundParameter` names the input, and its `bindFrom` is an `event.` path or a `const:`. |
+| `iq:owner`, `iq:severity`, `iq:enabled` | 1 each | As Chaski writes them today. `enabled` is false when a pack loads. |
+
+A JobRun (`iq:WorkflowRun`) has `iq:runOf` (the definition), the definition's
+`iq:contentHash` at launch, `iq:firedBy` (the ReactionFiring, when a reaction
+recruited it), `iq:trackedBy` (the work item), `iq:repoRef`, `iq:prRef`,
+`iq:outcome`, `iq:tokensConsumed` and one `iq:Verdict`. Shantytown writes it
+through Camayoc's governed write path when a run ends.
+
+### What Quechua needs
+
+- **Five new properties:** `harness`, `turnBudget`, `lifetimeSeconds`,
+  `verdictShape` and `hasBind`. They go to Quechua as a proposal. This note
+  does not mint them.
+- **Two Bind shape changes,** both additive:
+  - The capability profile's Bind shape allows `bindFrom` values that start
+    with `seed.`, `pendant.`, `warrant.` or `const:`. A trigger also needs
+    `event.`.
+  - A Bind today names exactly one `bindsCommand`. A Bind that a Reaction
+    reaches through `hasBind` fills in a definition's input instead, so it
+    has no `bindsCommand`.
+- **One shape constraint:** when a Reaction has `assignsWorkflow`, its target
+  is a `WorkflowDefinition` with a `parameterShape`, and every required input
+  in that shape has exactly one Bind.
+
+### What stays in Shantytown as the bootstrap
+
+- The definition **identities** (`NAMES` in `job_definitions.py`), so a
+  launch can name the definition it expects and refuse a digest it does not.
+- The two **shapes**, as reader-side checks, refreshed from the Camayoc pack
+  rather than written by hand.
+- **One built-in fallback** per existing kind, used only when the resolver is
+  off (`SHANTY_JOB_DEFINITIONS=local`). The fallback is the definition the
+  pack ships, vendored with its digest. The fallback never fires a trigger.
+- **Launch mechanics:** panes, worktrees, the one-job-per-item ledger, the
+  governor, harness accounts and operator bounds.
+
+### Slices
+
+| slice | owner | ships | done when |
+|---|---|---|---|
+| **S1** | Shantytown | Reads every definition through the shapes above, resolving through the #894 resolver. `SHANTY_JOB_DEFINITIONS=quipu` is turned on for the live crew host once S2's definitions load. | A review job's briefing, inputs and verdict words come from the resolved definition, and changing the definition in the pack changes the next job with no Shantytown code change. Rollback: unset the variable. |
+| **S2** | Camayoc | A `jobs` pack: the four current kinds plus revert on red (aegis-vpr) as governed definitions and one disabled Reaction. Each finished run writes one JobRun with its Verdict, cost and definition hash. | `cy pack check` passes, the pack loads after a dry run, and one finished job leaves a JobRun that the question "what did job X conclude on item Y?" answers. |
+| **S3** | Camayoc | The `jobs` pack released as a pendant with its competency questions, for example "which jobs react to CI red?" and "what did job X conclude on item Y?". Tambo can install it. | A second install loads the pendant and runs a review job with no Shantytown code change. |
+
+Enabling any reaction is a separate operator decision after S2. Loading the
+pack never turns one on.
+
+### Open questions for review
+
+1. Is a job a `WorkflowDefinition` with one agent step, or does it need its own
+   subclass? This note reuses the existing class. A subclass would only be
+   needed if a job must be told apart from a multi-step Shuttle workflow in a
+   query.
+2. Should JobRun be written by Shantytown (the launcher, which knows the cost)
+   or by Camayoc ingress from the job's report? This note proposes Shantytown
+   through Camayoc's governed write path, with Camayoc owning the shape.
+
 ## Fit with the stack
 
 | tool | today | next |
@@ -155,6 +297,7 @@ Each phase ships on its own.
 | **3. Questions as tests** | `cy ask`. Verdicts gate a pack's release. The 33 unwritten queries. Jev measured on 124 questions. | |
 | **4. Commands** | Commands declared in packs and generated as CLI and MCP, receipts, grants in observe mode, and Desire Path as the feedback path. | aegis-ssx5 and its five children |
 | **5. Workflows in packs** | Shuttle definitions ship in packs, and pack commands perform code steps. | aegis-77y |
+| **6. Jobs in packs** | Ephemeral job definitions and the reactions that recruit them ship in a `jobs` pack. See [Job definitions as shared data](#job-definitions-as-shared-data). | aegis-8pg, aegis-vpr |
 
 ## Decisions (ruled 2026-11-28)
 
