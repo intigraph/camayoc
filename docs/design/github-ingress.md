@@ -401,16 +401,24 @@ first producer.
    sources x 8 rows (100,000 active rows; 7 values identical 12,500 times),
    which hit the post-state verify cap behind aegis-ov41. The drain now keeps
    the digest of the repository node it last saw WRITTEN (spool table
-   `repo_assertions`) and leaves the node out of any episode whose repository
-   content matches that digest. The edges still name the repository by IRI. A
+   `repo_assertions`) and retains a minimal `{name,type,properties}` identity reference in an
+   episode whose repository content matches that digest (aegis-7ah). This
+   satisfies episode-local class and required-property checks. Only
+   `githubNodeId` and `githubFullName` remain in its properties; optional metadata
+   and description are omitted. A
    change to any repository value asserts it again. A failed write records
-   nothing. If the store refuses a body that was sent without the repository
-   node (for example a rebuilt store where `sh:class aegis:GitHubRepository`
-   no longer resolves), the drain forgets the digest and retries with the full
+   nothing. If the store refuses a body with the typed reference
+   (for example a rebuilt store where required repository metadata is absent), the drain forgets the digest and retries with the full
    node, so only a full body's refusal is quarantined as permanent. Because of
    this, a resend can differ from a lost first attempt only by that node.
-   After a deploy, each repository is asserted once more (the spool starts
-   with no digests). From then on its row count stays flat.
+   A fresh spool or an explicit digest reset causes a full assertion. A
+   deployment retaining the spool also retains `repo_assertions`. Optional
+   metadata stays flat between changes. An isolated HTTP/SQLite
+   probe with the loaded GitHub shapes measured 8 active repository facts
+   initially and 5 additional identity/type/label/provenance facts for a minimal
+   reference, versus 8 for another full node. The reference avoids the class-only
+   stub's two missing-property refusals; it does not eliminate row growth.
+   State-aware validation/deduplication is deferred to aegis-7aee.
 
    **Retracting the existing duplicates is a separate, reviewed, one-way step.
    It is planned here and not run.**
@@ -560,3 +568,24 @@ deployment change; source support alone does not establish monitoring coverage.
 The 14-day settled-row floor is independent of the two-day in-memory signed-body
 replay cache. Longer operator retention remains effective. Historical purged
 deliveries are not reconstructed, and deploying this source never replays rows.
+
+### Bounded drain passes and pending-state coalescing (aegis-7ah)
+
+`drain`, integrated `serve`, and `poll` accept `--batch-limit` (default 50,
+range 1 through 10000). This limits due deliveries examined per pass; it does
+not promise a wall-clock duration or increase concurrent writes.
+
+Before writing, a pass may mark an unattempted pending workflow/check state
+`superseded` if a strictly newer validated event in that same bounded batch
+has the same repository, event type, node, name, URL, head SHA and explicit
+positive run attempt. The original row and redacted body remain unchanged;
+its reason names the retained replacement delivery. Terminal states always
+remain queued. Equal/missing timestamps, missing check attempts, retries
+(possibly already applied), hydration, foreign repositories and unrelated
+kinds are never coalesced. Events outside the batch are not searched.
+
+This supports one drain writer with a concurrently appending receiver, not
+multiple drain processes. Settlement is transactional and rechecks pending
+state/attempts. A failed terminal write remains retryable across restart.
+Normal investigation retention still applies; coalescing itself deletes no
+rows and does not rewrite the independent recruitment inbox.

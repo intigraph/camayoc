@@ -24,7 +24,7 @@ import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
-from quipu_bin_guard import QUIPU, requires_quipu
+from quipu_bin_guard import QUIPU, requires_quipu, requires_quipu_memory_server
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -274,6 +274,127 @@ class MappingTests(unittest.TestCase):
         self.assertEqual([], gi.mentions(None, "@-x @x-"))
 
 
+class PendingCoalescingTests(unittest.TestCase):
+    def run_payload(self, *, terminal=False, stamp="2026-11-01T01:00:00Z", **changes):
+        payload = copy.deepcopy(delivery("workflow_run.completed")["body"])
+        payload["action"] = "completed" if terminal else "requested"
+        payload["workflow_run"].update(status="completed" if terminal else "queued",
+                                       conclusion="success" if terminal else None,
+                                       created_at=stamp, updated_at=stamp, **changes)
+        return payload
+
+    def test_out_of_order_terminal_supersedes_pending_and_replay_survives_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "queue.db")
+            spool = gi.Spool(path)
+            terminal = self.run_payload(terminal=True, stamp="2026-11-01T02:00:00Z")
+            pending = self.run_payload()
+            spool.add("terminal", "workflow_run", terminal, now=0)
+            spool.add("late-pending", "workflow_run", pending, now=1)
+            original = spool.conn.execute("SELECT body FROM deliveries WHERE id='late-pending'").fetchone()[0]
+            writer = Collect()
+            self.assertEqual({"superseded": 1, "written": 1},
+                             gi.drain_once(spool, actor="t", writer=writer, now=2))
+            self.assertEqual(1, len(writer.bodies))
+            state, body, reason = spool.conn.execute(
+                "SELECT state,body,reason FROM deliveries WHERE id='late-pending'").fetchone()
+            self.assertEqual(("superseded", original), (state, body))
+            self.assertIn("terminal", reason)
+            spool.conn.close()
+            spool = gi.Spool(path)
+            self.assertEqual("duplicate", spool.add("late-pending", "workflow_run", pending, now=3))
+            self.assertEqual({}, gi.drain_once(spool, actor="t", writer=writer, now=4))
+            spool.conn.close()
+
+    def test_identity_boundaries_uncertain_order_and_existing_states_are_untouched(self):
+        variants = [dict(run_attempt=2), dict(node_id="WFR_other"), dict(head_sha="a" * 40)]
+        for changes in variants:
+            with self.subTest(changes=changes):
+                spool = gi.Spool(":memory:")
+                spool.add("old", "workflow_run", self.run_payload(), now=0)
+                spool.add("new", "workflow_run", self.run_payload(terminal=True,
+                          stamp="2026-11-01T02:00:00Z", **changes), now=1)
+                self.assertNotIn("superseded", gi.drain_once(spool, actor="t", writer=Collect(), now=2))
+        for state in ("written", "quarantined", "hydrate", "foreign"):
+            spool = gi.Spool(":memory:")
+            spool.add("old", "workflow_run", self.run_payload(), now=0, state=state)
+            spool.add("new", "workflow_run", self.run_payload(terminal=True,
+                      stamp="2026-11-01T02:00:00Z"), now=1)
+            gi.drain_once(spool, actor="t", writer=Collect(), now=2)
+            self.assertEqual(state, spool.conn.execute("SELECT state FROM deliveries WHERE id='old'").fetchone()[0])
+        spool = gi.Spool(":memory:")
+        spool.add("pending", "workflow_run", self.run_payload(), now=0)
+        spool.add("equal-time", "workflow_run", self.run_payload(terminal=True), now=1)
+        self.assertNotIn("superseded", gi.drain_once(spool, actor="t", writer=Collect(), now=2))
+
+    def test_retries_and_foreign_repositories_are_never_coalesced(self):
+        spool = gi.Spool(":memory:")
+        spool.add("old", "workflow_run", self.run_payload(), now=0)
+        spool.retry("old", 0, -100, "indeterminate write")
+        spool.add("new", "workflow_run", self.run_payload(terminal=True,
+                  stamp="2026-11-01T02:00:00Z"), now=1)
+        self.assertNotIn("superseded", gi.drain_once(spool, actor="t", writer=Collect(), now=2))
+        spool = gi.Spool(":memory:")
+        for i in range(2):
+            spool.add(str(i), "workflow_run", self.run_payload(terminal=bool(i),
+                      stamp=f"2026-11-01T0{i+1}:00:00Z"), now=i)
+        self.assertEqual({"foreign": 2}, gi.drain_once(spool, actor="t", writer=Collect(),
+                                                       repos={"other/repo"}, now=3))
+
+    def test_check_names_nodes_and_missing_attempts_abstain(self):
+        for change in ({"name": "different-check"}, {"node_id": "CR_other"}, {"run_attempt": None}):
+            spool = gi.Spool(":memory:")
+            pending = copy.deepcopy(delivery("check_run.completed")["body"])
+            pending["action"] = "created"
+            pending["check_run"].update(status="queued", conclusion=None, run_attempt=1,
+                                        html_url="https://github.com/example/project/checks/1",
+                                        updated_at="2026-11-01T01:00:00Z")
+            terminal = copy.deepcopy(pending)
+            terminal["action"] = "completed"
+            terminal["check_run"].update(status="completed", conclusion="success",
+                                         updated_at="2026-11-01T02:00:00Z")
+            terminal["check_run"].update(change)
+            spool.add("old", "check_run", pending, now=0)
+            spool.add("new", "check_run", terminal, now=1)
+            self.assertNotIn("superseded", gi.drain_once(spool, actor="t", writer=Collect(), now=2))
+        spool = gi.Spool(":memory:")
+        old = self.run_payload()
+        other_repo = self.run_payload(terminal=True, stamp="2026-11-01T02:00:00Z")
+        other_repo["repository"].update(node_id="R_other", full_name="example/other")
+        spool.add("old", "workflow_run", old, now=0)
+        spool.add("new", "workflow_run", other_repo, now=1)
+        self.assertNotIn("superseded", gi.drain_once(spool, actor="t", writer=Collect(), now=2))
+
+    def test_coalescing_transaction_rolls_back_and_terminal_is_retained_on_write_failure(self):
+        spool = gi.Spool(":memory:")
+        spool.add("old", "workflow_run", self.run_payload(), now=0)
+        spool.add("new", "workflow_run", self.run_payload(terminal=True,
+                  stamp="2026-11-01T02:00:00Z"), now=1)
+        spool.conn.execute("CREATE TRIGGER refuse_supersede BEFORE UPDATE ON deliveries "
+                           "WHEN NEW.state='superseded' BEGIN SELECT RAISE(ABORT, 'test'); END")
+        with self.assertRaises(sqlite3.IntegrityError):
+            gi.drain_once(spool, actor="t", writer=Collect(), now=2)
+        self.assertEqual({"pending": 2}, spool.counts())
+        spool.conn.execute("DROP TRIGGER refuse_supersede")
+        self.assertEqual({"superseded": 1, "retry": 1},
+                         gi.drain_once(spool, actor="t", writer=Collect(fail=1), now=2))
+        self.assertEqual({"written": 1}, gi.drain_once(spool, actor="t", writer=Collect(), now=100))
+
+    def test_batch_bound_and_cli_validation(self):
+        spool = gi.Spool(":memory:")
+        for i in range(51):
+            spool.add(str(i), "ping", {}, now=i)
+        self.assertEqual({"ignored": 50}, gi.drain_once(spool, actor="t", writer=Collect(), now=100))
+        self.assertEqual({"ignored": 1}, gi.drain_once(spool, actor="t", writer=Collect(), now=100,
+                                                      batch_limit=200))
+        for limit in (0, -1, gi.MAX_PENDING + 1):
+            with self.assertRaises(ValueError):
+                gi.drain_once(spool, actor="t", writer=Collect(), batch_limit=limit)
+            with self.assertRaises(SystemExit) as exc:
+                gi.main(["drain", "--spool", ":memory:", "--actor", "t", "--batch-limit", str(limit)])
+            self.assertEqual(2, exc.exception.code)
+
+
 class ReplayTests(unittest.TestCase):
     def test_recorded_deliveries_end_to_end(self):
         counts, bodies = replay()
@@ -296,11 +417,11 @@ class ReplayTests(unittest.TestCase):
 
     def test_repository_metadata_is_asserted_once_not_per_delivery(self):
         """aegis-xxoa.5.1: 12,500 deliveries re-asserted the same 7 repository
-        values under 12,500 sources. Across N deliveries the repository node
-        rides in ONE body; every body still names it by IRI in its edges."""
+        values under 12,500 sources. Across N deliveries optional metadata
+        rides in ONE body; every body includes the minimal typed identity."""
         _, bodies = replay()
         repo = "github.R_kgDOTvaTnA"
-        carrying = [b for b in bodies if any(n["type"] == "GitHubRepository" for n in b["nodes"])]
+        carrying = [b for b in bodies if any(n["type"] == "GitHubRepository" and "description" in n for n in b["nodes"])]
         self.assertEqual(1, len(carrying))
         self.assertGreater(len(bodies), 1)
         for b in bodies:
@@ -318,7 +439,7 @@ class ReplayTests(unittest.TestCase):
         writer = Collect()
         self.assertEqual({"written": 3}, gi.drain_once(spool, actor="t", writer=writer, now=10))
         repos = [[n for n in b["nodes"] if n["type"] == "GitHubRepository"] for b in writer.bodies]
-        self.assertEqual([1, 0, 1], [len(r) for r in repos])
+        self.assertEqual([True, False, True], ["githubUrl" in r[0]["properties"] for r in repos])
         self.assertEqual("https://github.com/intigraph/camayoc-renamed", repos[2][0]["properties"]["githubUrl"])
 
     def test_a_failed_write_does_not_mark_the_repository_written(self):
@@ -344,7 +465,9 @@ class ReplayTests(unittest.TestCase):
             seen.append(body)
             raise gi.EpisodeRefused("sh:class GitHubRepository")
         self.assertEqual({"retry": 1}, gi.drain_once(spool, actor="t", writer=refuse, now=3))
-        self.assertFalse(any(n["type"] == "GitHubRepository" for n in seen[0]["nodes"]))
+        self.assertEqual([{"name": "github.R_kgDOTvaTnA", "type": "GitHubRepository",
+                           "properties": {"githubNodeId": "R_kgDOTvaTnA", "githubFullName": "intigraph/camayoc"}}],
+                         [n for n in seen[0]["nodes"] if n["type"] == "GitHubRepository"])
         self.assertIsNone(spool.repo_asserted("github.R_kgDOTvaTnA"))
         writer = Collect()
         self.assertEqual({"written": 1}, gi.drain_once(spool, actor="t", writer=writer, now=1000))
@@ -1467,7 +1590,8 @@ class SpoolPrivacyTests(unittest.TestCase):
             return json.dumps(dict(b, nodes=[n for n in b["nodes"] if n["type"] != "GitHubRepository"]),
                               sort_keys=True)
         self.assertEqual(sorted(no_repo(b) for b in raw), sorted(no_repo(b) for b in writer.bodies))
-        self.assertEqual(1, sum(n["type"] == "GitHubRepository" for b in writer.bodies for n in b["nodes"]))
+        self.assertEqual(1, sum(n["type"] == "GitHubRepository" and "description" in n
+                                for b in writer.bodies for n in b["nodes"]))
 
     def test_retention_covers_investigation(self):
         self.assertGreaterEqual(gi.RETAIN_DAYS, 14)
@@ -1477,6 +1601,44 @@ class SpoolPrivacyTests(unittest.TestCase):
         self.assertEqual(0, spool.purge(gi.RETAIN_DAYS, now=gi.RETAIN_DAYS * 86400 - 10))
         self.assertEqual(1, spool.purge(gi.RETAIN_DAYS, now=gi.RETAIN_DAYS * 86400 + 10))
         self.assertTrue(spool.activity_written(gi.episode_for("push", delivery("push")["body"], actor="t")[1]))
+
+
+@requires_quipu_memory_server
+class RepositoryReferenceHttpTests(unittest.TestCase):
+    def test_minimal_identity_reference_accepts_existing_and_fresh_repository(self):
+        from test_memory_write_safe_profiles import lab
+        with lab(base_ns="http://aegis.gastown.local/ontology/") as post:
+            self.assertEqual(200, post("/shapes", {"action": "load", "name": "github-test",
+                             "turtle": (ROOT / "shapes/github.shapes.ttl").read_text()})[0])
+            self.assertEqual(200, post("/graph/create", {"graph": GRAPH})[0])
+            full = episode("push")
+            status, result = post("/episode", full)
+            self.assertEqual(200, status, result)
+            def repository_rows():
+                with sqlite3.connect(post.db_path) as db:
+                    return dict(db.execute("SELECT a.iri, COUNT(*) FROM facts f JOIN terms e ON e.id=f.e "
+                                           "JOIN terms a ON a.id=f.a WHERE e.iri=? AND f.valid_to IS NULL "
+                                           "GROUP BY a.iri", ("http://aegis.gastown.local/ontology/github.R_kgDOTvaTnA",)))
+            before = repository_rows()
+            next_body = episode("pull_request.closed")
+            stub, elided = gi.elide_repository(next_body, gi.repository_digest(full)[1])
+            self.assertTrue(elided)
+            status, result = post("/episode", stub)
+            self.assertEqual(200, status, result)
+            self.assertNotEqual(False, result.get("conforms"), result)
+            after = repository_rows()
+            self.assertEqual(8, sum(before.values()))
+            self.assertEqual(13, sum(after.values()))
+            for predicate in ("githubDatabaseId", "githubUrl"):
+                self.assertEqual(1, after["http://aegis.gastown.local/ontology/" + predicate])
+            for predicate in ("githubNodeId", "githubFullName"):
+                self.assertEqual(2, after["http://aegis.gastown.local/ontology/" + predicate])
+        with lab(base_ns="http://aegis.gastown.local/ontology/") as post:
+            self.assertEqual(200, post("/shapes", {"action": "load", "name": "github-test",
+                             "turtle": (ROOT / "shapes/github.shapes.ttl").read_text()})[0])
+            self.assertEqual(200, post("/graph/create", {"graph": GRAPH})[0])
+            self.assertEqual(200, post("/episode", stub)[0])
+            self.assertEqual(200, post("/episode", next_body)[0])
 
 
 @requires_quipu
@@ -1518,12 +1680,18 @@ class QuipuRoundTripTests(unittest.TestCase):
         self.assertTrue(out.stdout.lstrip().startswith("valid"), out.stdout + out.stderr)
         self.assertEqual(8, ttl.count("aegis:GitHubActivity") or ttl.count("GitHubActivity>"))
 
-    def test_repository_node_has_one_provenance_row_across_deliveries(self):
-        """The item's probe, in a real store: per repo node, rows do not grow
-        with deliveries. Before aegis-xxoa.5.1 each of the replayed deliveries
-        added its own prov:wasGeneratedBy (and the 7 values beside it)."""
-        out = self.read("SELECT ?e WHERE { GRAPH ?g { <http://aegis.gastown.local/ontology/github.R_kgDOTvaTnA> "
-                        "<http://www.w3.org/ns/prov#wasGeneratedBy> ?e } }")
+    def test_repository_metadata_is_not_repeated_and_typed_references_survive(self):
+        """Minimal references repeat required identity, while optional metadata stays once."""
+        full_nodes = [n for body in self.bodies for n in body["nodes"]
+                      if n["type"] == "GitHubRepository" and "description" in n]
+        self.assertEqual(1, len(full_nodes))
+        for body in self.bodies[1:]:
+            self.assertEqual([{"name": "github.R_kgDOTvaTnA", "type": "GitHubRepository",
+                           "properties": {"githubNodeId": "R_kgDOTvaTnA", "githubFullName": "intigraph/camayoc"}}],
+                             [n for n in body["nodes"] if n["type"] == "GitHubRepository"])
+        out = self.read("SELECT ?name WHERE { GRAPH ?g { <http://aegis.gastown.local/ontology/github.R_kgDOTvaTnA> "
+                        "<http://aegis.gastown.local/ontology/githubFullName> ?name } }")
+        self.assertIn('"intigraph/camayoc"', out)
         self.assertIn("1 results", out)
 
     def test_reingest_writes_nothing(self):
