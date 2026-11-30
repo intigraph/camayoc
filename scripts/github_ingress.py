@@ -37,11 +37,11 @@ so the webhook receiver and the budgeted poller cannot disagree about meaning:
   recorded in the spool, so the same change from both transports is written
   once. A re-sent body is byte-identical, so a lost Quipu response is safe to
   retry. An event the mapping cannot place is QUARANTINED with its reason.
-  The repository node is asserted only when its content differs from the
-  digest last written (spool table repo_assertions); otherwise the episode
-  names it by IRI in its edges alone (aegis-xxoa.5.1). A retry may therefore
-  drop the repository node that a lost first attempt carried, and the
-  activity facts stay the same.
+  Full repository metadata is asserted when its content differs from the
+  digest last written (spool table repo_assertions). Otherwise a minimal typed
+  reference retains githubNodeId and githubFullName, with optional metadata
+  omitted (aegis-7ah). Attempts after a failed write send the full repository
+  node, including across restart; activity identity stays the same.
 
 Only identifiers, times, verdict words and @-mentions leave the payload:
 never comment, review or PR bodies, commit messages or logs.
@@ -740,6 +740,72 @@ class Spool:
                 "SELECT id, event, body, occurred_at, attempts FROM deliveries "
                 "WHERE state='pending' AND next_at<=? ORDER BY received_at, id LIMIT ?", (now, limit)).fetchall()
 
+    def coalesce_pending(self, rows: list[tuple], *, actor: str, repos: set[str] | None,
+                         mapping: dict, mapping_sha: str) -> set[str]:
+        """Retain rows, but suppress unattempted pending states superseded in this batch.
+
+        Only validated workflow/check events of the same repository, node, head
+        and attempt qualify. Terminal states are never suppressed. Missing or
+        equal timestamps, hydration, retries and other event types stay untouched.
+        No claim is made about events outside this bounded due snapshot. The
+        supported topology has one drain writer; this is not a multi-writer
+        lease protocol (the receiver may append concurrently).
+        """
+        candidates = []
+        for delivery, event, raw, occurred_at, attempts in rows:
+            if attempts or event not in ("workflow_run", "check_run", "check_suite"):
+                continue
+            try:
+                payload = json.loads(raw)
+                repo = payload["repository"]
+                obj = payload[event]
+                if payload.get("_hydrate") or (repos is not None and repo["full_name"] not in repos):
+                    continue
+                episode_for(event, payload, actor=actor, occurred_at=occurred_at,
+                            mapping=mapping, mapping_sha=mapping_sha)
+                # A timestamp must be supplied by the event, never receipt order.
+                stamp = obj.get("updated_at") or (obj.get("completed_at") if obj.get("status") == "completed"
+                                                  else obj.get("started_at") or obj.get("created_at"))
+                when = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+                if when.tzinfo is None:
+                    continue
+                # Checks do not always identify a rerun attempt. In that case
+                # abstain: a reused check node must not collapse across attempts.
+                attempt = obj.get("run_attempt")
+                if not isinstance(attempt, int) or isinstance(attempt, bool) or attempt < 1:
+                    continue
+                identity = (event, repo["node_id"], repo["full_name"], obj["node_id"], obj.get("name"), obj.get("html_url"), obj["head_sha"], attempt)
+                candidates.append((delivery, identity, when, obj["status"] == "completed"))
+            except (Ignored, Quarantined, ValueError, TypeError, KeyError, AttributeError):
+                continue
+        latest = {}
+        for delivery, identity, when, _ in candidates:
+            latest[identity] = max(latest.get(identity, (when, delivery)), (when, delivery))
+        replacements = {delivery: latest[identity][1]
+                        for delivery, identity, when, terminal in candidates
+                        if not terminal and latest[identity][0] > when}
+        changed = set()
+        with self.lock:
+            self.conn.execute("BEGIN IMMEDIATE")
+            try:
+                # Replacement rows remain queued; stale snapshots or another
+                # drainer's settlement cannot erase the only retained fact.
+                live = {delivery for delivery, *_ in rows if self.conn.execute(
+                    "SELECT 1 FROM deliveries WHERE id=? AND state='pending' AND attempts=0",
+                    (delivery,)).fetchone()}
+                for delivery, replacement in replacements.items():
+                    if delivery in live and replacement in live:
+                        reason = f"superseded pending state by delivery {replacement}"
+                        self.conn.execute("UPDATE deliveries SET state='superseded', "
+                                          "reason=CASE WHEN reason IS NULL THEN ? ELSE reason || char(10) || ? END "
+                                          "WHERE id=?", (reason, reason, delivery))
+                        changed.add(delivery)
+                self.conn.execute("COMMIT")
+            except BaseException:
+                self.conn.execute("ROLLBACK")
+                raise
+        return changed
+
     def settle(self, delivery: str, state: str, *, reason: str | None = None, activity: str | None = None) -> None:
         with self.lock:
             self.conn.execute("UPDATE deliveries SET state=?, reason=?, activity=? WHERE id=?",
@@ -904,23 +970,29 @@ def repository_digest(body: dict) -> tuple[str, str] | None:
 
 
 def elide_repository(body: dict, written_digest: str | None) -> tuple[dict, bool]:
-    """The body without its repository node when that node's content is the
+    """The body with a minimal typed repository identity reference when that node's content is the
     one already written (aegis-xxoa.5.1).
 
     Quipu dedups facts per SOURCE, and every delivery is its own source, so
     re-asserting the repository's unchanged metadata on every delivery added
     a full copy of it each time: 12,500 sources x 8 rows on one repository.
-    The edges still name the repository by IRI; only its metadata is left
-    out, and it is written again as soon as any of it changes."""
+    The reference retains the two identity properties required by loaded shapes.
+    Optional metadata is omitted until it changes. Identity/type/provenance
+    facts still grow per source; this reduces repeated rows, not all growth."""
     found = repository_digest(body)
     if found is None or written_digest is None or found[1] != written_digest:
         return body, False
-    return dict(body, nodes=[n for n in body["nodes"] if n.get("type") != "GitHubRepository"]), True
+    return dict(body, nodes=[({"name": n["name"], "type": n["type"],
+                              "properties": {k: n["properties"][k]
+                                             for k in ("githubNodeId", "githubFullName")}}
+                             if n.get("type") == "GitHubRepository" else n)
+                            for n in body["nodes"]]), True
 
 
 def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = None,
-               now: float | None = None, mapping: tuple[dict, str] | None = None) -> dict:
-    """Map and write every due delivery once. Returns counts by outcome."""
+               now: float | None = None, mapping: tuple[dict, str] | None = None,
+               batch_limit: int = 50) -> dict:
+    """Map and write a bounded batch of due deliveries once. Returns counts by outcome."""
     now = time.time() if now is None else now
     mapping, sha = mapping or load_mapping()
     out: dict[str, int] = {}
@@ -928,7 +1000,15 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
     def tally(outcome: str) -> None:
         out[outcome] = out.get(outcome, 0) + 1
 
-    for delivery, event, raw, occurred_at, attempts in spool.due(now):
+    if not 1 <= batch_limit <= MAX_PENDING:
+        raise ValueError(f"batch_limit must be between 1 and {MAX_PENDING}")
+    rows = spool.due(now, batch_limit)
+    superseded = spool.coalesce_pending(rows, actor=actor, repos=repos, mapping=mapping, mapping_sha=sha)
+    if superseded:
+        out["superseded"] = len(superseded)
+    for delivery, event, raw, occurred_at, attempts in rows:
+        if delivery in superseded:
+            continue
         try:
             payload = json.loads(raw)
             full = ((payload.get("repository") or {}).get("full_name") if isinstance(payload, dict) else None)
@@ -1388,10 +1468,10 @@ def make_handler(spool: Spool, secret: bytes, repos: set[str], path: str, wake: 
 
 def run_drain_loop(spool: Spool, *, actor: str, writer, repos: set[str], wake: threading.Event,
                    stop: threading.Event, period: float = 15.0, retain_days: float = RETAIN_DAYS,
-                   spool_metrics_file: Path | None = None) -> None:
+                   spool_metrics_file: Path | None = None, batch_limit: int = 50) -> None:
     while not stop.is_set():
         try:
-            counts = drain_once(spool, actor=actor, writer=writer, repos=repos)
+            counts = drain_once(spool, actor=actor, writer=writer, repos=repos, batch_limit=batch_limit)
             if counts:
                 sys.stderr.write(f"github-ingress drain {json.dumps(counts, sort_keys=True)}\n")
             spool.purge(retain_days, time.time())
@@ -1798,6 +1878,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="keep draining every SECONDS, purging past --retain-days")
     d.add_argument("--retain-days", type=float, default=RETAIN_DAYS)
     for cmd in (s, p, d):
+        cmd.add_argument("--batch-limit", type=int, default=50,
+                         help=f"due deliveries per pass (1..{MAX_PENDING}; default: 50)")
         cmd.add_argument("--spool-metrics-file", type=Path,
                          help="separate node_exporter textfile for quarantine count and freshness")
         cmd.add_argument("--spool-group-shared", action="store_true",
@@ -1805,6 +1887,8 @@ def main(argv: list[str] | None = None) -> int:
     st = sub.add_parser("status", help="spool counts by state")
     st.add_argument("--spool", required=True)
     args = ap.parse_args(argv)
+    if hasattr(args, "batch_limit") and not 1 <= args.batch_limit <= MAX_PENDING:
+        ap.error(f"--batch-limit must be between 1 and {MAX_PENDING}")
 
     if args.cmd == "map":
         try:
@@ -1835,7 +1919,7 @@ def main(argv: list[str] | None = None) -> int:
         writer = Writer() if args.post else print_writer
         repos = set(args.repo) if args.repo else None
         while True:
-            print(json.dumps(drain_once(spool, actor=args.actor, writer=writer, repos=repos),
+            print(json.dumps(drain_once(spool, actor=args.actor, writer=writer, repos=repos, batch_limit=args.batch_limit),
                              sort_keys=True), flush=True)
             if args.loop is None:
                 publish_spool_metrics(spool, args.spool_metrics_file)
@@ -1873,7 +1957,8 @@ def main(argv: list[str] | None = None) -> int:
         if not args.no_drain:
             worker = threading.Thread(target=run_drain_loop, daemon=True, kwargs=dict(
                 spool=spool, actor=args.actor, writer=writer, repos=repos, wake=wake, stop=stop,
-                retain_days=args.retain_days, spool_metrics_file=args.spool_metrics_file))
+                retain_days=args.retain_days, spool_metrics_file=args.spool_metrics_file,
+                batch_limit=args.batch_limit))
             worker.start()
         try:
             server.serve_forever()
@@ -1885,7 +1970,7 @@ def main(argv: list[str] | None = None) -> int:
                     reserve=args.reserve, observe_mergeability=args.observe_mergeability)
     while True:
         receipt = poller.cycle()
-        receipt["drain"] = drain_once(spool, actor=args.actor, writer=writer, repos=repos)
+        receipt["drain"] = drain_once(spool, actor=args.actor, writer=writer, repos=repos, batch_limit=args.batch_limit)
         spool.purge(args.retain_days, time.time())
         publish_spool_metrics(spool, args.spool_metrics_file)
         print(json.dumps(receipt, sort_keys=True), flush=True)
