@@ -180,7 +180,13 @@
                 <div id="content" class="content">
                     <main>
                         <h1 id="releases"><a class="header" href="#releases">Releases</a></h1>
-<h2 id="v0112-release-preparation"><a class="header" href="#v0112-release-preparation">v0.1.12 release preparation</a></h2>
+<h2 id="v0112--published-2026-11-29"><a class="header" href="#v0112--published-2026-11-29">v0.1.12 — published 2026-11-29</a></h2>
+<p>Source revision: <code>ec5d4acc6f88a18aeac433175406ffba6faaf73c</code>.
+<a href="https://github.com/intigraph/camayoc/releases/tag/v0.1.12">Release</a>.
+The <a href="https://github.com/intigraph/camayoc/actions/runs/46263693803">Release run</a>
+published the source archive and wheel at 12:50 UTC. Its source/wheel
+verification, publication and trusted repository-pendant readback jobs all
+succeeded; pendant verification completed at 13:09 UTC.</p>
 <p>This release adds the dependency-free <code>cy</code> / <code>camayoc</code> Python wheel alongside
 our source archive. All four version declarations (Python project, CLI, plugin
 and marketplace) agree on 0.1.12. The release proof builds the wheel from the
@@ -193,15 +199,15 @@ release asset checks, repository review-mode queries, receiving-restart recovery
 review closure fixes and Directive deadline isolation. It also includes the
 accepted packs design; publication does not implement its later phases or load
 new shapes into a running store.</p>
-<p>After this preparation merges with green CI, tag that exact main revision
-<code>v0.1.12</code> and let the Release workflow publish it. Do not tag the preparation
-branch: the workflow requires the release revision to be on main. Verify both
-checksums and <code>source.json</code> from the published release, then install:</p>
+<p>The published <a href="https://github.com/intigraph/camayoc/releases/download/v0.1.12/source.json">source receipt</a>
+binds both artifacts to that source revision, and
+<a href="https://github.com/intigraph/camayoc/releases/download/v0.1.12/SHA256SUMS">SHA256SUMS</a>
+lists their digests. Verify the downloaded artifacts against those receipts
+before installing the published wheel:</p>
 <pre><code class="language-bash">uv tool install https://github.com/intigraph/camayoc/releases/download/v0.1.12/camayoc-0.1.12-py3-none-any.whl
 cy --version
 </code></pre>
-<p>Expected version: <code>camayoc 0.1.12</code>. These install instructions become usable when
-the tag's release workflow succeeds. Retain v0.1.11 source artifacts for rollback;
+<p>Expected version: <code>camayoc 0.1.12</code>. Retain v0.1.11 source artifacts for rollback;
 consumer adoption remains a separate pinned upgrade. No PyPI publication is
 claimed: the wheel is a GitHub release asset.</p>
 <h2 id="v0111--published-2026-11-24"><a class="header" href="#v0111--published-2026-11-24">v0.1.11 — published 2026-11-24</a></h2>
