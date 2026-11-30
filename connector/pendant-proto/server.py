@@ -135,8 +135,9 @@ class Pendant:
 class RateLimit:
     """ASGI middleware: at most ``per_minute`` HTTP requests per client IP per sliding minute.
 
-    Behind the public origin the client address is the proxy's, so the first
-    X-Forwarded-For hop (set by Tailscale serve) identifies the caller when present.
+    Behind the public origin the client address is the proxy's, so the LAST
+    X-Forwarded-For hop (the one our proxy appends) identifies the caller.
+    Earlier hops are client-supplied and never used.
     """
 
     def __init__(self, app, per_minute: int = RATE_PER_MINUTE, clock=time.monotonic):
@@ -146,9 +147,12 @@ class RateLimit:
 
     @staticmethod
     def client(scope) -> str:
-        for key, value in scope.get("headers") or []:
-            if key == b"x-forwarded-for":
-                return value.decode("latin-1").split(",")[0].strip() or "?"
+        # The LAST hop is the one our own proxy appended; earlier hops are client-supplied.
+        values = [v for k, v in scope.get("headers") or [] if k == b"x-forwarded-for"]
+        if values:
+            hop = values[-1].decode("latin-1").split(",")[-1].strip()
+            if hop:
+                return hop
         return (scope.get("client") or ("?", 0))[0]
 
     def allow(self, ip: str) -> bool:
@@ -160,9 +164,8 @@ class RateLimit:
             if len(q) >= self.per_minute:
                 return False
             q.append(now)
-            if len(self.hits) > 10000:  # bound memory: drop idle clients
-                for k in [k for k, v in self.hits.items() if not v or now - v[-1] >= 60.0]:
-                    del self.hits[k]
+            while len(self.hits) > 10000:  # hard bound: drop the oldest-seen client
+                self.hits.pop(next(iter(self.hits)))
             return True
 
     async def __call__(self, scope, receive, send):

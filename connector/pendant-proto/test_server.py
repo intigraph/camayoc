@@ -144,7 +144,7 @@ def test_rate_limit_is_per_client_ip_and_slides():
         async def send(msg):
             if msg["type"] == "http.response.start":
                 out.append(msg["status"])
-        await limiter({"type": "http", "headers": [(b"x-forwarded-for", ip.encode() + b", 203.0.113.9")],
+        await limiter({"type": "http", "headers": [(b"x-forwarded-for", b"198.51.100.7, " + ip.encode())],
                        "client": ("127.0.0.1", 1)}, None, send)
         return out[0]
 
@@ -153,4 +153,31 @@ def test_rate_limit_is_per_client_ip_and_slides():
         assert await hit("2.2.2.2") == 200          # another caller is unaffected
         now[0] = 61.0
         assert await hit("1.1.1.1") == 200          # the window slides
+    asyncio.run(run())
+
+
+def test_rate_limit_ignores_spoofed_first_hops_and_stays_bounded():
+    import asyncio
+
+    async def app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+
+    limiter = front.RateLimit(app, per_minute=60, clock=lambda: 0.0)
+
+    async def hit(xff):
+        out = []
+        async def send(msg):
+            if msg["type"] == "http.response.start":
+                out.append(msg["status"])
+        await limiter({"type": "http", "headers": [(b"x-forwarded-for", xff)],
+                       "client": ("127.0.0.1", 1)}, None, send)
+        return out[0]
+
+    async def run():
+        # 61 requests whose first hop rotates but whose last hop (our proxy's) is constant.
+        codes = [await hit(f"198.51.100.{i % 250}, 203.0.113.9".encode()) for i in range(61)]
+        assert codes[:60] == [200] * 60 and codes[60] == 429
+        for i in range(10050):
+            await hit(f"203.0.{i // 250}.{i % 250}".encode())
+        assert len(limiter.hits) <= 10000
     asyncio.run(run())
