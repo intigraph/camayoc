@@ -5,6 +5,18 @@ on:
   pull_request:
   merge_group:
 jobs:
+  # aegis-3j0d: the pendant connector prototype has its own dependency set (mcp<2, whose
+  # FastMCP the front imports), so it runs in its own job rather than inside `just check`.
+  pendant-connector:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install --quiet 'mcp>=1.12,<2' pytest
+      - run: python -m pytest -q connector/pendant-proto/test_server.py
+
   lint:
     runs-on: ubuntu-latest
     steps:

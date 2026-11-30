@@ -28,9 +28,14 @@ class Stub(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         CALLS.append(body)
-        rows = [] if body["name"].endswith("by_topic") else [{"s": f"x{i}"} for i in range(250)]
-        out = json.dumps({"columns": ["s"], "rows": rows, "truncated": False}).encode()
-        self.send_response(200)
+        if body.get("params", {}).get("topic") == "error-200":
+            out, code = json.dumps({"error": "query timed out"}).encode(), 200
+        elif body.get("params", {}).get("topic") == "refuse-400":
+            out, code = b'{"error":"bad parameter"}', 400
+        else:
+            rows = [] if body["name"].endswith("by_topic") else [{"s": f"x{i}"} for i in range(250)]
+            out, code = json.dumps({"columns": ["s"], "rows": rows, "truncated": False}).encode(), 200
+        self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
         self.wfile.write(out)
@@ -109,3 +114,43 @@ def test_parser_reads_the_real_v0197_queries():
     names = sorted(front.load_questions(real.read_text()))
     assert names == ["repository_decisions", "repository_freshness", "repository_ideas",
                      "repository_interfaces", "repository_start_here"]
+
+
+def test_a_200_body_without_rows_is_an_error_not_an_empty_result(tmp_path):
+    srv = serve()
+    out = make(tmp_path, srv.server_address[1]).ask("by_topic", {"topic": "error-200"})
+    assert "error" in out and "result" not in out
+    srv.shutdown()
+
+
+def test_engine_4xx_is_refused_not_unavailable(tmp_path):
+    srv = serve()
+    out = make(tmp_path, srv.server_address[1]).ask("by_topic", {"topic": "refuse-400"})
+    assert out["refused"] is True and "HTTP 400" in out["reason"] and "result" not in out
+    srv.shutdown()
+
+
+def test_rate_limit_is_per_client_ip_and_slides():
+    import asyncio
+    now = [0.0]
+
+    async def app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+
+    limiter = front.RateLimit(app, per_minute=3, clock=lambda: now[0])
+
+    async def hit(ip):
+        out = []
+        async def send(msg):
+            if msg["type"] == "http.response.start":
+                out.append(msg["status"])
+        await limiter({"type": "http", "headers": [(b"x-forwarded-for", ip.encode() + b", 203.0.113.9")],
+                       "client": ("127.0.0.1", 1)}, None, send)
+        return out[0]
+
+    async def run():
+        assert [await hit("1.1.1.1") for _ in range(4)] == [200, 200, 200, 429]
+        assert await hit("2.2.2.2") == 200          # another caller is unaffected
+        now[0] = 61.0
+        assert await hit("1.1.1.1") == 200          # the window slides
+    asyncio.run(run())

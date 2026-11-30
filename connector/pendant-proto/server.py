@@ -17,12 +17,16 @@ Configuration (environment):
   QUERY_NAMESPACE    namespace the import installed the queries under    required
   MCP_HOST / MCP_PORT  listen address                         default 127.0.0.1:3062
   MCP_ALLOWED_HOSTS  comma-separated Host headers to accept (the public origin)
+  MCP_RATE_PER_MINUTE  per-client-IP request cap                         default 60
 """
 from __future__ import annotations
 
 import json
 import os
 import re
+import threading
+import time
+from collections import deque
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -33,6 +37,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 
 MAX_ROWS = 200
+RATE_PER_MINUTE = 60
 MAX_PARAMS = 8
 MAX_PARAM_CHARS = 200
 TIMEOUT_S = 15.0
@@ -102,9 +107,18 @@ class Pendant:
         try:
             with urllib.request.urlopen(req, timeout=TIMEOUT_S) as resp:
                 data = json.load(resp)
+        except urllib.error.HTTPError as exc:
+            if 400 <= exc.code < 500:
+                return {"pendant": self.version, "name": name, "refused": True,
+                        "reason": f"the query engine refused the request (HTTP {exc.code})"}
+            return {"pendant": self.version, "name": name, "error": f"query engine unavailable (HTTP {exc.code})"}
         except (urllib.error.URLError, OSError, ValueError) as exc:
             return {"pendant": self.version, "name": name, "error": f"query engine unavailable: {type(exc).__name__}"}
-        rows = data.get("rows") or []
+        # Never call a failure an empty answer: only a real rows list counts as a result set.
+        if not isinstance(data, dict) or not isinstance(data.get("rows"), list) or "error" in data:
+            return {"pendant": self.version, "name": name,
+                    "error": "query engine returned no result set"}
+        rows = data["rows"]
         out: dict[str, Any] = {
             "pendant": self.version,
             "name": name,
@@ -116,6 +130,49 @@ class Pendant:
         if not rows:
             out["result"] = "empty result"
         return out
+
+
+class RateLimit:
+    """ASGI middleware: at most ``per_minute`` HTTP requests per client IP per sliding minute.
+
+    Behind the public origin the client address is the proxy's, so the first
+    X-Forwarded-For hop (set by Tailscale serve) identifies the caller when present.
+    """
+
+    def __init__(self, app, per_minute: int = RATE_PER_MINUTE, clock=time.monotonic):
+        self.app, self.per_minute, self.clock = app, per_minute, clock
+        self.hits: dict[str, deque] = {}
+        self.lock = threading.Lock()
+
+    @staticmethod
+    def client(scope) -> str:
+        for key, value in scope.get("headers") or []:
+            if key == b"x-forwarded-for":
+                return value.decode("latin-1").split(",")[0].strip() or "?"
+        return (scope.get("client") or ("?", 0))[0]
+
+    def allow(self, ip: str) -> bool:
+        now = self.clock()
+        with self.lock:
+            q = self.hits.setdefault(ip, deque())
+            while q and now - q[0] >= 60.0:
+                q.popleft()
+            if len(q) >= self.per_minute:
+                return False
+            q.append(now)
+            if len(self.hits) > 10000:  # bound memory: drop idle clients
+                for k in [k for k, v in self.hits.items() if not v or now - v[-1] >= 60.0]:
+                    del self.hits[k]
+            return True
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and not self.allow(self.client(scope)):
+            body = b'{"error":"rate limit: at most %d requests per minute"}' % self.per_minute
+            await send({"type": "http.response.start", "status": 429,
+                        "headers": [(b"content-type", b"application/json"), (b"retry-after", b"60")]})
+            await send({"type": "http.response.body", "body": body})
+            return
+        await self.app(scope, receive, send)
 
 
 def build(env: dict[str, str] | None = None) -> FastMCP:
@@ -158,5 +215,14 @@ def build(env: dict[str, str] | None = None) -> FastMCP:
     return server
 
 
+def main() -> None:
+    import uvicorn
+
+    server = build()
+    app = RateLimit(server.streamable_http_app(),
+                    int(os.environ.get("MCP_RATE_PER_MINUTE", str(RATE_PER_MINUTE))))
+    uvicorn.run(app, host=server.settings.host, port=server.settings.port, log_level="warning")
+
+
 if __name__ == "__main__":
-    build().run(transport="streamable-http")
+    main()
