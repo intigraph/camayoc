@@ -97,3 +97,7 @@ repository-pendant-tests:
 # Regenerate capability interfaces and fail on declaration drift.
 interface-tools *args:
     uv run --frozen --python 3.11 --group review python scripts/interface_tools.py {{args}}
+
+# Missing credentials report every question; --require-run enforces live acceptance.
+interface-discovery *args:
+    uv run --frozen --python 3.11 --group review python scripts/interface_discovery.py {{args}}

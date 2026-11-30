@@ -373,7 +373,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Remove all facts about one job entity from the local record; use to retract an entry, with recovery through git history.",
+      "description": "Remove a recorded role, recruiter, rule or market band by its ID; retract all its facts from the local record, with recovery through git history.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -401,7 +401,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "List local job entities of one kind with optional field filters and columns; records nothing.",
+      "description": "List recorded roles, recruiters, rules or market bands with optional field filters, selected columns and JSON output; records nothing.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -444,7 +444,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Show every recorded field of one local job entity by ID; use to inspect its details, records nothing.",
+      "description": "Show all recorded details of one role, recruiter, rule or market band by its ID; records nothing.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
