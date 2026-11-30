@@ -9,11 +9,24 @@ Ordinary stream binding continues to refuse replacement. This maintenance
 command permits only the same store lineage with a new epoch, an exact ready
 initial ownership marker and otherwise identical source state and schema.
 
-The shared `source_epoch_proof.py` verifier is byte-identical to the verifier
-in Chaski commit `3a70115f0c4cceae6a9dc68e2c19ddbb77d6150c`
-([source review](https://github.com/intigraph/chaski/pull/115)). Its SHA-256 is
-`496cbb65b67c4dc7da2e8d69212c8ae28021336ada020c1bcd1491d71178a323`.
-The maintenance modules use the standard library and support Python 3.10.
+The shared `source_epoch_proof.py` and `source_epoch_pages.py` verifiers are
+byte-identical to Chaski's source modules. The maintenance modules use only
+the standard library and support Python 3.10.
+
+Source evidence uses the v2 bounded page contract. Every application page must
+remain byte-identical at its original position, including indexes, nonce/grant
+storage and built-in FTS/RTree shadow tables. The verifier checks allocated-page
+coverage and the bounded metadata/freelist transition separately from the exact
+native identity and ownership checks. It does not serialize every source row.
+Auto-vacuum, compaction and unknown virtual-table storage refuse. Limits are
+64 GiB per source image, 4096 schema objects / 16 MiB schema, 65536 metadata
+pages and 65536 free pages per image, and 30 minutes per source comparison.
+Unapplied v1 plans must be regenerated; page counts are never logical row counts.
+Consumer custody retains complete typed logical hashing with its existing bounds.
+
+Finalize private WAL-profile exports using SQLite checkpoint and
+journal_mode=DELETE, close them and verify no companion journals remain.
+The verifier never changes a source image or normalizes a live database.
 
 ## Custody and locking
 
