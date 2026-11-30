@@ -795,8 +795,10 @@ class Spool:
                     (delivery,)).fetchone()}
                 for delivery, replacement in replacements.items():
                     if delivery in live and replacement in live:
-                        self.conn.execute("UPDATE deliveries SET state='superseded', reason=? WHERE id=?",
-                                          (f"superseded pending state by delivery {replacement}", delivery))
+                        reason = f"superseded pending state by delivery {replacement}"
+                        self.conn.execute("UPDATE deliveries SET state='superseded', "
+                                          "reason=CASE WHEN reason IS NULL THEN ? ELSE reason || char(10) || ? END "
+                                          "WHERE id=?", (reason, reason, delivery))
                         changed.add(delivery)
                 self.conn.execute("COMMIT")
             except BaseException:

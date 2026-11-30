@@ -290,7 +290,7 @@ class PendingCoalescingTests(unittest.TestCase):
             terminal = self.run_payload(terminal=True, stamp="2026-11-01T02:00:00Z")
             pending = self.run_payload()
             spool.add("terminal", "workflow_run", terminal, now=0)
-            spool.add("late-pending", "workflow_run", pending, now=1)
+            spool.add("late-pending", "workflow_run", pending, now=1, reason="original audit reason")
             original = spool.conn.execute("SELECT body FROM deliveries WHERE id='late-pending'").fetchone()[0]
             writer = Collect()
             self.assertEqual({"superseded": 1, "written": 1},
@@ -300,6 +300,7 @@ class PendingCoalescingTests(unittest.TestCase):
                 "SELECT state,body,reason FROM deliveries WHERE id='late-pending'").fetchone()
             self.assertEqual(("superseded", original), (state, body))
             self.assertIn("terminal", reason)
+            self.assertIn("original audit reason", reason)
             spool.conn.close()
             spool = gi.Spool(path)
             self.assertEqual("duplicate", spool.add("late-pending", "workflow_run", pending, now=3))
