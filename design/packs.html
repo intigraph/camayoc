@@ -181,7 +181,8 @@
                     <main>
                         <h1 id="design-packs-and-one-front-door"><a class="header" href="#design-packs-and-one-front-door">Design: packs and one front door</a></h1>
 <p><strong>Status: accepted, not built (2026-11-28).</strong> Nothing on this page is built
-unless a "today" column says so.</p>
+unless a "today" column says so. The section on job definitions
+is proposed (2026-11-30) and is not yet accepted.</p>
 <p>Camayoc promises a memory that is checked on the way in. That holds on a store
 someone has prepared by hand, and it does not hold for a person starting
 fresh. The pieces that keep the promise are spread over one CLI, two MCP
@@ -291,6 +292,150 @@ contract. A pack supplies all three.</p>
 </div>
 <p>A deployment then installs a workflow, its commands, its checks and its
 vocabulary as one reviewed bundle.</p>
+<h2 id="job-definitions-as-shared-data"><a class="header" href="#job-definitions-as-shared-data">Job definitions as shared data</a></h2>
+<p><strong>Status: proposed (2026-11-30), aegis-8pg S0. Not built.</strong></p>
+<p>Stiwi, 2026-11-30 (verbatim): "we need to be thoughtful about where these
+boundaries are, especially I feel like these specific job definitions, like
+shantytown should have an awareness of a high-level shape and about shapes
+affecting event triggers, but the rest kind of belong in this intersection
+between Kamayak and Chosky. Whereas Kamayak, I think, could hold the specifics
+around this event ingress, and then should probably be the home of these
+pendant ideas that you mentioned so that others can reuse these ideas via
+shantytown or whatever if they want." (Kamayak is Camayoc, Chosky is Chaski.)</p>
+<p>An ephemeral job is a pack's content like any other. Its definition, the event
+that recruits it and the questions that test it ship in one pack, and an
+orchestrator loads the pack instead of carrying the job in its code.</p>
+<h3 id="today"><a class="header" href="#today">Today</a></h3>
+<div class="table-wrapper"><table><thead><tr><th>what</th><th>where it lives today</th></tr></thead><tbody>
+<tr><td>The job kinds (task, review, merge, triage)</td><td>Hardcoded in Shantytown: the briefing text, the inputs each kind takes, the harness and the verdict words.</td></tr>
+<tr><td>A job's lifecycle</td><td>Shantytown's <code>job_definitions.py</code> resolves <code>st-ephemeral-task-v1</code>, <code>st-ephemeral-review-v1</code> and <code>st-code-change-v1</code> through <code>shuttle definition NAME --version 1</code>. It checks the digest and the state machine (<code>initial</code>, <code>terminal</code>, <code>transitions</code>). This runs only when <code>SHANTY_JOB_DEFINITIONS=quipu</code>, and the default is <code>local</code>.</td></tr>
+<tr><td>Bounds</td><td>Shantytown configuration: <code>[ephemeral.limits.&lt;job&gt;]</code> and <code>[ephemeral.repo_limits."owner/name".&lt;job&gt;]</code>.</td></tr>
+<tr><td>What recruits a job</td><td>A person or a lead running <code>st agent spawn</code>. No Chaski reaction recruits a job yet. aegis-vpr (revert on red) is the first one planned.</td></tr>
+<tr><td>What a run concluded</td><td>About 2,150 JSON run records on one host, plus item comments and PR comments. Quipu holds no fact about a run.</td></tr>
+</tbody></table>
+</div>
+<h3 id="who-owns-what"><a class="header" href="#who-owns-what">Who owns what</a></h3>
+<div class="table-wrapper"><table><thead><tr><th>part</th><th>owner</th><th>what it holds</th><th>what it never holds</th></tr></thead><tbody>
+<tr><td>The JobDefinition <strong>shape</strong> and the trigger-binding <strong>shape</strong></td><td>Shantytown, as a reader: it validates against them</td><td>What any job definition must say, and how a reaction names the definition it recruits.</td><td>Any specific job.</td></tr>
+<tr><td>Launch, supervision, teardown</td><td>Shantytown</td><td>Panes, worktrees, the ledger that refuses a second job on one item, the governor and the bounds an operator sets.</td><td>Which event recruits which job.</td></tr>
+<tr><td>Specific definitions and their triggers</td><td>Camayoc and Chaski together</td><td>Camayoc governs each definition and reaction record. Chaski evaluates the condition and fires.</td><td>Launch mechanics.</td></tr>
+<tr><td>Event ingress</td><td>Camayoc</td><td>The GitHub, Forgejo and work-item adapters (<code>cy admit</code>) that turn outside events into the facts a condition reads.</td><td>The decision to recruit.</td></tr>
+<tr><td>The <strong>pack</strong> that carries jobs</td><td>Camayoc</td><td>Definitions, reactions, shapes and competency questions, released as a pendant.</td><td>Run data.</td></tr>
+<tr><td>Storage</td><td>Quipu</td><td>Every record above, generically.</td><td>Any knowledge of Shantytown or Chaski (Stiwi, 2026-11-20: no client coupling).</td></tr>
+</tbody></table>
+</div>
+<h3 id="the-records-in-quechua-terms"><a class="header" href="#the-records-in-quechua-terms">The records, in Quechua terms</a></h3>
+<p>Terms are written with <code>iq:</code> for <code>https://w3id.org/intigraph/quechua/ns#</code>,
+the stable twin of each legacy <code>quechua:</code> term. Every class below already
+exists in Quechua 0.16.0, so a job reuses them.</p>
+<div class="table-wrapper"><table><thead><tr><th>record</th><th>class</th><th>why this class</th></tr></thead><tbody>
+<tr><td>JobDefinition</td><td><code>iq:WorkflowDefinition</code> (a <code>prov:Plan</code>)</td><td>It is already what <code>job_definitions.py</code> resolves through Shuttle. A job is a definition with one agent step.</td></tr>
+<tr><td>Trigger binding</td><td><code>iq:Reaction</code> (a <code>prov:Plan</code>)</td><td>Chaski already writes Reaction and ReactionFiring, with <code>iq:condition</code>, <code>iq:action</code>, <code>iq:owner</code>, <code>iq:schedule</code> and <code>iq:severity</code>.</td></tr>
+<tr><td>One firing</td><td><code>iq:ReactionFiring</code> (a <code>prov:Activity</code>)</td><td>Chaski's graph sink already emits it.</td></tr>
+<tr><td>Parameter binding</td><td><code>iq:Bind</code></td><td>The capability profile's Bind names one <code>iq:boundParameter</code> and one <code>iq:bindFrom</code>.</td></tr>
+<tr><td>JobRun</td><td><code>iq:WorkflowRun</code> (a <code>prov:Activity</code>)</td><td>A run of one definition, with <code>iq:runOf</code>.</td></tr>
+<tr><td>A run's conclusion</td><td><code>iq:Verdict</code> and <code>iq:Receipt</code></td><td>The same records a command call leaves.</td></tr>
+<tr><td>The released pack</td><td><code>iq:CertifiedShareBundle</code></td><td>The pendant Camayoc already certifies.</td></tr>
+</tbody></table>
+</div>
+<p><strong>JobDefinition</strong> (<code>iq:WorkflowDefinition</code>):</p>
+<div class="table-wrapper"><table><thead><tr><th>property</th><th>count</th><th>meaning</th></tr></thead><tbody>
+<tr><td><code>schema:identifier</code></td><td>1</td><td>The definition name, for example <code>st-ephemeral-review-v1</code>. The kind is the definition: a review and a task are two definitions, not one definition with a kind flag.</td></tr>
+<tr><td><code>schema:version</code></td><td>1</td><td>The definition version.</td></tr>
+<tr><td><code>iq:contentHash</code></td><td>1</td><td>SHA-256 of the canonical definition. The resolver refuses on mismatch, as <code>job_definitions.py</code> does today.</td></tr>
+<tr><td>the Shuttle state machine</td><td>1</td><td><code>initial</code>, <code>terminal</code> and <code>transitions</code>, exactly as the resolver checks today.</td></tr>
+<tr><td><code>iq:parameterShape</code></td><td>1</td><td>A SHACL shape for the job's inputs (item, repository, PR, SHA). A launch that does not conform is refused before a pane starts.</td></tr>
+<tr><td><code>iq:reach</code></td><td>1</td><td><code>read</code> for review and triage, <code>act</code> for task and merge.</td></tr>
+<tr><td><code>iq:bindsCommand</code></td><td>0..n</td><td>The pack commands the job's grant offers (aegis-ssx5).</td></tr>
+<tr><td><code>iq:competencyQuestion</code></td><td>1..n</td><td>At least one answer question, as for any pack content.</td></tr>
+<tr><td><code>iq:owner</code></td><td>1</td><td>Who answers for the definition.</td></tr>
+<tr><td>NEW <code>iq:harness</code></td><td>0..n</td><td>Allowed harnesses (<code>codex</code>, <code>claude</code>). None means the deployment's default.</td></tr>
+<tr><td>NEW <code>iq:turnBudget</code></td><td>0..1</td><td>The default turn bound.</td></tr>
+<tr><td>NEW <code>iq:lifetimeSeconds</code></td><td>0..1</td><td>The default lifetime bound.</td></tr>
+<tr><td>NEW <code>iq:verdictShape</code></td><td>1</td><td>The shape of the job's report: its verdict words (for example DONE, BLOCKED, APPROVE, REQUEST-CHANGES) and required fields.</td></tr>
+</tbody></table>
+</div>
+<p>A deployment may tighten the default bounds and never loosen them. The
+<code>repo_limits</code> table stays operator configuration and overrides a definition
+only downward.</p>
+<p><strong>Trigger binding</strong> (<code>iq:Reaction</code>):</p>
+<div class="table-wrapper"><table><thead><tr><th>property</th><th>count</th><th>meaning</th></tr></thead><tbody>
+<tr><td><code>iq:condition</code></td><td>1</td><td>A SPARQL ASK over the facts ingress wrote. Chaski evaluates it.</td></tr>
+<tr><td><code>iq:eventTypes</code></td><td>1..n</td><td>The event types that wake the evaluation, so nothing polls.</td></tr>
+<tr><td><code>iq:assignsWorkflow</code></td><td>1</td><td>The JobDefinition the reaction recruits.</td></tr>
+<tr><td>NEW <code>iq:hasBind</code></td><td>1..n</td><td>One <code>iq:Bind</code> per input in the definition's <code>parameterShape</code>. Each Bind's <code>boundParameter</code> names the input, and its <code>bindFrom</code> is an <code>event.</code> path or a <code>const:</code>.</td></tr>
+<tr><td><code>iq:owner</code>, <code>iq:severity</code>, <code>iq:enabled</code></td><td>1 each</td><td>As Chaski writes them today. <code>enabled</code> is false when a pack loads.</td></tr>
+</tbody></table>
+</div>
+<p>A JobRun (<code>iq:WorkflowRun</code>) has <code>iq:runOf</code> (the definition), the definition's
+<code>iq:contentHash</code> at launch, <code>iq:firedBy</code> (the ReactionFiring, when a reaction
+recruited it), <code>iq:trackedBy</code> (the work item), <code>iq:repoRef</code>, <code>iq:prRef</code>,
+<code>iq:outcome</code>, <code>iq:tokensConsumed</code> and one <code>iq:Verdict</code>. Shantytown emits the
+observed launch/end envelope and cost through Camayoc ingress. Camayoc owns validation and persistence semantics. Missing or failed
+run delivery stays durable for retry and UNKNOWN; it never manufactures a
+completed verdict.</p>
+<h3 id="what-quechua-needs"><a class="header" href="#what-quechua-needs">What Quechua needs</a></h3>
+<ul>
+<li><strong>Five new properties:</strong> <code>harness</code>, <code>turnBudget</code>, <code>lifetimeSeconds</code>,
+<code>verdictShape</code> and <code>hasBind</code>. They go to Quechua as a proposal. This note
+does not mint them.</li>
+<li><strong>Two Bind shape changes,</strong> both additive:
+<ul>
+<li>The capability profile's Bind shape allows <code>bindFrom</code> values that start
+with <code>seed.</code>, <code>pendant.</code>, <code>warrant.</code> or <code>const:</code>. A trigger also needs
+<code>event.</code>.</li>
+<li>A Bind today names exactly one <code>bindsCommand</code>. A Bind that a Reaction
+reaches through <code>hasBind</code> fills in a definition's input instead, so it
+has no <code>bindsCommand</code>.</li>
+</ul>
+</li>
+<li><strong>One shape constraint:</strong> when a Reaction has <code>assignsWorkflow</code>, its target
+is a <code>WorkflowDefinition</code> with a <code>parameterShape</code>, and every required input
+in that shape has exactly one Bind.</li>
+</ul>
+<h3 id="what-stays-in-shantytown-as-the-bootstrap"><a class="header" href="#what-stays-in-shantytown-as-the-bootstrap">What stays in Shantytown as the bootstrap</a></h3>
+<ul>
+<li>Legacy definition <strong>identities</strong> (<code>NAMES</code> in <code>job_definitions.py</code>) only as
+compatibility/fallback references for existing callers, never as the
+long-term registry or a fixed kind allowlist. Generic resolution takes an
+explicitly admitted identity, version and content hash from binding/pack
+data, validates its shape and deployment bounds, and refuses unknown or
+unadmitted definitions. A new pack can supply a new identity without a
+Shantytown code change.</li>
+<li>The two <strong>shapes</strong>, as reader-side checks, refreshed from the Camayoc pack
+rather than written by hand.</li>
+<li><strong>One built-in fallback</strong> per existing kind, used only when the resolver is
+off (<code>SHANTY_JOB_DEFINITIONS=local</code>). The fallback is the definition the
+pack ships, vendored with its digest. The fallback never fires a trigger.</li>
+<li><strong>Launch mechanics:</strong> panes, worktrees, the one-job-per-item ledger, the
+governor, harness accounts and operator bounds.</li>
+</ul>
+<h3 id="slices"><a class="header" href="#slices">Slices</a></h3>
+<div class="table-wrapper"><table><thead><tr><th>slice</th><th>owner</th><th>ships</th><th>done when</th></tr></thead><tbody>
+<tr><td><strong>S1</strong></td><td>Shantytown</td><td>Extends the #894 resolver to read admitted identity/version/hash from binding/pack data through the shapes above. Live resolver activation is a separately admitted rollout, not part of loading definitions.</td><td>A review job's briefing, inputs and verdict words come from the resolved definition, and changing the definition in the pack changes the next job with no Shantytown code change. Unknown/unadmitted identities and digest mismatches are refused before launch.</td></tr>
+<tr><td><strong>S2</strong></td><td>Camayoc</td><td>A <code>jobs</code> pack: the four current kinds plus revert on red (aegis-vpr) as governed definitions and one disabled Reaction. Each finished run writes one JobRun with its Verdict, cost and definition hash.</td><td><code>cy pack check</code> passes, the pack loads after a dry run, and one finished job leaves a JobRun that the question "what did job X conclude on item Y?" answers.</td></tr>
+<tr><td><strong>S3</strong></td><td>Camayoc</td><td>The <code>jobs</code> pack released as a pendant with its competency questions, for example "which jobs react to CI red?" and "what did job X conclude on item Y?". Tambo can install it.</td><td>A second install loads the pendant and runs a review job with no Shantytown code change. A second pack then supplies a new definition identity, absent from legacy <code>NAMES</code>, and an explicitly admitted test launch resolves and runs it with no Shantytown code change; an unadmitted identity is refused.</td></tr>
+</tbody></table>
+</div>
+<p>S0 and pack installation leave runtime selection and reactions unchanged.
+Loading definitions does not admit a live rollout. Activating
+<code>SHANTY_JOB_DEFINITIONS=quipu</code> requires a separate rollout admission naming the
+exact pack hash, definition identities/versions/hashes, executing reader
+identity and revision, a smoke launch and its expected resolved definition and
+verdict, and rollback to the prior local selection (unset the variable when
+previously unset). Record the observed smoke result before claiming activation
+accepted. Enabling any reaction remains a separate operator decision after S2;
+loading the pack never turns one on.</p>
+<h3 id="review-decisions"><a class="header" href="#review-decisions">Review decisions</a></h3>
+<p>Dearing's S0 review (2026-11-30) resolves the initial questions:</p>
+<ol>
+<li>Reuse <code>WorkflowDefinition</code>. Add a subclass only if a demonstrated query or
+constraint needs it.</li>
+<li>Shantytown emits the observed launch/end envelope and cost through Camayoc
+ingress; Camayoc owns validation and persistence semantics. Missing/failed
+run delivery stays durable and UNKNOWN, without a completed verdict.</li>
+</ol>
+<p>These design decisions grant no runtime enablement.</p>
 <h2 id="fit-with-the-stack"><a class="header" href="#fit-with-the-stack">Fit with the stack</a></h2>
 <div class="table-wrapper"><table><thead><tr><th>tool</th><th>today</th><th>next</th></tr></thead><tbody>
 <tr><td><strong>Quipu</strong></td><td>Loads what the bootstrap or an operator posts. Does not know which Camayoc version it holds. Camayoc calls none of dry-run validation, overlays or policy check.</td><td>Holds an installed-pack fact for each pack. <code>cy pack load</code> and <code>cy admit</code> validate as a dry run before they write. The domain shapes that sit in Quipu move into packs.</td></tr>
@@ -315,6 +460,7 @@ vocabulary as one reviewed bundle.</p>
 <tr><td><strong>3. Questions as tests</strong></td><td><code>cy ask</code>. Verdicts gate a pack's release. The 33 unwritten queries. Jev measured on 124 questions.</td><td></td></tr>
 <tr><td><strong>4. Commands</strong></td><td>Commands declared in packs and generated as CLI and MCP, receipts, grants in observe mode, and Desire Path as the feedback path.</td><td>aegis-ssx5 and its five children</td></tr>
 <tr><td><strong>5. Workflows in packs</strong></td><td>Shuttle definitions ship in packs, and pack commands perform code steps.</td><td>aegis-77y</td></tr>
+<tr><td><strong>6. Jobs in packs</strong></td><td>Ephemeral job definitions and the reactions that recruit them ship in a <code>jobs</code> pack. See <a href="#job-definitions-as-shared-data">Job definitions as shared data</a>.</td><td>aegis-8pg, aegis-vpr</td></tr>
 </tbody></table>
 </div>
 <h2 id="decisions-ruled-2026-11-28"><a class="header" href="#decisions-ruled-2026-11-28">Decisions (ruled 2026-11-28)</a></h2>
