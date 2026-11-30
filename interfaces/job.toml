@@ -193,7 +193,7 @@ name = "job.rm"
 reach = "write"
 runsVia = "local-graph"
 irreversible = false
-summary = "Remove all facts about one job entity from the local record; use to retract an entry, with recovery through git history."
+summary = "Remove a recorded role, recruiter, rule or market band by its ID; retract all its facts from the local record, with recovery through git history."
 records = "local job entity facts"
 [commands.parameters.id]
 positional = true
@@ -220,7 +220,7 @@ name = "job.list"
 reach = "read"
 runsVia = "local-graph"
 irreversible = false
-summary = "List local job entities of one kind with optional field filters and columns; records nothing."
+summary = "List recorded roles, recruiters, rules or market bands with optional field filters, selected columns and JSON output; records nothing."
 records = "none"
 [commands.parameters.kind]
 positional = true
@@ -235,7 +235,7 @@ type = "boolean"
 help = "Return entity fields as JSON instead of a tabular listing."
 [[commands.questions]]
 kind = "discovery"
-question = "Show recruiters whose reply is still owed, as JSON"
+question = "List recruiters matching a field filter, with selected columns in JSON"
 routes = "job.list"
 [[commands.questions]]
 kind = "answer"
@@ -249,7 +249,7 @@ name = "job.show"
 reach = "read"
 runsVia = "local-graph"
 irreversible = false
-summary = "Show every recorded field of one local job entity by ID; use to inspect its details, records nothing."
+summary = "Show all recorded details of one role, recruiter, rule or market band by its ID; records nothing."
 records = "none"
 [commands.parameters.id]
 positional = true

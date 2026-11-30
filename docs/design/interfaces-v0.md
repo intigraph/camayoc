@@ -63,10 +63,15 @@ Every command declares at least one question. Answer cases run their calls on
 a synthetic temporary local store and evaluate their SPARQL ASK against the
 resulting N-Triples, and assert command-specific output (including excluded
 closed roles). Each write command has a refusal case that must fail with the
-expected reason and preserve the tracked record. Discovery cases call the existing
-Jev `map_question` when a key is available, requiring the declared route at
-confidence 0.75 or greater. With no key they print `NOT RUN` by question name;
-this is not discovery acceptance. Both integration and namespace-reports CI supply a checksum-pinned
+expected reason and preserve the tracked record. Discovery cases for every domain
+call the existing Jev `map_question` with command-routing criteria from summaries
+and parameter help, requiring the declared route at confidence 0.75 or greater.
+The normal credential resolver supports environment and private file credentials.
+With no key they print `NOT RUN` by command and question name; provider or
+credential failures remain failures. Missing execution is not discovery acceptance.
+Run `just interface-discovery --json --require-run` to require executed evidence;
+without `--require-run`, missing credentials retain explicit `not_run` results.
+Both integration and namespace-reports CI supply a checksum-pinned
 Quipu CLI and runs the generator drift gate and all local fixture checks.
 
 ## Home entertainment
