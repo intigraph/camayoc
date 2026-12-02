@@ -420,12 +420,14 @@ class ReplayTests(unittest.TestCase):
     def test_repository_metadata_is_asserted_once_not_per_delivery(self):
         """aegis-xxoa.5.1: 12,500 deliveries re-asserted the same 7 repository
         values under 12,500 sources. Across N deliveries optional metadata
-        rides in ONE body; every body includes the minimal typed identity."""
+        rides in ONE body; later bodies reference only its IRI through edges."""
         _, bodies = replay()
         repo = "github.R_kgDOTvaTnA"
         carrying = [b for b in bodies if any(n["type"] == "GitHubRepository" and "description" in n for n in b["nodes"])]
         self.assertEqual(1, len(carrying))
         self.assertGreater(len(bodies), 1)
+        self.assertTrue(all(not any(n["type"] == "GitHubRepository" for n in b["nodes"])
+                            for b in bodies[1:]))
         for b in bodies:
             self.assertTrue(any(e["target"] == repo and e["relation"] == "inGitHubRepository"
                                 for e in b["edges"]), b["name"])
@@ -441,7 +443,7 @@ class ReplayTests(unittest.TestCase):
         writer = Collect()
         self.assertEqual({"written": 3}, gi.drain_once(spool, actor="t", writer=writer, now=10))
         repos = [[n for n in b["nodes"] if n["type"] == "GitHubRepository"] for b in writer.bodies]
-        self.assertEqual([True, False, True], ["githubUrl" in r[0]["properties"] for r in repos])
+        self.assertEqual([True, False, True], [bool(r) and "githubUrl" in r[0]["properties"] for r in repos])
         self.assertEqual("https://github.com/intigraph/camayoc-renamed", repos[2][0]["properties"]["githubUrl"])
 
     def test_a_failed_write_does_not_mark_the_repository_written(self):
@@ -467,9 +469,7 @@ class ReplayTests(unittest.TestCase):
             seen.append(body)
             raise gi.EpisodeRefused("sh:class GitHubRepository")
         self.assertEqual({"retry": 1}, gi.drain_once(spool, actor="t", writer=refuse, now=3))
-        self.assertEqual([{"name": "github.R_kgDOTvaTnA", "type": "GitHubRepository",
-                           "properties": {"githubNodeId": "R_kgDOTvaTnA", "githubFullName": "intigraph/camayoc"}}],
-                         [n for n in seen[0]["nodes"] if n["type"] == "GitHubRepository"])
+        self.assertEqual([], [n for n in seen[0]["nodes"] if n["type"] == "GitHubRepository"])
         self.assertIsNone(spool.repo_asserted("github.R_kgDOTvaTnA"))
         writer = Collect()
         self.assertEqual({"written": 1}, gi.drain_once(spool, actor="t", writer=writer, now=1000))
@@ -1607,40 +1607,52 @@ class SpoolPrivacyTests(unittest.TestCase):
 
 @requires_quipu_memory_server
 class RepositoryReferenceHttpTests(unittest.TestCase):
-    def test_minimal_identity_reference_accepts_existing_and_fresh_repository(self):
+    def test_edge_only_references_keep_repository_rows_flat(self):
         from test_memory_write_safe_profiles import lab
         with lab(base_ns="http://aegis.gastown.local/ontology/") as post:
             self.assertEqual(200, post("/shapes", {"action": "load", "name": "github-test",
                              "turtle": (ROOT / "shapes/github.shapes.ttl").read_text()})[0])
             self.assertEqual(200, post("/graph/create", {"graph": GRAPH})[0])
-            full = episode("push")
-            status, result = post("/episode", full)
-            self.assertEqual(200, status, result)
-            def repository_rows():
+            spool = gi.Spool(":memory:")
+            repo_iri = "http://aegis.gastown.local/ontology/github.R_kgDOTvaTnA"
+            snapshots = []
+            bodies = []
+
+            def write(body):
+                status, result = post("/episode", body)
+                self.assertEqual(200, status, result)
+                self.assertNotEqual(False, result.get("conforms"), result)
+                bodies.append(body)
                 with sqlite3.connect(post.db_path) as db:
-                    return dict(db.execute("SELECT a.iri, COUNT(*) FROM facts f JOIN terms e ON e.id=f.e "
-                                           "JOIN terms a ON a.id=f.a WHERE e.iri=? AND f.valid_to IS NULL "
-                                           "GROUP BY a.iri", ("http://aegis.gastown.local/ontology/github.R_kgDOTvaTnA",)))
-            before = repository_rows()
-            next_body = episode("pull_request.closed")
-            stub, elided = gi.elide_repository(next_body, gi.repository_digest(full)[1])
-            self.assertTrue(elided)
-            status, result = post("/episode", stub)
-            self.assertEqual(200, status, result)
-            self.assertNotEqual(False, result.get("conforms"), result)
-            after = repository_rows()
-            self.assertEqual(8, sum(before.values()))
-            self.assertEqual(13, sum(after.values()))
-            for predicate in ("githubDatabaseId", "githubUrl"):
-                self.assertEqual(1, after["http://aegis.gastown.local/ontology/" + predicate])
-            for predicate in ("githubNodeId", "githubFullName"):
-                self.assertEqual(2, after["http://aegis.gastown.local/ontology/" + predicate])
-        with lab(base_ns="http://aegis.gastown.local/ontology/") as post:
-            self.assertEqual(200, post("/shapes", {"action": "load", "name": "github-test",
-                             "turtle": (ROOT / "shapes/github.shapes.ttl").read_text()})[0])
-            self.assertEqual(200, post("/graph/create", {"graph": GRAPH})[0])
-            self.assertEqual(200, post("/episode", stub)[0])
-            self.assertEqual(200, post("/episode", next_body)[0])
+                    snapshots.append(db.execute(
+                        "SELECT a.iri, hex(f.v), f.tx FROM facts f "
+                        "JOIN terms e ON e.id=f.e JOIN terms a ON a.id=f.a "
+                        "WHERE e.iri=? AND f.valid_to IS NULL "
+                        "ORDER BY a.iri, f.v, f.tx", (repo_iri,)).fetchall())
+                    # Both activity and subject edges resolve to the exact IRI
+                    # written by the first delivery, rather than a fresh stub.
+                    for edge in body["edges"]:
+                        if edge["relation"] != "inGitHubRepository":
+                            continue
+                        self.assertEqual("github.R_kgDOTvaTnA", edge["target"])
+                        source_iri = "http://aegis.gastown.local/ontology/" + edge["source"]
+                        status, result = post("/query", {"verbose": True, "query":
+                            f"SELECT ?repo WHERE {{ GRAPH <{GRAPH}> {{ <{source_iri}> "
+                            "<http://aegis.gastown.local/ontology/inGitHubRepository> ?repo } }"})
+                        self.assertEqual(200, status, result)
+                        self.assertEqual([{"repo": repo_iri}], result["rows"])
+
+            for path in sorted(DELIVERIES.glob("*.json")):
+                rec = json.loads(path.read_text())
+                spool.add(rec["headers"]["X-GitHub-Delivery"], rec["headers"]["X-GitHub-Event"], rec["body"])
+            counts = gi.drain_once(spool, actor="tester", writer=write)
+            self.assertEqual({"written": 8, "ignored": 1, "quarantined": 1}, counts,
+                             list(spool.conn.execute("SELECT id, reason FROM deliveries")))
+            self.assertEqual(8, len(snapshots))
+            self.assertEqual(8, len(snapshots[0]))
+            self.assertTrue(all(rows == snapshots[0] for rows in snapshots[1:]))
+            self.assertEqual(1, sum(n["type"] == "GitHubRepository"
+                                    for body in bodies for n in body["nodes"]))
 
 
 @requires_quipu
@@ -1682,15 +1694,13 @@ class QuipuRoundTripTests(unittest.TestCase):
         self.assertTrue(out.stdout.lstrip().startswith("valid"), out.stdout + out.stderr)
         self.assertEqual(8, ttl.count("aegis:GitHubActivity") or ttl.count("GitHubActivity>"))
 
-    def test_repository_metadata_is_not_repeated_and_typed_references_survive(self):
-        """Minimal references repeat required identity, while optional metadata stays once."""
+    def test_repository_metadata_is_not_repeated_and_edges_survive(self):
+        """Only changed metadata includes a node; edges keep its stable IRI."""
         full_nodes = [n for body in self.bodies for n in body["nodes"]
-                      if n["type"] == "GitHubRepository" and "description" in n]
+                      if n["type"] == "GitHubRepository"]
         self.assertEqual(1, len(full_nodes))
         for body in self.bodies[1:]:
-            self.assertEqual([{"name": "github.R_kgDOTvaTnA", "type": "GitHubRepository",
-                           "properties": {"githubNodeId": "R_kgDOTvaTnA", "githubFullName": "intigraph/camayoc"}}],
-                             [n for n in body["nodes"] if n["type"] == "GitHubRepository"])
+            self.assertFalse(any(n["type"] == "GitHubRepository" for n in body["nodes"]))
         out = self.read("SELECT ?name WHERE { GRAPH ?g { <http://aegis.gastown.local/ontology/github.R_kgDOTvaTnA> "
                         "<http://aegis.gastown.local/ontology/githubFullName> ?name } }")
         self.assertIn('"intigraph/camayoc"', out)

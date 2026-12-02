@@ -401,24 +401,35 @@ first producer.
    sources x 8 rows (100,000 active rows; 7 values identical 12,500 times),
    which hit the post-state verify cap behind aegis-ov41. The drain now keeps
    the digest of the repository node it last saw WRITTEN (spool table
-   `repo_assertions`) and retains a minimal `{name,type,properties}` identity reference in an
-   episode whose repository content matches that digest (aegis-7ah). This
-   satisfies episode-local class and required-property checks. Only
-   `githubNodeId` and `githubFullName` remain in its properties; optional metadata
-   and description are omitted. A
-   change to any repository value asserts it again. A failed write records
-   nothing. If the store refuses a body with the typed reference
-   (for example a rebuilt store where required repository metadata is absent), the drain forgets the digest and retries with the full
-   node, so only a full body's refusal is quarantined as permanent. Because of
-   this, a resend can differ from a lost first attempt only by that node.
-   A fresh spool or an explicit digest reset causes a full assertion. A
-   deployment retaining the spool also retains `repo_assertions`. Optional
-   metadata stays flat between changes. An isolated HTTP/SQLite
-   probe with the loaded GitHub shapes measured 8 active repository facts
-   initially and 5 additional identity/type/label/provenance facts for a minimal
-   reference, versus 8 for another full node. The reference avoids the class-only
-   stub's two missing-property refusals; it does not eliminate row growth.
-   State-aware validation/deduplication is deferred to aegis-7aee.
+   `repo_assertions`) and omits the repository from `nodes` when its content
+   matches that digest. Its `inGitHubRepository` edges retain the same local
+   name, which Quipu resolves to the existing repository IRI. Even a minimal
+   typed identity stub causes per-episode `prov:wasGeneratedBy` rows, so no
+   repository stub is sent. A change to any repository value includes the full
+   node again. The edge shapes require `sh:IRI` rather than episode-local
+   `sh:class`; full repository nodes retain their required identity checks.
+   This deliberately leaves existing-target class identity to the deterministic
+   mapper and stored repository, rather than asserting it each delivery.
+   Install the updated GitHub shapes before the producer pin. Old shapes refuse
+   reference-only bodies, causing full-node retries and continued row growth.
+   A failed write records nothing. If the store refuses an
+   edge-only reference (for example after a store rebuild), the drain forgets
+   the digest and retries with the full node; only a full body's refusal is
+   quarantined as permanent. Attempts after a failed write remain
+   self-contained across restart. A fresh spool or explicit digest reset causes
+   a full assertion. Deployments retaining the spool retain `repo_assertions`.
+   The disposable HTTP/SQLite regression checks that eight unchanged
+   deliveries leave all eight initial repository rows unchanged, including
+   provenance, while activity and subject edges resolve to the original IRI.
+
+   **Deployment acceptance remains separate from source validation.** Harding
+   owns the goldblum automation server's camayoc pin bump and normal install.
+   After merge and install, record the serving source identity and compare
+   exact repository-node active rows and distinct predicate/value counts in
+   the operational graph across 30 minutes of naturally flowing deliveries.
+   The unchanged repository's row count must stay flat. Roll back through the
+   normal pin path if reference-only deliveries fail; do not replay deliveries
+   or retract historical provenance as part of this change.
 
    **Retracting the existing duplicates is a separate, reviewed, one-way step.
    It is planned here and not run.**
