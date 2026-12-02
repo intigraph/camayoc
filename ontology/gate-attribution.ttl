@@ -1,0 +1,29 @@
+@prefix aegis: <http://aegis.gastown.local/ontology/> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+# Attribution fields of signed review gates. These declarations add no
+# cardinality constraints, domains, instance identities or verifier authority.
+# recordedAt repeats the exact existing declaration in ontology/agent-memory.ttl
+# so the small publication input is complete without adopting memory profiles.
+
+aegis:recordedAt a rdf:Property , owl:DatatypeProperty ;
+    rdfs:label "recordedAt" ;
+    rdfs:comment "camayoc agent-memory field; see shapes/agent-memory.shapes.ttl." .
+
+aegis:authorAgent a rdf:Property ;
+    rdfs:label "author agent" ;
+    rdfs:comment "The declared author agent named by a review gate. This attribution is evidence, not authorization." ;
+    rdfs:range xsd:string .
+
+aegis:authoredByAgent a rdf:Property ;
+    rdfs:label "authored by agent" ;
+    rdfs:comment "The declared agent that authored a reviewed entity. Readers must still establish unambiguous identity and verifier trust." ;
+    rdfs:range rdfs:Resource .
+
+aegis:evidence a rdf:Property ;
+    rdfs:label "evidence" ;
+    rdfs:comment "The evidence reference recorded with a gate, such as a review comment URL. It does not establish trust by itself." ;
+    rdfs:range xsd:string .
