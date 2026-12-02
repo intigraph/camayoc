@@ -140,7 +140,8 @@ class StableNamespaces(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for file in ('ontology/core.ttl', *SOURCES['core'], 'namespaces/intigraph/mapping.json',
-                         'namespaces/intigraph/stage-two.json', 'namespaces/intigraph/publications.json', 'namespaces/intigraph/agent-memory.json'):
+                         'namespaces/intigraph/stage-two.json', 'namespaces/intigraph/publications.json', 'namespaces/intigraph/agent-memory.json',
+                         'namespaces/intigraph/gate-attribution.json'):
                 path = root/file
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes((ROOT/file).read_bytes())
@@ -155,7 +156,8 @@ class StableNamespaces(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for file in ('ontology/core.ttl', 'namespaces/intigraph/mapping.json',
-                         'namespaces/intigraph/stage-two.json', 'namespaces/intigraph/publications.json', 'namespaces/intigraph/agent-memory.json'):
+                         'namespaces/intigraph/stage-two.json', 'namespaces/intigraph/publications.json', 'namespaces/intigraph/agent-memory.json',
+                         'namespaces/intigraph/gate-attribution.json'):
                 path = root/file
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes((ROOT/file).read_bytes())
