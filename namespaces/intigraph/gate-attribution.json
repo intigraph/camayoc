@@ -1,0 +1,43 @@
+{
+  "format": "intigraph-namespace-map/gate-attribution-v1",
+  "published": false,
+  "pairs": [
+    {
+      "old": "http://aegis.gastown.local/ontology/aboutGitHubEntity",
+      "new": "https://w3id.org/intigraph/camayoc/delivery/ns#aboutGitHubEntity",
+      "roles": [
+        "property"
+      ]
+    },
+    {
+      "old": "http://aegis.gastown.local/ontology/authorAgent",
+      "new": "https://w3id.org/intigraph/camayoc/core/ns#authorAgent",
+      "roles": [
+        "property"
+      ]
+    },
+    {
+      "old": "http://aegis.gastown.local/ontology/authoredByAgent",
+      "new": "https://w3id.org/intigraph/camayoc/core/ns#authoredByAgent",
+      "roles": [
+        "property"
+      ]
+    },
+    {
+      "old": "http://aegis.gastown.local/ontology/evidence",
+      "new": "https://w3id.org/intigraph/camayoc/core/ns#evidence",
+      "roles": [
+        "property"
+      ]
+    }
+  ],
+  "existing_shared": [
+    {
+      "old": "http://aegis.gastown.local/ontology/recordedAt",
+      "new": "https://w3id.org/intigraph/camayoc/core/ns#recordedAt",
+      "roles": [
+        "property"
+      ]
+    }
+  ]
+}

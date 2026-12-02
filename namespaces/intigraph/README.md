@@ -57,6 +57,22 @@ producer admission timing and the rollback on the intended consumer. Keep old
 sets and files until that proof is accepted. Source equivalence is not runtime
 acceptance.
 
+## Signed gate attribution candidate
+
+`gate-attribution.json` adds four explicit property destinations: GitHub subject
+attribution belongs to the delivery pack; author-agent and evidence metadata
+belong to core. `recordedAt` reuses its existing agent-memory destination in
+core. No existing mapping or frozen snapshot changes. The source declarations
+add no domains, shape targets, constraints, instance allocation or authority.
+The GitHub subject declaration is identical to the existing GitHub profile's
+declaration, published separately so this does not adopt that whole profile.
+
+The release compiler carries the candidate and property-equivalence aliases,
+with its ledger digest in the manifest. `published: false` remains until the
+public ownership ledger and exact namespace documents are available. Readers,
+canonical shape admission, native verification and writer activation still need
+their own acceptance; this source proposal does not authorize any of them.
+
 ## Publication vocabulary candidate
 
 publications.json is a separate, pinned mp5 disposition for four additional

@@ -1,0 +1,10 @@
+@prefix aegis: <http://aegis.gastown.local/ontology/> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+# Reuse the existing declaration in shapes/github.shapes.ttl. Keeping this
+# declaration separate publishes its ownership without admitting GitHub shapes.
+aegis:aboutGitHubEntity a rdf:Property ;
+    rdfs:label "about GitHub entity" ;
+    rdfs:comment "The entity an activity changed." ;
+    rdfs:range rdfs:Resource .

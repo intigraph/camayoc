@@ -16,14 +16,16 @@ APPROVED_LEDGER_SHA256 = 'b8223fa1af79495547e5032c1e58edd3c46665dd920401cb81384f
 APPROVED_STAGE_TWO_SHA256 = '5a3007a3b28300d85decec78b8e3629c1f33d1b9ea07d97521bf48b3016a0d71'
 AGENT_MEMORY_SHA256 = 'e5f4f169823f4f25b1115eef919183bf6914d448568e300c42bc685770737f06'
 PUBLICATIONS_SHA256 = 'bff6ae22b1266fd93db2d1ed6327ea90c65d905297c6b0a620aa1e1b45b65a8e'
+GATE_ATTRIBUTION_SHA256 = 'e4436ccb4337f054377b72bf290e07baaff6c018fb045c23d8aa561ec93fbd49'
 LEGACY_NAMESPACES = ('http://aegis.gastown.local/ontology/', 'https://camayoc.local/ontology/')
 # Every named declaration kind a stable file can carry, shapes included.
 DECLARATION_KINDS = (RDF.Property, RDFS.Class, OWL.Class, OWL.ObjectProperty,
                      OWL.DatatypeProperty, SH.NodeShape)
 
 SOURCES = {
-    'core': ('shapes/core.shapes.ttl', 'shapes/agent-memory-scoped.shapes.ttl', 'ontology/agent-memory.ttl'),
-    'delivery': ('shapes/delivery.shapes.ttl',),
+    'core': ('shapes/core.shapes.ttl', 'shapes/agent-memory-scoped.shapes.ttl', 'ontology/agent-memory.ttl',
+             'ontology/gate-attribution.ttl'),
+    'delivery': ('shapes/delivery.shapes.ttl', 'ontology/github-attribution.ttl'),
     'code-entities': ('shapes/code-entities.ttl',),
     'session-transcript': ('shapes/session-transcript.shapes.ttl',),
     'usage-breakdown': ('shapes/usage-breakdown.shapes.ttl',),
@@ -140,6 +142,35 @@ def agent_memory_ledger(root, existing):
     return rows
 
 
+def gate_attribution_ledger(root, existing):
+    """Four source-backed additions; recordedAt keeps its memory disposition."""
+    raw = (Path(root)/'namespaces/intigraph/gate-attribution.json').read_bytes()
+    if hashlib.sha256(raw).hexdigest() != GATE_ATTRIBUTION_SHA256:
+        raise ValueError('gate-attribution mapping differs from the pinned snapshot')
+    data = json.loads(raw)
+    if (data.get('format') != 'intigraph-namespace-map/gate-attribution-v1'
+            or data.get('published') is not False):
+        raise ValueError('invalid gate-attribution disposition')
+    expected = {'aboutGitHubEntity': 'delivery', 'authorAgent': 'core',
+                'authoredByAgent': 'core', 'evidence': 'core'}
+    rows = data['pairs']
+    wanted = [{'old': LEGACY_NAMESPACES[0]+name,
+               'new': f'https://w3id.org/intigraph/camayoc/{pack}/ns#{name}',
+               'roles': ['property']} for name, pack in expected.items()]
+    if rows != wanted:
+        raise ValueError('invalid gate-attribution semantic disposition')
+    if ({r['old'] for r in rows} & {r['old'] for r in existing}
+            or {r['new'] for r in rows} & {r['new'] for r in existing}):
+        raise ValueError('gate-attribution mapping collides')
+    shared = data['existing_shared']
+    recorded = {'old': LEGACY_NAMESPACES[0]+'recordedAt',
+                'new': 'https://w3id.org/intigraph/camayoc/core/ns#recordedAt',
+                'roles': ['property']}
+    if shared != [recorded] or recorded not in existing:
+        raise ValueError('recordedAt must reuse its existing memory disposition')
+    return rows
+
+
 def combined_ledger(root, ledger_path=None, stage_two_path=None):
     """Stage one plus stage two, with the unpublished stage-two pairs named."""
     root = Path(root)
@@ -148,13 +179,16 @@ def combined_ledger(root, ledger_path=None, stage_two_path=None):
                                  base)
     additions = publication_ledger(root, base['pairs'] + stage_two['pairs'])
     memory = agent_memory_ledger(root, base['pairs'] + stage_two['pairs'] + additions)
+    gates = gate_attribution_ledger(root, base['pairs'] + stage_two['pairs'] + additions + memory)
+    gate_names = [row['old'] for row in gates]
     memory_names = [row['old'] for row in memory]
     added = [row['old'] for row in additions]
     moved = [row['old'] for row in stage_two['pairs']]
-    return {'pairs': base['pairs'] + stage_two['pairs'] + additions + memory,
+    return {'pairs': base['pairs'] + stage_two['pairs'] + additions + memory + gates,
             'retained_legacy': stage_two['retained_legacy'],
             'stage_two': moved, 'publications': added, 'agent_memory': memory_names,
-            'unpublished': added + memory_names + ([] if stage_two['published'] else moved)}
+            'gate_attribution': gate_names,
+            'unpublished': added + memory_names + gate_names + ([] if stage_two['published'] else moved)}
 
 
 def remap_graph(graph, mapping):
@@ -256,6 +290,8 @@ def stable_bundle(root, ledger_path=None, stage_two_path=None):
         raise ValueError('stage-two pair names no declared source term')
     if not set(ledger['publications']) <= subjects:
         raise ValueError('publication pair names no declared source term')
+    if not set(ledger['gate_attribution']) <= subjects:
+        raise ValueError('gate-attribution pair names no declared source term')
     artifacts['compatibility/aliases.ttl'] = canonical_bytes(alias_graph(ledger))
     for record in records:
         data = artifacts[record['path']]
@@ -265,6 +301,7 @@ def stable_bundle(root, ledger_path=None, stage_two_path=None):
         'mapping_sha256': hashlib.sha256(ledger_path.read_bytes()).hexdigest(),
         'publications_sha256': PUBLICATIONS_SHA256,
         'agent_memory_sha256': AGENT_MEMORY_SHA256,
+        'gate_attribution_sha256': GATE_ATTRIBUTION_SHA256,
         'stage_two_sha256': hashlib.sha256(stage_two_path.read_bytes()).hexdigest(),
         'pair_count': len(mapping), 'retained_legacy': ledger['retained_legacy'],
         'unpublished_pairs': len(ledger['unpublished']),
