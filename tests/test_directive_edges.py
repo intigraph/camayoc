@@ -459,3 +459,37 @@ class Cli(unittest.TestCase):
              mock.patch("sys.stdout", io.StringIO()):
             de.main(["propose", "--token-file", str(d / "tok"), "--jev-key-file", str(d / "jev")])
         self.assertEqual(seen, {"auth": "bearer-from-file", "keyfile": str(d / "jev")})
+
+
+class TracedRuling2hj(unittest.TestCase):
+    """aegis-2hj (sattler 2026-12-02): TRACED is trackedBy to a work item in any
+    state, or a recorded fate. governedBy is no longer required."""
+
+    def test_tracked_by_a_work_item_alone_is_traced(self):
+        q = board()
+        q.add(A + "new", A + "trackedBy", TRACKER, de.DECLARED)
+        self.assertEqual(de.judge(q, "new", NOW)["verdict"], de.TRACED)
+
+    def test_a_seeds_board_item_by_alias_is_traced(self):
+        q = board()
+        boards = [g for g in bb.graphs() if g and g not in (de.DECLARED,)]
+        q.g.setdefault(boards[-1], set())
+        q.add(bb.SEED_ITEM + "aegis-0zz3", "a", bb.SCHEMA + "Action", boards[-1])
+        q.add(A + "new", A + "trackedBy", A + "aegis-0zz3")
+        self.assertEqual(de.judge(q, "new", NOW)["verdict"], de.TRACED)
+
+    def test_a_dangling_tracker_is_not_traced(self):
+        q = board()
+        q.add(A + "new", A + "trackedBy", A + "aegis-nosuch", de.DECLARED)
+        q.add(A + "new", A + "trackedBy", A + "artifact-x", de.DECLARED)
+        self.assertEqual(de.judge(q, "new", NOW)["verdict"], de.UNTRACED)
+
+    def test_a_recorded_supersession_is_traced(self):
+        q = board()
+        q.add(A + "new", A + "supersededBy", A + "old", de.DECLARED)
+        self.assertEqual(de.judge(q, "new", NOW)["verdict"], de.TRACED)
+
+    def test_inferred_tracker_alone_is_a_proposal(self):
+        q = board()
+        q.add(A + "new", A + "trackedBy", TRACKER, de.INFERRED)
+        self.assertEqual(de.judge(q, "new", NOW)["verdict"], de.PROPOSED)
