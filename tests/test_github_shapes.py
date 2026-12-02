@@ -131,7 +131,7 @@ class GitHubShapes(unittest.TestCase):
             "time not RFC 3339": (activity(aegis__occurredAt='"2026-10-20 14:00"'), "Pattern(", "occurredAt"),
             "no subject": (activity(aegis__aboutGitHubEntity=None), "MinCount(1)", "aboutGitHubEntity"),
             "subject a literal": (activity(aegis__aboutGitHubEntity='"pr"'), "NodeKind", "aboutGitHubEntity"),
-            "repo not a repository": (activity(aegis__inGitHubRepository="aegis:pr"), "Class", "inGitHubRepository"),
+            "repo a literal": (activity(aegis__inGitHubRepository='"repo"'), "NodeKind", "inGitHubRepository"),
             "short sha": (activity(aegis__commitSha='"1111"'), "Pattern(", "commitSha"),
             "merged is not a state": (activity(aegis__githubState='"merged"'), "In constraint", "githubState"),
             "unknown conclusion": (activity(aegis__githubConclusion='"green"'), "In constraint", "githubConclusion"),

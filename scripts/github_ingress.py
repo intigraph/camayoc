@@ -38,10 +38,10 @@ so the webhook receiver and the budgeted poller cannot disagree about meaning:
   once. A re-sent body is byte-identical, so a lost Quipu response is safe to
   retry. An event the mapping cannot place is QUARANTINED with its reason.
   Full repository metadata is asserted when its content differs from the
-  digest last written (spool table repo_assertions). Otherwise a minimal typed
-  reference retains githubNodeId and githubFullName, with optional metadata
-  omitted (aegis-7ah). Attempts after a failed write send the full repository
-  node, including across restart; activity identity stays the same.
+  digest last written (spool table repo_assertions). Otherwise the repository
+  node is omitted; inGitHubRepository edges still resolve to its existing IRI.
+  Attempts after a failed write send the full repository node, including across
+  restart; activity identity stays the same.
 
 Only identifiers, times, verdict words and @-mentions leave the payload:
 never comment, review or PR bodies, commit messages or logs.
@@ -970,23 +970,17 @@ def repository_digest(body: dict) -> tuple[str, str] | None:
 
 
 def elide_repository(body: dict, written_digest: str | None) -> tuple[dict, bool]:
-    """The body with a minimal typed repository identity reference when that node's content is the
-    one already written (aegis-xxoa.5.1).
+    """Omit an unchanged repository node, retaining edge-only IRI references.
 
-    Quipu dedups facts per SOURCE, and every delivery is its own source, so
-    re-asserting the repository's unchanged metadata on every delivery added
-    a full copy of it each time: 12,500 sources x 8 rows on one repository.
-    The reference retains the two identity properties required by loaded shapes.
-    Optional metadata is omitted until it changes. Identity/type/provenance
-    facts still grow per source; this reduces repeated rows, not all growth."""
+    Quipu attributes every node to the delivery's episode, even a typed
+    identity stub. Edge-only endpoints resolve to the same repository IRI
+    without adding repository facts (aegis-xxoa.5.1).
+    """
     found = repository_digest(body)
     if found is None or written_digest is None or found[1] != written_digest:
         return body, False
-    return dict(body, nodes=[({"name": n["name"], "type": n["type"],
-                              "properties": {k: n["properties"][k]
-                                             for k in ("githubNodeId", "githubFullName")}}
-                             if n.get("type") == "GitHubRepository" else n)
-                            for n in body["nodes"]]), True
+    return dict(body, nodes=[n for n in body["nodes"]
+                             if n.get("type") != "GitHubRepository"]), True
 
 
 def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = None,
