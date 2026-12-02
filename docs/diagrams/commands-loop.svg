@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 372" role="img" aria-label="One firing, left to right. A committed change in Quipu matches a Chaski reaction. Chaski calls a declared Camayoc command with arguments bound from the event. Camayoc validates the parameters, resolves the recipe by its hash and runs it, reaching a program outside the graph only when the command's reach is act or beyond. The result returns as a proposed write to Quipu's gate, which admits or refuses it and signs a verdict. An admitted write is the next change. Below each stage is the governed fact it reads: reaction rule and emitter, command with its parameter shape and lemmas, recipe with its content hash, and policy with the label lattice.">
+<style>text{font-family:"IBM Plex Sans",system-ui,sans-serif;font-size:12px;fill:#18211f}
+.h{font-weight:600;font-size:13px}
+.m{fill:#5b6865;font-size:11px}
+.lab{font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:10.5px;fill:#5b6865}
+.box{fill:#f6f7f5;stroke:#d5dbd8;stroke-width:1}
+.key{fill:#f6f7f5;stroke:#0f6b5c;stroke-width:2}
+.ghost{fill:none;stroke:#5b6865;stroke-width:1;stroke-dasharray:4 3}
+.ln{stroke:#18211f;stroke-width:1.3;fill:none}
+.dash{stroke:#5b6865;stroke-width:1.3;fill:none;stroke-dasharray:5 4}
+.acc{stroke:#0f6b5c;stroke-width:1.7;fill:none}
+.mi{fill:#18211f}
+.mm{fill:#5b6865}
+.ma{fill:#0f6b5c}
+.grid{stroke:#d5dbd8;stroke-width:1}
+.b1{fill:color-mix(in srgb,#0f6b5c 16%,#ffffff);stroke:#0f6b5c}
+.b2{fill:color-mix(in srgb,#3f55a8 16%,#ffffff);stroke:#3f55a8}
+.b3{fill:color-mix(in srgb,#a86a00 16%,#ffffff);stroke:#a86a00}
+.b4{fill:color-mix(in srgb,#a5406b 16%,#ffffff);stroke:#a5406b}
+.b5{fill:color-mix(in srgb,#55656f 16%,#ffffff);stroke:#55656f}
+.bt{font-size:11px}
+.dm{fill:#18211f}</style>
+<rect width="940" height="372" fill="#ffffff"/>
+      <defs>
+        <marker id="g1i" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="mi" d="M0 0L10 5L0 10z"/></marker>
+        <marker id="g1a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="ma" d="M0 0L10 5L0 10z"/></marker>
+        <marker id="g1m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="mm" d="M0 0L10 5L0 10z"/></marker>
+      </defs>
+      <text class="lab" x="20" y="14">ONE FIRING</text>
+      <path class="acc" d="M850 52 V30 H95 V52" marker-end="url(#g1a)"/>
+      <text class="lab" x="380" y="24" style="fill:#0f6b5c">an admitted write is the next change</text>
+
+      <rect class="b1" x="20" y="54" width="150" height="92" rx="5"/>
+      <text class="h" x="32" y="76">Quipu</text>
+      <text class="m" x="32" y="94">A write commits.</text>
+      <text class="m" x="32" y="109">The change stream</text>
+      <text class="m" x="32" y="124">carries it out.</text>
+
+      <rect class="b3" x="200" y="54" width="160" height="92" rx="5"/>
+      <text class="h" x="212" y="76">Chaski</text>
+      <text class="m" x="212" y="94">A reaction's result set</text>
+      <text class="m" x="212" y="109">changed. Claim the slot,</text>
+      <text class="m" x="212" y="124">bind event fields.</text>
+
+      <rect class="b2" x="390" y="54" width="175" height="92" rx="5"/>
+      <text class="h" x="402" y="76">Camayoc</text>
+      <text class="m" x="402" y="94">Check parameters and</text>
+      <text class="m" x="402" y="109">warrant. Fetch the recipe,</text>
+      <text class="m" x="402" y="124">verify its hash, run it.</text>
+
+      <rect class="ghost" x="595" y="54" width="150" height="92" rx="5"/>
+      <text class="h" x="607" y="76">A program</text>
+      <text class="m" x="607" y="94">Only when reach is</text>
+      <text class="m" x="607" y="109">act, outward or spend.</text>
+      <text class="m" x="607" y="124">Graph-only skips this.</text>
+
+      <rect class="b1" x="775" y="54" width="150" height="92" rx="5"/>
+      <text class="h" x="787" y="76">Quipu gate</text>
+      <text class="m" x="787" y="94">Proposed facts admitted</text>
+      <text class="m" x="787" y="109">or refused. Verdict and</text>
+      <text class="m" x="787" y="124">receipt signed either way.</text>
+
+      <path class="ln" d="M170 100 H198" marker-end="url(#g1i)"/>
+      <path class="ln" d="M360 100 H388" marker-end="url(#g1i)"/>
+      <path class="dash" d="M565 88 H593" marker-end="url(#g1m)"/>
+      <path class="dash" d="M595 112 H567" marker-end="url(#g1m)"/>
+      <path class="ln" d="M565 138 H580 V160 H760 V118 H773" marker-end="url(#g1i)"/>
+      <text class="lab" x="596" y="174">proposed facts and the call record</text>
+
+      <text class="lab" x="20" y="222">WHAT EACH STAGE READS · ALL GOVERNED FACTS IN QUIPU</text>
+      <rect class="box" x="200" y="234" width="160" height="110" rx="5"/>
+      <text class="h" x="212" y="256">Reaction, emitter</text>
+      <text class="m" x="212" y="274">The firing query, the</text>
+      <text class="m" x="212" y="289">command to call, the bind,</text>
+      <text class="m" x="212" y="304">routing values.</text>
+      <text class="lab" x="212" y="330">file today</text>
+
+      <rect class="box" x="390" y="234" width="175" height="110" rx="5"/>
+      <text class="h" x="402" y="256">Command, lemmas</text>
+      <text class="m" x="402" y="274">Name, reach, parameter</text>
+      <text class="m" x="402" y="289">shape, undo, and the</text>
+      <text class="m" x="402" y="304">conditions it depends on.</text>
+      <text class="lab" x="402" y="330">shipped · lemma link new</text>
+
+      <rect class="key" x="595" y="234" width="150" height="110" rx="5"/>
+      <text class="h" x="607" y="256">Recipe</text>
+      <text class="m" x="607" y="274">Argument list, steps or</text>
+      <text class="m" x="607" y="289">query, with a content</text>
+      <text class="m" x="607" y="304">hash the receipt names.</text>
+      <text class="lab" x="607" y="330">new · host file today</text>
+
+      <rect class="box" x="775" y="234" width="150" height="110" rx="5"/>
+      <text class="h" x="787" y="256">Policy, labels</text>
+      <text class="m" x="787" y="274">Claim, effect and reach</text>
+      <text class="m" x="787" y="289">ceiling. The label lattice</text>
+      <text class="m" x="787" y="304">that never widens.</text>
+      <text class="lab" x="787" y="330">shipped</text>
+
+      <path class="dash" d="M280 234 V148" marker-end="url(#g1m)"/>
+      <path class="dash" d="M477 234 V148" marker-end="url(#g1m)"/>
+      <path class="dash" d="M670 234 V148" marker-end="url(#g1m)"/>
+      <path class="dash" d="M850 234 V148" marker-end="url(#g1m)"/>
+    </svg>
