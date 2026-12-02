@@ -42,7 +42,37 @@ class Outcome:
 
 
 def ns() -> str:
+    """The vocabulary namespace (types and predicates)."""
     return definitions.load()["namespace"]
+
+
+ENV_INSTANCE_BASE = "CAMAYOC_INSTANCE_BASE"
+
+
+def instance_base() -> str:
+    """Base for new memory subject IRIs (versions, keys, topics, captures).
+
+    Defaults to the vocabulary namespace, so an unconfigured deployment mints
+    exactly what it did before. A deployment moving its records off that
+    namespace sets CAMAYOC_INSTANCE_BASE to an absolute IRI ending in '/' or '#'.
+    """
+    raw = os.environ.get(ENV_INSTANCE_BASE, "").strip()
+    if not raw:
+        return ns()
+    if not _IRI.match(raw) or not raw.endswith(("/", "#")):
+        raise BadInput(raw)
+    return raw
+
+
+def instance_bases() -> list[str]:
+    """The configured base first, then the legacy one, for reads of old records."""
+    base = instance_base()
+    return [base] if base == ns() else [base, ns()]
+
+
+def legacy_subject(iri: str) -> bool:
+    """A new memory subject in the legacy namespace while another base is configured."""
+    return instance_base() != ns() and iri.startswith(ns() + "mem/")
 
 
 def now() -> _dt.datetime:
@@ -342,13 +372,16 @@ def record(entity_name: str, args: dict, *, supersede: str | None = None, flags:
 
         a = ns()
         key_parts = [local_name(resolved[k][0]) for k in entity["key"]]
-        key = f"{a}mem/{entity_name}/" + "/".join(key_parts)
+        key_path = f"mem/{entity_name}/" + "/".join(key_parts)
+        key = instance_base() + key_path
         t = now()
         version = f"{key}/{t.strftime('%Y%m%dT%H%M%SZ')}"
         canonical = json.dumps({k: resolved[k] for k in sorted(resolved)}, sort_keys=True, ensure_ascii=False)
         content_hash = "sha256:" + hashlib.sha256(canonical.encode()).hexdigest()
 
-        current = current_versions(client, entity, key)
+        current = [row for base in instance_bases()
+                   for row in current_versions(client, entity, base + key_path)]
+        current.sort(key=lambda row: local_name(row["iri"]), reverse=True)  # newest version stamp first
         old = current[0] if current else None
         # Repair first: more than one current version on a key means an earlier
         # supersededBy back-link never landed (review of #183). Every older one
@@ -404,6 +437,8 @@ def record(entity_name: str, args: dict, *, supersede: str | None = None, flags:
                               if f.get("datatype") == "xsd:dateTime" else "")
                     for v in resolved[name]]
             triples.append(f"{pred} {', '.join(objs)}")
+        if legacy_subject(version) or legacy_subject(key):
+            raise BadInput(version)
         turtle = f"{iri_ref(version)}\n    " + " ;\n    ".join(triples) + " .\n"
         graph = planes.plane_for(source_kind)
         if dry_run:
@@ -647,8 +682,10 @@ def add_topic(name: str, aliases: list[str], client: quipu.Client | None = None,
         return Outcome(2, problems)
     client = client or quipu.Client()
     a = ns()
-    iri = f"{a}{TOPIC_NS}{s}"
-    if find_topic(client, s) == iri and not aliases:
+    existing = find_topic(client, s)
+    # Reuse a topic registered under any base, so a base change never forks it.
+    iri = existing if existing in [b + TOPIC_NS + s for b in instance_bases()] else instance_base() + TOPIC_NS + s
+    if existing == iri and not aliases:
         return Outcome(0, [f"unchanged {iri}"], {"iri": iri, "status": "unchanged"})
     triples = [f"a <{a}MemoryTopic>", f"<http://www.w3.org/2000/01/rdf-schema#label> {lit(s)}"]
     alias_vals = [x for x in aliases if slug(x) and x != s]
@@ -688,6 +725,15 @@ def recall(entity_name: str, filters: dict, *, history: str | None = None,
                            "local name or key path."])
 
 
+def _ask(client: quipu.Client, query: dict, values: dict) -> list:
+    try:
+        return client.ask(query["name"], values).get("rows", [])
+    except quipu.QuipuError as exc:
+        if isinstance(exc, quipu.Unreachable) or "unknown" not in str(exc).lower() and "not found" not in str(exc).lower():
+            raise
+        return client.query(render(query["template"], query["params"], values))
+
+
 def _recall(entity_name: str, filters: dict, *, history: str | None = None,
             client: quipu.Client | None = None) -> Outcome:
     defs = definitions.load()
@@ -713,7 +759,7 @@ def _recall(entity_name: str, filters: dict, *, history: str | None = None,
                 parts = [x for x in h.strip("/").split("/")]
                 if not parts or not all(_LOCAL.match(x) for x in parts):
                     raise BadInput(h)
-                values[name] = f"{ns()}mem/{entity_name}/{'/'.join(parts)}"
+                values[name] = f"{instance_base()}mem/{entity_name}/{'/'.join(parts)}"
         elif name == "now":
             values[name] = iso(t)
         elif name == "fresh_since":
@@ -734,14 +780,22 @@ def _recall(entity_name: str, filters: dict, *, history: str | None = None,
             else:
                 values[name] = raw
     client = client or quipu.Client()
-    try:
-        answer = client.ask(query["name"], values)
-        rows = answer.get("rows", [])
-    except quipu.QuipuError as exc:
-        if isinstance(exc, quipu.Unreachable) or "unknown" not in str(exc).lower() and "not found" not in str(exc).lower():
-            raise
-        rows = client.query(render(query["template"], query["params"], values))
-    rows = [{k: quipu.value(v) for k, v in r.items()} for r in rows]
+    # A key path names one record whichever base it was minted under: read every
+    # base so a configured instance base still returns pre-change history.
+    variants = [values]
+    key = values.get("key", "")
+    if history and key.startswith(instance_base()) and len(instance_bases()) > 1:
+        path = key[len(instance_base()):]
+        variants = [{**values, "key": base + path} for base in instance_bases()]
+    rows, seen = [], set()
+    for vals in variants:
+        for r in _ask(client, query, vals):
+            r = {k: quipu.value(v) for k, v in r.items()}
+            if r.get("iri") not in seen:
+                seen.add(r.get("iri"))
+                rows.append(r)
+    if len(variants) > 1:
+        rows.sort(key=lambda r: r.get("recordedAt", ""), reverse=True)
     overflow = len(rows) > 50
     rows = rows[:50]
     lines = []
