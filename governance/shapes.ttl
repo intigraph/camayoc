@@ -1036,7 +1036,9 @@ _:cb1c1d683f703086f0550b1d955aa530674b0f5fc3fad6251c80859b1434d64f29d <http://ww
 _:cb1c1d683f703086f0550b1d955aa530674b0f5fc3fad6251c80859b1434d64f29d <http://www.w3.org/ns/shacl#maxCount> "1"^^<http://www.w3.org/2001/XMLSchema#integer> .
 _:cb1c1d683f703086f0550b1d955aa530674b0f5fc3fad6251c80859b1434d64f29d <http://www.w3.org/ns/shacl#path> <https://scbrown.github.io/quechua/ns#event> .
 _:cb1c1ed86e0b465541e0d2bfb5e08d570e72b71ab5262464027a0fd63657502def7 <http://www.w3.org/1999/02/22-rdf-syntax-ns#first> "deterministic_threshold" .
-_:cb1c1ed86e0b465541e0d2bfb5e08d570e72b71ab5262464027a0fd63657502def7 <http://www.w3.org/1999/02/22-rdf-syntax-ns#rest> <http://www.w3.org/1999/02/22-rdf-syntax-ns#nil> .
+_:cb1c1ed86e0b465541e0d2bfb5e08d570e72b71ab5262464027a0fd63657502def7 <http://www.w3.org/1999/02/22-rdf-syntax-ns#rest> _:quietTimeHoldKind .
+_:quietTimeHoldKind <http://www.w3.org/1999/02/22-rdf-syntax-ns#first> "quiet_time_hold" .
+_:quietTimeHoldKind <http://www.w3.org/1999/02/22-rdf-syntax-ns#rest> <http://www.w3.org/1999/02/22-rdf-syntax-ns#nil> .
 _:cb1c1ff52ec8e5aede2885db2f869eea007a199b0e81cc4868cf20a80abfd41f021 <http://www.w3.org/1999/02/22-rdf-syntax-ns#first> "observed" .
 _:cb1c1ff52ec8e5aede2885db2f869eea007a199b0e81cc4868cf20a80abfd41f021 <http://www.w3.org/1999/02/22-rdf-syntax-ns#rest> <http://www.w3.org/1999/02/22-rdf-syntax-ns#nil> .
 _:cb1c25e2ae0297ecd6ae99fd85b099c313ce801c247b1cdc4415f74b9c9e010f62b <http://www.w3.org/ns/shacl#minCount> "1"^^<http://www.w3.org/2001/XMLSchema#integer> .
