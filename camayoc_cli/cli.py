@@ -41,6 +41,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     rec = sub.add_parser("record", help="record one entity (writes through quipu's shapes)")
     rec_sub = rec.add_subparsers(dest="entity", metavar="<entity>")
+    from . import workflow_run
+    workflow_run.add_parser(rec_sub)
     rcl = sub.add_parser("recall", help="recall current entities (stored queries)")
     rcl_sub = rcl.add_subparsers(dest="entity", metavar="<entity>")
     for name, entity in sorted(defs["entities"].items()):
@@ -220,6 +222,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "record":
             if not args.entity:
                 ap.parse_args(["record", "--help"])
+            if args.entity == 'workflow-run':
+                from . import workflow_run
+                return _emit(workflow_run.record(vars(args), dry_run=args.dry_run), args.json)
             entity = definitions.load()["entities"][args.entity]
             values = {f["name"]: getattr(args, f["name"]) for f in entity["fields"]}
             flags = {k: getattr(args, k) for k in (entity["sourceKind"].get("flags") or {})}

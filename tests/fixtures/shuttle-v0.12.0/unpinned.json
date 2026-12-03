@@ -1,0 +1,18 @@
+{
+  "record": {
+    "type": "start",
+    "run": "eph-demo",
+    "definition": "eph-task",
+    "state": "finished",
+    "at": "2026-11-30T23:30:00-02:00",
+    "agent": "tester",
+    "signature": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "export": {
+    "turtle": "@prefix core: <https://w3id.org/intigraph/camayoc/core/ns#> .\n@prefix qp: <https://w3id.org/intigraph/quipu/ns#> .\n@prefix prov: <http://www.w3.org/ns/prov#> .\n<urn:shuttle:run:eph-demo> a qp:WorkflowRun ;\n    core:runOf <urn:shuttle:workflow:eph-task> ;\n    core:currentState \"finished\" ;\n    core:createdAt \"2026-11-30T23:30:00-02:00\" ;\n    core:sourceKind \"observed\" .\n<urn:shuttle:run:eph-demo> core:signature \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" .\n<urn:shuttle:run:eph-demo> <http://www.w3.org/1999/02/22-rdf-syntax-ns#value> \"{\\\"agent\\\": \\\"tester\\\", \\\"at\\\": \\\"2026-11-30T23:30:00-02:00\\\", \\\"definition\\\": \\\"eph-task\\\", \\\"run\\\": \\\"eph-demo\\\", \\\"signature\\\": \\\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\\", \\\"state\\\": \\\"finished\\\", \\\"type\\\": \\\"start\\\"}\" .\n",
+    "graph": "https://camayoc.local/window/shuttle/runs/2026-11",
+    "timestamp": "2026-11-30T23:30:00-02:00",
+    "actor": "tester",
+    "_month": "2026-11"
+  }
+}

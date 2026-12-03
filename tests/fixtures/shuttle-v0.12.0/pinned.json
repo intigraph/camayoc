@@ -1,0 +1,21 @@
+{
+  "record": {
+    "type": "start",
+    "run": "eph-demo",
+    "definition": "eph-task",
+    "state": "finished",
+    "at": "2026-11-30T23:30:00-02:00",
+    "agent": "tester",
+    "signature": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "definition_version": "1",
+    "definition_digest": "1330d219ecb4807b1254c827a1a9035284c1ec2af7318de79368cb15e7b459c4",
+    "parameters": {}
+  },
+  "export": {
+    "turtle": "<urn:shuttle:run:eph-demo> a <https://w3id.org/intigraph/quechua/ns#WorkflowRun> ; <http://www.w3.org/1999/02/22-rdf-syntax-ns#value> \"{\\\"agent\\\": \\\"tester\\\", \\\"at\\\": \\\"2026-11-30T23:30:00-02:00\\\", \\\"definition\\\": \\\"eph-task\\\", \\\"definition_digest\\\": \\\"1330d219ecb4807b1254c827a1a9035284c1ec2af7318de79368cb15e7b459c4\\\", \\\"definition_version\\\": \\\"1\\\", \\\"parameters\\\": {}, \\\"run\\\": \\\"eph-demo\\\", \\\"signature\\\": \\\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\\", \\\"state\\\": \\\"finished\\\", \\\"type\\\": \\\"start\\\"}\" ; <https://w3id.org/intigraph/camayoc/core/ns#runOf> <urn:shuttle:definition:sha256:1330d219ecb4807b1254c827a1a9035284c1ec2af7318de79368cb15e7b459c4> ; <https://w3id.org/intigraph/camayoc/core/ns#createdAt> \"2026-11-30T23:30:00-02:00\" ; <https://w3id.org/intigraph/camayoc/core/ns#currentState> \"finished\" ; <https://w3id.org/intigraph/camayoc/core/ns#signature> \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" .\n",
+    "graph": "https://camayoc.local/window/shuttle/runs/2026-11",
+    "timestamp": "2026-11-30T23:30:00-02:00",
+    "actor": "tester",
+    "_month": "2026-11"
+  }
+}

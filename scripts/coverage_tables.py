@@ -499,6 +499,11 @@ COVERAGE_WA: dict[int, dict] = {
     },
 }
 
+COVERAGE_WA[15] = {
+    "query": None,
+    "expressible": "Finished WorkflowRun records carry outcome, AgentType and work-item references plus schema.org PropertyValue metadata. The ingress fixture verifies stable run identity and start-window routing; a stored query joining this metadata is not yet written.",
+}
+
 COVERAGE_PI: dict[int, dict] = {
     1: {"query": None, "expressible": "The scoped activeBlocks closure and declared priority identify active P0 dependents; a dedicated blocker listing is not yet stored."},
     2: {"query": "camayoc_effective_work_priority"},
