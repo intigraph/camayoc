@@ -125,15 +125,19 @@ class CoverageVerdictTests(unittest.TestCase):
         """The whole point of the bead.
 
         The nearest term must not be presented as an answer — so the verdict
-        says Empty, sets `gap`, and the matches list stays empty rather than
-        offering a consolation prize.
+        says Empty and sets `gap`; diagnostic neighbours remain below the
+        coverage floor rather than being counted as answers.
         """
         verdict = competency.assess(
             "Which container images shipped a vulnerable openssl version?", self.suite
         )
         self.assertEqual("Empty", verdict["coverage"])
         self.assertTrue(verdict["gap"])
-        self.assertEqual(0.0, verdict["best_score"])
+        # New questions may share incidental words (for example "version").
+        # A below-floor neighbour must still never count as coverage.
+        self.assertLess(verdict["best_score"], verdict["floor"])
+        for match in verdict["matches"]:
+            self.assertLess(match["score"], verdict["floor"])
 
     def test_a_related_but_unanswered_question_is_partial(self):
         """Not every miss is a gap; some are a new question worth writing."""
