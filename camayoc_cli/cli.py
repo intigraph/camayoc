@@ -115,6 +115,7 @@ def build_parser() -> argparse.ArgumentParser:
     pro.add_argument("--event", action="store_true", help="chaski command sink: one event JSON on stdin")
     pro.add_argument("--json", action="store_true")
     sub.add_parser("mcp", help="serve the generated record_*/recall_* MCP tools on stdio")
+    sub.add_parser("desktop-mcp", help="serve private bundled Claude Desktop memory")
 
     hook = sub.add_parser("hook", help="harness hooks (installed by tambo; off unless wired)")
     hook_sub = hook.add_subparsers(dest="hook_name", metavar="<hook>")
@@ -192,6 +193,9 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:  # hook failures must never block the harness
             print("camayoc: offline replay unavailable; backlog unconfirmed", file=sys.stderr)
         return 0
+    if args.command == "desktop-mcp":
+        from . import desktop
+        return desktop.main()
     if args.command == "mcp":
         from . import mcp
         return mcp.serve()
