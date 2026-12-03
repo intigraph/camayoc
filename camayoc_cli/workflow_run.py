@@ -6,6 +6,7 @@ memory versions. Metadata uses schema PropertyValue rather than local vocabulary
 from __future__ import annotations
 
 import datetime as dt
+import os
 import re
 
 from . import memory, planes, quipu
@@ -22,6 +23,7 @@ def add_parser(sub):
     parser = sub.add_parser('workflow-run', help='record one finished Shuttle run')
     for field in FIELDS:
         parser.add_argument('--' + field.replace('_', '-'), required=True)
+    parser.add_argument('--definition-digest', help='pinned definition digest (64 lowercase hex digits)')
     parser.add_argument('--dry-run', action='store_true', help='print triples; write nothing')
     parser.add_argument('--json', action='store_true')
 
@@ -37,14 +39,24 @@ def record(args: dict, *, dry_run=False, client=None, env=None) -> memory.Outcom
         if any(args.get(key) is None for key in FIELDS):
             raise ValueError('all workflow-run fields are required')
         values = {key: str(args[key]) for key in FIELDS}
+        if args.get('definition_digest') is not None:
+            values['definition_digest'] = str(args['definition_digest'])
         if any(not value.strip() or memory._CONTROL.search(value) for value in values.values()):
             raise ValueError('all fields must be nonempty and contain no control characters')
         problems = refusals(values)
         if problems:
             return memory.Outcome(2, problems)
         run = values['run_id']
-        if not re.fullmatch(r'urn:shuttle:run:[A-Za-z0-9._~-]+', run):
-            raise ValueError('--run-id must be urn:shuttle:run:<id>')
+        entity_ns = (os.environ if env is None else env).get('SHUTTLE_ENTITY_NS', 'urn:shuttle:')
+        memory.iri_ref(entity_ns + 'workflow:' + values['workflow'])
+        if not re.fullmatch(re.escape(entity_ns) + r'run:[A-Za-z0-9._~-]+', run):
+            raise ValueError('--run-id must use SHUTTLE_ENTITY_NS followed by run:<id>')
+        definition = entity_ns + 'workflow:' + values['workflow']
+        if 'definition_digest' in values:
+            if not re.fullmatch(r'[0-9a-f]{64}', values['definition_digest']):
+                raise ValueError('--definition-digest must be 64 lowercase hex digits')
+            # Shuttle definitions.content_address is independent of entity_ns.
+            definition = 'urn:shuttle:definition:sha256:' + values['definition_digest']
         for name in ('job_kind', 'workflow', 'workflow_version', 'verdict', 'state'):
             if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._~-]*', values[name]):
                 raise ValueError('--' + name.replace('_', '-') + ' must be a name')
@@ -72,7 +84,7 @@ def record(args: dict, *, dry_run=False, client=None, env=None) -> memory.Outcom
         a = memory.ns()
         iri, lit = memory.iri_ref, memory.lit
         props = [f'a {iri(a + "WorkflowRun")}',
-                 f'{iri(a + "runOf")} {iri("urn:shuttle:workflow:" + values["workflow"])}',
+                 f'{iri(a + "runOf")} {iri(definition)}',
                  f'{iri(a + "sourceKind")} "observed"',
                  f'{iri(a + "createdAt")} {lit(values["started_at"])}',
                  f'{iri(a + "currentState")} {lit(values["state"])}',
@@ -87,7 +99,7 @@ def record(args: dict, *, dry_run=False, client=None, env=None) -> memory.Outcom
             props.append(f'{iri(PROV + "wasDerivedFrom")} {iri(session)}')
         # Deterministic skolem identities keep repeat writes byte-identical.
         metadata = []
-        for key, datatype in (('job_kind', 'string'), ('workflow_version', 'string'),
+        for key, datatype in (('job_kind', 'string'), ('workflow', 'string'), ('workflow_version', 'string'),
                               ('head_sha', 'string'), ('turns', 'integer'), ('duration', 'decimal')):
             node = run + '/metadata/' + key
             props.append(f'{iri(SCHEMA + "additionalProperty")} {iri(node)}')

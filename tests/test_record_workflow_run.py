@@ -63,11 +63,60 @@ class WorkflowRunTests(unittest.TestCase):
             result = wf.record(ARGS, dry_run=True)
         self.assertEqual(result.data['graph'], 'https://example.test/window/shuttle/runs/2026-11')
 
+    def test_pinned_and_unpinned_export_keep_one_definition(self):
+        # Identity fixtures from Shuttle export.start_turtle and
+        # pinned_runs.start_turtle / definitions.content_address. No live store.
+        for digest, definition in [
+            (None, 'urn:shuttle:workflow:eph-task'),
+            ('c'*64, 'urn:shuttle:definition:sha256:' + 'c'*64),
+        ]:
+            with self.subTest(digest=digest):
+                args = dict(ARGS, definition_digest=digest)
+                store = Store()
+                result = wf.record(args, client=store)
+                self.assertEqual(result.code, 0, result.lines)
+                wf.record(args, client=store)
+                self.assertEqual(store.writes[0], store.writes[1])
+                graph = store.graphs[result.data['graph']]
+                predicate = URIRef('http://aegis.gastown.local/ontology/runOf')
+                run = URIRef(ARGS['run_id'])
+                self.assertEqual(set(graph.objects(run, predicate)), {URIRef(definition)})
+                graph.parse(data=f'<{run}> <{predicate}> <{definition}> .', format='turtle')
+                self.assertEqual(set(graph.objects(run, predicate)), {URIRef(definition)})
+                schema = 'https://schema.org/'
+                for key in ('workflow', 'workflow_version'):
+                    node = URIRef(str(run) + '/metadata/' + key)
+                    self.assertEqual(str(graph.value(node, URIRef(schema + 'value'))), args[key])
+
+    def test_custom_shuttle_namespace(self):
+        args = dict(ARGS, run_id='https://example.test/shuttle/run:eph-demo')
+        env = {'SHUTTLE_ENTITY_NS': 'https://example.test/shuttle/'}
+        for digest, definition in [
+            (None, 'https://example.test/shuttle/workflow:eph-task'),
+            ('c'*64, 'urn:shuttle:definition:sha256:' + 'c'*64),
+        ]:
+            result = wf.record(dict(args, definition_digest=digest), dry_run=True, env=env)
+            self.assertEqual(result.code, 0, result.lines)
+            self.assertIn('runOf> <' + definition + '>', result.data['turtle'])
+        with patch.dict('os.environ', env):
+            self.assertEqual(wf.record(args, dry_run=True).code, 0)
+
+    def test_pinned_cli_dry_run(self):
+        argv = ['record', 'workflow-run', '--dry-run', '--definition-digest', 'c'*64]
+        for key, value in ARGS.items():
+            argv += ['--'+key.replace('_', '-'), value]
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(cli.main(argv), 0)
+        self.assertIn('urn:shuttle:definition:sha256:' + 'c'*64, output.getvalue())
+
     def test_invalid_input_refuses_before_writing(self):
         for key, bad in [('run_id', 'urn:bad:run'), ('agent_type', 'unregistered-name'),
                          ('head_sha', 'abc'), ('turns', '-1'), ('duration', 'NaN'),
                          ('verdict', 'running'), ('started_at', '2026-12-01'),
-                         ('shuttle_digest', 'not-a-digest'), ('repo', 'bad\x00repo')]:
+                         ('shuttle_digest', 'not-a-digest'), ('repo', 'bad\x00repo'),
+                         ('definition_digest', 'sha256:' + 'c'*64),
+                         ('definition_digest', 'C'*64), ('definition_digest', 'c'*63),
+                         ('definition_digest', 'c'*64 + '>')]:
             with self.subTest(key=key):
                 store = Store()
                 result = wf.record(dict(ARGS, **{key: bad}), client=store)

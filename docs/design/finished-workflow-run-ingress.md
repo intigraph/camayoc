@@ -11,8 +11,13 @@ This command does not create graphs or install vocabulary.
 
 The run subject is exactly `urn:shuttle:run:<id>`, typed with the existing
 vocabulary namespace's `WorkflowRun`. `runOf` uses Shuttle's
-`urn:shuttle:workflow:<name>` identity. The explicit workflow version is
-metadata, so it does not invent a competing definition identity. States and
+`urn:shuttle:workflow:<name>` identity for unpinned runs. For pinned runs,
+pass `--definition-digest` (64 lowercase hexadecimal characters, without a
+`sha256:` prefix): `runOf` then uses Shuttle's content address
+`urn:shuttle:definition:sha256:<digest>`. The workflow name and version remain
+metadata. `SHUTTLE_ENTITY_NS` controls run and unpinned workflow identities
+(default `urn:shuttle:`); pinned definition content addresses are fixed,
+matching Shuttle's `definitions.content_address`. States and
 steps of definitions are never copied. `--state` is the actual final run
 state from Shuttle, independent of `--verdict`; the existing WorkflowRun
 shape requires `currentState`. The definition must already be registered.
@@ -26,9 +31,9 @@ It does not instantiate governance attestation Verdicts or mint a local type.
 `dcterms:references` names the work item. Full item IRIs are preferred;
 local item names use the existing memory namespace resolver. The repo uses
 `schema:codeRepository`; the Shuttle digest uses `aegis:evidenceHash`.
-Job kind, workflow version, head SHA, turns and duration in seconds use
+Job kind, workflow name and version, head SHA, turns and duration in seconds use
 stable `schema:PropertyValue` nodes through `schema:additionalProperty`.
-Their `schema:propertyID` values are `job_kind`, `workflow_version`,
+Their `schema:propertyID` values are `job_kind`, `workflow`, `workflow_version`,
 `head_sha`, `turns` and `duration`. Counts and durations are typed integers
 and decimals. No new vocabulary terms are introduced.
 
