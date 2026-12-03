@@ -1,8 +1,0 @@
-PREFIX aegis: <http://aegis.gastown.local/ontology/>
-PREFIX schema: <https://schema.org/>
-# Bind ?reason with initBindings (for example "ci-red").
-SELECT ?reason ?reaction ?kind ?agentType WHERE {
-  ?reaction a aegis:Reaction ; schema:identifier ?reason ; aegis:assignsWorkflow ?workflow .
-  ?workflow aegis:hasStep/aegis:stepPerformer ?agentType .
-  ?agentType schema:identifier ?kind .
-} ORDER BY ?kind

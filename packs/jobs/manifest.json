@@ -9,7 +9,6 @@
     "vendor/recruitment-shapes.ttl"
   ],
   "queries": [
-    "queries/by-reason.rq",
     "queries/by-kind.rq",
     "queries/run-conclusion.rq"
   ],

@@ -23,88 +23,21 @@ st:task a aegis:AgentType, prov:Plan ;
     aegis:harness "codex" ; aegis:turnBudget "40"^^xsd:positiveInteger ;
     aegis:lifetimeSeconds "5400"^^xsd:positiveInteger ;
     aegis:capabilityProfile jobs:capabilities ; aegis:verdictShape jobs:verdict .
-jobs:st-ephemeral-task-v1 a aegis:WorkflowDefinition, prov:Plan ;
-    schema:identifier "st-ephemeral-task-v1" ; schema:version "1" ; aegis:hasStep jobs:task-step .
-jobs:task-step a aegis:Step ; aegis:stepPerformer st:task .
 
 st:review a aegis:AgentType, prov:Plan ;
     schema:identifier "review" ; rdfs:label "Ephemeral review" ;
     aegis:harness "codex" ; aegis:turnBudget "40"^^xsd:positiveInteger ;
     aegis:lifetimeSeconds "3600"^^xsd:positiveInteger ;
     aegis:capabilityProfile st:review-kit ; aegis:verdictShape st:review-verdict .
-jobs:st-ephemeral-review-v1 a aegis:WorkflowDefinition, prov:Plan ;
-    schema:identifier "st-ephemeral-review-v1" ; schema:version "1" ; aegis:hasStep jobs:review-step .
-jobs:review-step a aegis:Step ; aegis:stepPerformer st:review .
 
 st:merge a aegis:AgentType, prov:Plan ;
     schema:identifier "merge" ; rdfs:label "Ephemeral merge" ;
     aegis:harness "codex" ; aegis:turnBudget "2"^^xsd:positiveInteger ;
     aegis:lifetimeSeconds "2400"^^xsd:positiveInteger ;
     aegis:capabilityProfile jobs:capabilities ; aegis:verdictShape jobs:verdict .
-jobs:merge-workflow a aegis:WorkflowDefinition, prov:Plan ;
-    schema:identifier "st-ephemeral-task-v1" ; schema:version "1" ;
-    aegis:hasStep jobs:merge-step .
-jobs:merge-step a aegis:Step ; aegis:stepPerformer st:merge .
 
 st:triage a aegis:AgentType, prov:Plan ;
     schema:identifier "triage" ; rdfs:label "Ephemeral triage" ;
     aegis:harness "codex" ; aegis:turnBudget "40"^^xsd:positiveInteger ;
     aegis:lifetimeSeconds "3600"^^xsd:positiveInteger ;
     aegis:capabilityProfile jobs:capabilities ; aegis:verdictShape jobs:verdict .
-jobs:triage-workflow a aegis:WorkflowDefinition, prov:Plan ;
-    schema:identifier "st-ephemeral-task-v1" ; schema:version "1" ;
-    aegis:hasStep jobs:triage-step .
-jobs:triage-step a aegis:Step ; aegis:stepPerformer st:triage .
-
-# Workflow references resolve by published name and version, never copied state machines.
-# Kind-specific reference nodes carry the same published task name/version for merge and triage.
-
-jobs:new-head-unreviewed-review a aegis:Reaction, prov:Plan ;
-    schema:identifier "new-head-unreviewed" ;
-    rdfs:label "new-head-unreviewed recruits review" ;
-    aegis:enabled false ; aegis:assignsWorkflow jobs:st-ephemeral-review-v1 .
-
-jobs:changes-requested-task a aegis:Reaction, prov:Plan ;
-    schema:identifier "changes-requested" ;
-    rdfs:label "changes-requested recruits task" ;
-    aegis:enabled false ; aegis:assignsWorkflow jobs:st-ephemeral-task-v1 .
-
-jobs:ci-red-task a aegis:Reaction, prov:Plan ;
-    schema:identifier "ci-red" ;
-    rdfs:label "ci-red recruits task" ;
-    aegis:enabled false ; aegis:assignsWorkflow jobs:st-ephemeral-task-v1 .
-
-jobs:pr-old-triage a aegis:Reaction, prov:Plan ;
-    schema:identifier "pr-old" ;
-    rdfs:label "pr-old recruits triage" ;
-    aegis:enabled false ; aegis:assignsWorkflow jobs:triage-workflow .
-
-jobs:pr-dirty-triage a aegis:Reaction, prov:Plan ;
-    schema:identifier "pr-dirty" ;
-    rdfs:label "pr-dirty recruits triage" ;
-    aegis:enabled false ; aegis:assignsWorkflow jobs:triage-workflow .
-
-jobs:pr-blocked-triage a aegis:Reaction, prov:Plan ;
-    schema:identifier "pr-blocked" ;
-    rdfs:label "pr-blocked recruits triage" ;
-    aegis:enabled false ; aegis:assignsWorkflow jobs:triage-workflow .
-
-jobs:ci-red-triage a aegis:Reaction, prov:Plan ;
-    schema:identifier "ci-red" ;
-    rdfs:label "ci-red recruits triage" ;
-    aegis:enabled false ; aegis:assignsWorkflow jobs:triage-workflow .
-
-jobs:green-and-approved-merge a aegis:Reaction, prov:Plan ;
-    schema:identifier "green-and-approved" ;
-    rdfs:label "green-and-approved recruits merge" ;
-    aegis:enabled false ; aegis:assignsWorkflow jobs:merge-workflow .
-
-jobs:review-satisfied-auto-merge a aegis:Reaction, prov:Plan ;
-    schema:identifier "review-satisfied" ;
-    rdfs:label "review-satisfied recruits merge" ;
-    aegis:enabled false ; aegis:assignsWorkflow jobs:merge-workflow .
-
-jobs:main-red-main-task a aegis:Reaction, prov:Plan ;
-    schema:identifier "main-red" ;
-    rdfs:label "main-red recruits task" ;
-    aegis:enabled false ; aegis:assignsWorkflow jobs:st-ephemeral-task-v1 .

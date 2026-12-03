@@ -2,7 +2,7 @@
 
 **Status: S2 pack built (2026-12-03); other phases remain as stated below.**
 The offline [jobs source pack](../../packs/jobs/README.md) contains AgentTypes,
-disabled reason bindings, competency queries and pinned recruitment validation.
+capability and verdict contracts, competency queries and pinned recruitment validation.
 Run/verdict ingress, certification, installation and runtime activation remain
 separate work; no live rollout is claimed.
 
@@ -230,9 +230,13 @@ completed verdict.
 **Vocabulary update (2026-12-03):** The accepted Quechua recruitment profile
 (quechua #64/#66, v0.17.x) supersedes the `iq:` proposals in this historical
 section. The jobs pack uses `aegis:AgentType` (a `prov:Plan`), `harness`,
-`turnBudget`, `lifetimeSeconds`, `capabilityProfile`, `verdictShape`,
-`stepPerformer` and `assignsWorkflow`. A Reaction assigns a WorkflowDefinition
-whose Step names its AgentType; `schema:identifier` carries the reason.
+`turnBudget`, `lifetimeSeconds`, `capabilityProfile` and `verdictShape`,
+with no Reaction, WorkflowDefinition or Step records in this slice.
+Reason-to-kind bindings are deferred: they need a Quechua term naming the
+recruited AgentType on a Reaction and load through the Chaski config release.
+Lifecycle references live in documentation only, by published Shuttle name and
+version: task, merge and triage use `st-ephemeral-task-v1` version `1`; review
+uses `st-ephemeral-review-v1` version `1`.
 No Camayoc vocabulary is minted. The following proposal tables remain design
 history, not instructions to introduce properties.
 

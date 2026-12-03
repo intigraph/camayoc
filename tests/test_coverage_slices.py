@@ -184,14 +184,14 @@ class SuiteTotalTests(unittest.TestCase):
         # aegis:DeploymentEvent class (Quipu proposal 31).
         # GitHub activity (aegis-c01c.3) adds six gaps, all waiting on the
         # GitHub classes passing Quipu's schema path.
-        # Jobs adds two offline queries awaiting installation and one run-ingress gap.
+        # Jobs adds one offline query awaiting installation and one run-ingress gap.
         figures = coverage.totals()
         # Infrastructure adds four unwritten questions and one admission gap.
         # Discussion participation adds one profile/query activation gap.
         self.assertEqual(12, figures["slices"])
-        self.assertEqual(127, figures["total"])
+        self.assertEqual(126, figures["total"])
         self.assertEqual(44, figures["covered"])
-        self.assertEqual(35, figures["unwritten"])
+        self.assertEqual(34, figures["unwritten"])
         self.assertEqual(48, figures["gaps"])
 
     def test_the_three_states_account_for_every_question(self):
