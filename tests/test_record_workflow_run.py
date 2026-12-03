@@ -1,6 +1,8 @@
 """Stable identities, governed refusals and dry-run isolation for finished runs."""
 import contextlib
 import io
+import json
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 
@@ -38,11 +40,12 @@ class WorkflowRunTests(unittest.TestCase):
         graph = store.graphs[result.data['graph']]
         self.assertTrue(result.data['graph'].endswith('/shuttle/runs/2026-11'))
         # Shuttle's exported subject, runOf, createdAt and sourceKind match.
-        graph.parse(data='''@prefix a: <http://aegis.gastown.local/ontology/> .
-          <urn:shuttle:run:eph-demo> a a:WorkflowRun ;
+        graph.parse(data='''@prefix a: <https://w3id.org/intigraph/camayoc/core/ns#> .
+          @prefix qp: <https://w3id.org/intigraph/quipu/ns#> .
+          <urn:shuttle:run:eph-demo> a qp:WorkflowRun ;
             a:runOf <urn:shuttle:workflow:eph-task> ;
             a:createdAt "2026-11-30T23:30:00-02:00" ; a:sourceKind "observed" .''', format='turtle')
-        run_type = URIRef('http://aegis.gastown.local/ontology/WorkflowRun')
+        run_type = URIRef('https://w3id.org/intigraph/quipu/ns#WorkflowRun')
         rdf_type = URIRef('http://www.w3.org/1999/02/22-rdf-syntax-ns#type')
         self.assertEqual(list(graph.subjects(rdf_type, run_type)), [URIRef(ARGS['run_id'])])
         self.assertEqual(store.writes[0][3], 'camayoc:cy record workflow-run')
@@ -63,30 +66,35 @@ class WorkflowRunTests(unittest.TestCase):
             result = wf.record(ARGS, dry_run=True)
         self.assertEqual(result.data['graph'], 'https://example.test/window/shuttle/runs/2026-11')
 
-    def test_pinned_and_unpinned_export_keep_one_definition(self):
-        # Identity fixtures from Shuttle export.start_turtle and
-        # pinned_runs.start_turtle / definitions.content_address. No live store.
-        for digest, definition in [
-            (None, 'urn:shuttle:workflow:eph-task'),
-            ('c'*64, 'urn:shuttle:definition:sha256:' + 'c'*64),
-        ]:
-            with self.subTest(digest=digest):
-                args = dict(ARGS, definition_digest=digest)
+    def test_real_shuttle_export_parity(self):
+        root = Path(__file__).parent / 'fixtures' / 'shuttle-v0.12.0'
+        predicates = [URIRef(wf.vocabulary.CORE + name) for name in
+                      ('runOf', 'currentState', 'createdAt', 'sourceKind')]
+        predicates.append(URIRef('http://www.w3.org/1999/02/22-rdf-syntax-ns#type'))
+        for kind in ('unpinned', 'pinned'):
+            with self.subTest(kind=kind):
+                fixture = json.loads((root / (kind + '.json')).read_text())
+                rec, exported = fixture['record'], fixture['export']
+                args = dict(ARGS, definition_digest=rec.get('definition_digest'))
                 store = Store()
                 result = wf.record(args, client=store)
                 self.assertEqual(result.code, 0, result.lines)
                 wf.record(args, client=store)
                 self.assertEqual(store.writes[0], store.writes[1])
-                graph = store.graphs[result.data['graph']]
-                predicate = URIRef('http://aegis.gastown.local/ontology/runOf')
+                self.assertEqual(result.data['graph'], exported['graph'])
+                expected = Graph().parse(data=exported['turtle'], format='turtle')
+                actual = store.graphs[result.data['graph']]
                 run = URIRef(ARGS['run_id'])
-                self.assertEqual(set(graph.objects(run, predicate)), {URIRef(definition)})
-                graph.parse(data=f'<{run}> <{predicate}> <{definition}> .', format='turtle')
-                self.assertEqual(set(graph.objects(run, predicate)), {URIRef(definition)})
-                schema = 'https://schema.org/'
-                for key in ('workflow', 'workflow_version'):
-                    node = URIRef(str(run) + '/metadata/' + key)
-                    self.assertEqual(str(graph.value(node, URIRef(schema + 'value'))), args[key])
+                self.assertEqual(set(expected.subjects(predicates[-1], None)), {run})
+                for predicate in predicates:
+                    want = set(expected.triples((run, predicate, None)))
+                    self.assertEqual(set(actual.triples((run, predicate, None))), want)
+                    union = actual + expected
+                    self.assertEqual(set(union.triples((run, predicate, None))), want)
+                    self.assertLessEqual(len(want), 1)
+                for name in ('runOf', 'currentState', 'createdAt', 'sourceKind'):
+                    self.assertEqual(list(actual.objects(
+                        run, URIRef(wf.vocabulary.LEGACY + name))), [])
 
     def test_custom_shuttle_namespace(self):
         args = dict(ARGS, run_id='https://example.test/shuttle/run:eph-demo')

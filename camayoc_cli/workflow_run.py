@@ -9,7 +9,7 @@ import datetime as dt
 import os
 import re
 
-from . import memory, planes, quipu
+from . import memory, planes, quipu, shuttle_vocabulary as vocabulary
 from .secret_rules import refusals
 
 SCHEMA = 'https://schema.org/'
@@ -82,18 +82,24 @@ def record(args: dict, *, dry_run=False, client=None, env=None) -> memory.Outcom
         graph = planes.plane_ns().replace('/plane/', '/window/') + 'shuttle/runs/' + values['started_at'][:7]
         memory.iri_ref(graph)
         a = memory.ns()
+        core = vocabulary.CORE
+        # Pinned starts use Quechua directly in Shuttle v0.12.0.
+        pinned = 'definition_digest' in values
+        run_type = ('https://w3id.org/intigraph/quechua/ns#WorkflowRun' if pinned
+                    else vocabulary._OWNERS['WorkflowRun'] + 'WorkflowRun')
         iri, lit = memory.iri_ref, memory.lit
-        props = [f'a {iri(a + "WorkflowRun")}',
-                 f'{iri(a + "runOf")} {iri(definition)}',
-                 f'{iri(a + "sourceKind")} "observed"',
-                 f'{iri(a + "createdAt")} {lit(values["started_at"])}',
-                 f'{iri(a + "currentState")} {lit(values["state"])}',
+        props = [f'a {iri(run_type)}',
+                 f'{iri(core + "runOf")} {iri(definition)}',
+                 f'{iri(core + "createdAt")} {lit(values["started_at"])}',
+                 f'{iri(core + "currentState")} {lit(values["state"])}',
                  f'{iri(a + "outcome")} {lit(values["verdict"])}',
                  f'{iri(a + "evidenceHash")} {lit(values["shuttle_digest"])}',
                  f'{iri(a + "recordedBy")} {lit(memory.agent_name(env))}',
                  f'{iri("http://purl.org/dc/terms/conformsTo")} {iri(values["agent_type"])}',
                  f'{iri("http://purl.org/dc/terms/references")} {iri(values["item"])}',
                  f'{iri(SCHEMA + "codeRepository")} {lit(values["repo"])}']
+        if not pinned:
+            props.append(f'{iri(core + "sourceKind")} "observed"')
         session = memory.session_iri(env)
         if session:
             props.append(f'{iri(PROV + "wasDerivedFrom")} {iri(session)}')
