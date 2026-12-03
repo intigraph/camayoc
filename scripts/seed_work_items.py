@@ -191,7 +191,10 @@ class Reader:
                  f'BIND(<{subject}> AS ?s) <{subject}> ?p ?o . FILTER(?p IN ({props})) '
                  f'}} }} LIMIT {MAX_ROWS+1}')
         try:
-            response = self.post('/query', {'query':query})
+            # Prefix compaction is deployment-selected: the same predicate
+            # may arrive as quechua:blockedOn or shapes:blockedOn. Request
+            # full IRIs so namespace aliases cannot change native authority.
+            response = self.post('/query', {'query':query, 'verbose':True})
             if not isinstance(response, dict) or response.get('truncated') is not False:
                 raise NativeUnknown('native read is partial')
             rows = response.get('rows')

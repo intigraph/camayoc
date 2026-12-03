@@ -50,6 +50,30 @@ class NativeReader(unittest.TestCase):
                 reader,_=self.read(data)
                 with self.assertRaises(nw.NativeUnknown):reader.get(ID)
 
+    def test_deployment_selected_prefix_does_not_hide_blockers(self):
+        # The server may compact the quechua namespace as shapes:, rather
+        # than the reader's historical quechua: spelling.
+        def post(endpoint, body):
+            self.assertEqual(endpoint, '/query')
+            data = rows()
+            if body.get('verbose') is True:
+                data = [{**row, 'o': nw.SCHEMA+'Action'}
+                        if row['p'] == nw.RDF+'type' else row for row in data]
+                predicate = nw.QUECHUA+'blockedOn'
+            else:
+                predicate = 'shapes:blockedOn'
+            data.append({'s': SUBJECT, 'p': predicate, 'o': nw.ITEM+'demo-blocker'})
+            return {'count': len(data), 'variables': ['s', 'p', 'o'],
+                    'rows': data, 'truncated': False}
+        reader = nw.Reader(post, nw.Board(GRAPH, 'demo'))
+        self.assertEqual(reader.get(ID).blocked_on, ('demo-blocker',))
+
+    def test_unrecognized_predicate_still_refuses(self):
+        reader, _ = self.read(rows()+[
+            {'s': SUBJECT, 'p': 'shapes:blockedOn', 'o': nw.ITEM+'demo-blocker'}])
+        with self.assertRaises(nw.NativeUnknown):
+            reader.get(ID)
+
     def test_missing_and_partial_are_unknown(self):
         for data,response in (([],{}),(rows(),{'truncated':True}), (rows()*10,{}),
                               (rows(),{'rows':{}})):
