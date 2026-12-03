@@ -1,0 +1,7 @@
+PREFIX aegis: <http://aegis.gastown.local/ontology/>
+PREFIX schema: <https://schema.org/>
+# PLACEHOLDER: the sibling run-ingress slice supplies run/verdict ingress and final contract.
+# Bind ?job and ?item; no synthetic run records ship in this pack.
+SELECT ?job ?item ?run ?outcome WHERE {
+  ?run a aegis:WorkflowRun ; aegis:runOf ?job ; aegis:trackedBy ?item ; aegis:outcome ?outcome .
+}
