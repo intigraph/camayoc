@@ -110,6 +110,10 @@ def verify(folder, tag, revision):
             for member in members:
                 (stage / member.name).write_bytes(tar.extractfile(member).read())
         publisher.check_share(stage)
+        if proof.get("jobs_pack") != publisher.jobs_inventory(Path(__file__).resolve().parents[1]):
+            raise ValueError("jobs source inventory mismatch")
+        if proof.get("member_sha256") != {p.name: publisher.digest(p) for p in stage.iterdir()}:
+            raise ValueError("share member digest mismatch")
     return expected
 
 

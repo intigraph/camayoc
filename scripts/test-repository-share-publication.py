@@ -5,6 +5,8 @@
 """
 
 import sys
+import hashlib
+import tarfile
 import importlib.util
 import json
 import os
@@ -71,6 +73,8 @@ class Publication(unittest.TestCase):
             "release_tag": "v1.2.3",
             "archive_sha256": sha,
             "destination": "outward",
+            "jobs_pack": publisher.jobs_inventory(ROOT.parent),
+            "member_sha256": {p.name: publisher.digest(p) for p in self.stage.iterdir()},
             "quipu_sha256": "2" * 64,
             "quipu_server_sha256": "5" * 64,
             "bobbin_sha256": "3" * 64,
@@ -85,6 +89,71 @@ class Publication(unittest.TestCase):
         publisher.package(self.stage, other)
         self.assertEqual(self.archive.read_bytes(), other.read_bytes())
         self.assertEqual(verifier.verify(self.root, "v1.2.3", self.revision)["source_revision"], self.revision)
+
+    def test_jobs_source_flows_through_native_members_and_tampering_refuses(self):
+        from rdflib import Dataset, Graph, Literal, Namespace, RDF, URIRef
+        builder = load("jobs_builder", ROOT / "build-repository-share.py")
+        data = Dataset(default_union=True)
+        shapes = Graph()
+        definitions = []
+
+        def engine(args):
+            operation = args[1]
+            if operation == "validate":
+                self.assertEqual(Path(args[3]).name, "recruitment-shapes.ttl")
+            elif operation == "shapes":
+                shapes.parse(args[4])
+            elif operation == "knot":
+                data.graph(URIRef(args[4])).parse(args[2])
+            else:
+                self.fail("unexpected engine operation")
+
+        with patch.object(builder, "register_queries", side_effect=lambda b, d, q: definitions.extend(q)):
+            builder.load_jobs(ROOT.parent, "fixture-engine", "fixture-db", engine)
+        query = (ROOT.parent / "queries/repository-share-camayoc.rq").read_text()
+        exported = data.query(query).graph
+        source = Graph().parse(ROOT.parent / "packs/jobs/jobs.ttl")
+        from rdflib.compare import isomorphic
+        self.assertTrue(isomorphic(exported, source), "profiles and RDF lists must survive")
+        (self.stage / "export.nt").write_text(exported.serialize(format="nt"))
+        (self.stage / "shapes.ttl").write_text(shapes.serialize(format="turtle"))
+        q = Namespace("https://quipu.dev/ontology/")
+        carried = Graph()
+        for definition in definitions:
+            node = URIRef("urn:fixture:" + definition["name"])
+            carried.add((node, RDF.type, q.StoredQuery))
+            carried.add((node, q.queryName, Literal(definition["name"])))
+            carried.add((node, q.sparqlTemplate, Literal(definition["template"])))
+        (self.stage / "queries.ttl").write_text(carried.serialize(format="turtle"))
+        self.prepare()
+        verifier.verify(self.root, "v1.2.3", self.revision)
+        with tarfile.open(self.archive) as archive:
+            receiver = Graph().parse(data=archive.extractfile("export.nt").read(), format="nt")
+            registry = Graph().parse(data=archive.extractfile("queries.ttl").read(), format="turtle")
+        template = registry.value(next(registry.subjects(q.queryName, Literal("camayoc_jobs_by_kind"))),
+                                  q.sparqlTemplate)
+        self.assertEqual({str(row.kind) for row in receiver.query(str(template))},
+                         {"task", "review", "merge", "triage"})
+        # Re-seal the outer archive digest: the retained producer member hashes
+        # must still catch a changed jobs payload, shapes, or stored query.
+        for name in ("export.nt", "shapes.ttl", "queries.ttl"):
+            original = (self.stage / name).read_bytes()
+            (self.stage / name).write_bytes(original + b"\n# tampered jobs member\n")
+            self.archive.unlink()
+            publisher.package(self.stage, self.archive)
+            sha = publisher.digest(self.archive)
+            self.archive.with_name(self.archive.name + ".sha256").write_text(sha + "  " + self.archive.name + "\n")
+            self.proof_path.write_text(json.dumps({**self.proof, "archive_sha256": sha}))
+            with self.subTest(member=name), self.assertRaisesRegex(ValueError, "member digest"):
+                verifier.verify(self.root, "v1.2.3", self.revision)
+            (self.stage / name).write_bytes(original)
+
+    def test_jobs_manifest_pin_is_required(self):
+        self.prepare()
+        self.proof["jobs_pack"]["version"] = "wrong"
+        self.proof_path.write_text(json.dumps(self.proof))
+        with self.assertRaisesRegex(ValueError, "jobs source inventory"):
+            verifier.verify(self.root, "v1.2.3", self.revision)
 
     def test_required_members_and_recipe(self):
         (self.stage / "queries.ttl").unlink()

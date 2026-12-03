@@ -17,6 +17,10 @@ import tempfile
 
 repository_identity = runpy.run_path(str(Path(__file__).with_name("repository_identity.py")))["repository"]
 
+# Native Quipu transport rejects extra raw source members. Jobs use export,
+# shapes and queries; their exact source inventory lives in the producer proof.
+jobs_inventory = runpy.run_path(str(Path(__file__).with_name("repository_jobs.py")))["inventory"]
+
 MEMBERS = {"export.nt", "export.ttl", "payload.nq", "manifest.json", "manifest.ttl", "shapes.ttl", "queries.ttl"}
 
 
@@ -153,6 +157,8 @@ def publish(tag, revision, output):
             "bobbin_sha256": digest(bobbin),
             "quipu_server_sha256": digest(binary.with_name("quipu-server")),
             "destination": "outward",
+            "jobs_pack": jobs_inventory(source),
+            "member_sha256": {p.name: digest(p) for p in stage.iterdir()},
         }
         (prepared / (archive_name + ".provenance.json")).write_text(json.dumps(proof, sort_keys=True, indent=2) + "\n")
         names = sorted(p.name for p in prepared.iterdir())

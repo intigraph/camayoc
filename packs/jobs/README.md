@@ -3,8 +3,10 @@
 S2 pack built: an offline snapshot of the four ephemeral AgentTypes and their
 capability and verdict contracts. This directory follows Tambo's `packs/` source layout;
 `manifest.json` inventories inputs, queries and pinned upstream provenance.
-It is not a certified pendant or an installation manifest for a released loader.
-No release, live write, runtime activation or Tambo change is included.
+The trusted repository-share release job now carries this pack in
+`camayoc-<tag>-repository.pendant.tar.gz`. This source change does not publish a
+release or activate recruitment. Real publication and scratch installation
+remain release acceptance checks.
 
 The accepted Quechua recruitment profile supersedes the design's `iq:` proposals.
 All vocabulary terms reuse `aegis:` and standard namespaces. Namespace IRIs are
@@ -56,3 +58,36 @@ Validation is offline, using the vendored recruitment shapes and their SHA-256
 in the manifest. Source revisions and paths are pinned there. Updating a source
 requires reviewing defaults and verdict words,
 then updating the pin and tests together. Loading this data performs no recruitment.
+
+## Trusted release transport
+
+The existing repository pendant carries jobs in native Quipu members:
+`export.nt` (and its Turtle view) contains the AgentTypes, capability profiles
+and complete verdict lists; `shapes.ttl` carries the vendored recruitment shapes;
+`queries.ttl` carries `camayoc_jobs_by_kind` and
+`camayoc_jobs_run_conclusion`. The latter remains provisional and returns no
+runs until run ingress exists. Both queries have no required parameters; the
+by-kind query enumerates kinds, and callers can filter its result.
+
+The producer receipt pins the pack version and SHA-256 of `manifest.json`,
+`jobs.ttl`, the vendored shapes and both query source files, plus every native
+share member. Hosted verification compares that source inventory with the exact
+release checkout and checks the member digests. Raw source files are not extra
+archive members: Quipu's native archive reader rejects undeclared members.
+This preserves its existing manifest, scrub, certification and import gates.
+The producer also imports into a private receiver and checks all four kinds.
+
+Using the existing share avoids another artifact, certification and installation
+path. Only the managed trusted producer builds and publishes it with its live
+identifier-policy projection. Hosted workflows verify the result; an ephemeral
+job never supplies a replacement policy or publishes a real pendant.
+
+Tambo already discovers `*.pendant.tar.gz` in a target repository's
+`.quipu/packs/`, freezes and hashes those inputs, checks operator trust, and calls
+Quipu composition with an independent shapes authority. Place the verified
+Camayoc repository pendant there and use the existing `tambo packs sync` path;
+jobs arrive with the other repository content. No Tambo source change or new
+installer pin is needed. Tambo's Camayoc executable pin in `builtins/pins.toml`
+is a separate source-install pin, not a jobs-pendant download mechanism.
+An updated release artifact and operator trust/authority remain prerequisites;
+this does not claim a live or scratch installation has occurred.
