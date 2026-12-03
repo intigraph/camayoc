@@ -11,7 +11,7 @@ All vocabulary terms reuse `aegis:` and standard namespaces. Namespace IRIs are
 identifiers, not service addresses. The vendored upstream shape bytes retain
 upstream declarations verbatim (including domains); this pack adds no domains.
 The upstream file's proposal comment is historical; acceptance is recorded in
-Quechua #64/#66, as specified by aegis-8pg.1.
+Quechua #64/#66, as specified by the jobs-pack requirements.
 
 Each disabled Reaction carries its trigger reason in `schema:identifier` and
 links through `assignsWorkflow`, `hasStep` and `stepPerformer` to an AgentType.
@@ -31,7 +31,7 @@ Per-job and repository deployment overrides are not captured as universal facts.
 Codex is the requested harness profile; runtime harness selection remains a
 deployment decision. The capability profile is descriptive and grants nothing.
 All kinds share the seven legacy report verdict words. The report shape checks
-an outcome; run envelopes and required delivery fields belong to aegis-8pg.3.
+an outcome; run envelopes and required delivery fields belong to the sibling run-ingress slice.
 
 See [competency questions](../../competency/jobs.md). Bind `reason` or `kind`
 using SPARQL initial bindings. For `auto-merge`, query the canonical kind `merge`.

@@ -570,3 +570,10 @@ SLICES["infrastructure-projections"] = {
         "needs": ["resolved scoped identity admission"]},
     5: {"expressible": "Closed producer field shapes plus adapter admission; query unwritten."},
 }
+
+# Offline pack queries are not installed named queries in queries/.
+SLICES["jobs"] = {
+    1: {"query": None, "expressible": "The accepted recruitment profile links disabled Reactions through assignsWorkflow, hasStep and stepPerformer to AgentTypes. packs/jobs/queries/by-reason.rq proves the offline snapshot; a named stored query is not yet installed."},
+    2: {"query": None, "expressible": "AgentTypes carry harness, turnBudget, lifetimeSeconds and verdictShape in the accepted recruitment profile. packs/jobs/queries/by-kind.rq proves the offline snapshot; a named stored query is not yet installed."},
+    3: {"query": None, "gap": "The pack's run-conclusion query is provisional until the sibling run-ingress slice supplies the final run/verdict contract.", "needs": ["governed run/verdict ingress contract and records"]},
+}
