@@ -77,9 +77,12 @@ def ensure_server(client, project):
             break
         try:
             client.health(timeout=0.5)
-            return
+            return proc
         except quipu.Unreachable:
             time.sleep(0.1)
+    if proc.poll() is None:
+        proc.terminate()
+        proc.wait(timeout=5)
     raise quipu.QuipuError('Local store did not start; inspect .quipu/server.log. State was preserved.')
 
 

@@ -20,6 +20,12 @@ def definitions():
     return json.loads((DATA / 'interfaces.json').read_text())
 
 
+def enabled():
+    """An existing host-local interface config is the explicit MCP opt-in."""
+    folder = Path.home() / '.config/camayoc/interfaces'
+    return {name for name in definitions() if (folder / (name + '.toml')).is_file()}
+
+
 def add_parsers(sub):
     for name, domain in definitions().items():
         verbs = sub.add_parser(name, help=f'{name}: declared interface commands').add_subparsers(dest='interface_verb', required=True)
