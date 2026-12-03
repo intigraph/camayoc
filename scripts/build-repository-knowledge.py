@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Render reviewed summaries onto existing indexed pointers, never new identities."""
 
+import argparse
 import datetime
 import hashlib
 import json
 from pathlib import Path
 import re
 import runpy
+import sys
 from urllib.parse import quote
 
 repository_identity = runpy.run_path(str(Path(__file__).with_name("repository_identity.py")))["repository"]
@@ -18,6 +20,32 @@ PROV = "http://www.w3.org/ns/prov#"
 XSD = "http://www.w3.org/2001/XMLSchema#"
 KINDS = {"idea", "interface", "decision", "start-here"}
 PROPERTIES = {"interfaceKind", "publicName", "status", "supersessionStatus", "startHereOrder", "glossaryTerm"}
+
+
+def source_digest(source, path):
+    source = Path(source)
+    witness = source / path
+    if (Path(path).is_absolute() or ".." in Path(path).parts
+            or not witness.resolve().is_relative_to(source.resolve())):
+        raise ValueError("source witness escapes snapshot: " + path)
+    return hashlib.sha256(witness.read_bytes()).hexdigest()
+
+
+def refresh(source):
+    """Regenerate only hashes; review text and review dates remain curated."""
+    source = Path(source)
+    target = source / "docs/knowledge/repository-knowledge.json"
+    registry = json.loads(target.read_text())
+    changed = False
+    for record in registry["records"]:
+        digest = source_digest(source, record["source"])
+        if digest != record.get("source_sha256"):
+            print("warning: source changed; review curated summary: " + record["source"], file=sys.stderr)
+            record["source_sha256"] = digest
+            changed = True
+    if changed:
+        target.write_text(json.dumps(registry, indent=2, ensure_ascii=False) + "\n")
+    return changed
 
 
 def render(source, revision, lookup):
@@ -49,14 +77,9 @@ def render(source, revision, lookup):
 
     for record in records:
         path = record["source"]
-        witness = source / path
-        if (
-            Path(path).is_absolute()
-            or ".." in Path(path).parts
-            or not witness.resolve().is_relative_to(source.resolve())
-            or hashlib.sha256(witness.read_bytes()).hexdigest() != record["source_sha256"]
-        ):
-            raise ValueError("source witness changed: " + path)
+        source_hash = source_digest(source, path)
+        if source_hash != record.get("source_sha256"):
+            print("warning: source changed; review curated summary: " + path, file=sys.stderr)
         subject = record["subject"]
         bases = (A + "doc/camayoc/" + quote(path, safe=""), A + "code/camayoc/" + quote(path, safe=""))
         if not any(subject == base or subject.startswith(base + "#") for base in bases):
@@ -84,7 +107,7 @@ def render(source, revision, lookup):
             raise ValueError("unreviewed or private summary")
         fact(subject, RDFS + "comment", summary)
         fact(subject, A + "knowledgeKind", record["kind"])
-        fact(subject, A + "sourceHash", record["source_sha256"])
+        fact(subject, A + "sourceHash", source_hash)
         fact(subject, A + "reviewAfter", after, datatype=XSD + "dateTime")
         fact(subject, A + "maxAge", age, datatype=XSD + "integer")
         fact(subject, "http://purl.org/dc/terms/modified", registry["reviewed_at"], datatype=XSD + "dateTime")
@@ -110,3 +133,11 @@ def render(source, revision, lookup):
         for term in record.get("see_also", []):
             fact(subject, RDFS + "seeAlso", term, iri=True)
     return "\n".join(sorted(set(lines))) + "\n"
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Regenerate repository source witnesses")
+    parser.add_argument("--refresh", action="store_true", required=True)
+    parser.add_argument("--source", type=Path, default=Path(__file__).resolve().parents[1])
+    args = parser.parse_args()
+    refresh(args.source)

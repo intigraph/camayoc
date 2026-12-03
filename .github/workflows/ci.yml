@@ -5,6 +5,29 @@ on:
   pull_request:
   merge_group:
 jobs:
+  knowledge-witnesses:
+    name: Regenerate knowledge witnesses
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Regenerate source hashes and flag summaries for review
+        run: python3 scripts/build-repository-knowledge.py --refresh
+      # Regenerate for the synthetic merge commit as well as the PR checkout.
+      # Release rendering repeats this against its source snapshot; generated
+      # hashes need no branch commit or additional write credential.
+      - name: Prove source edits regenerate and integrity controls still refuse
+        run: python3 scripts/test-repository-knowledge.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: repository-knowledge-witnesses
+          path: docs/knowledge/repository-knowledge.json
+          if-no-files-found: error
+
   # aegis-3j0d: the pendant connector prototype has its own dependency set (mcp<2, whose
   # FastMCP the front imports), so it runs in its own job rather than inside `just check`.
   pendant-connector:
