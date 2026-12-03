@@ -835,17 +835,20 @@ def _search_memory(entity_name, text, filters, history, limit, client):
     names = list(entities) if entity_name == "all" else [entity_name]
     cap = limit if limit is not None else 50
     rows, seen, truncated = [], set(), False
+    # ROOT holds legacy directives; keep its search separate from the memory
+    # plane union so the store can use each scope's native search index.
     for name in names:
-        result = client.search(text, graphs=[quipu.ROOT_GRAPH, *planes.iris().values()],
-                               entity_type=to_iri(entities[name]["class"]), limit=cap + 1)
-        if not isinstance(result.get("results"), list):
-            raise quipu.QuipuError("search response has no results; recall completeness unknown")
-        truncated = truncated or bool(result.get("truncated")) or bool(result.get("has_more"))
-        for row in result["results"]:
-            iri = row.get("entity")
-            if iri and iri not in seen:
-                seen.add(iri)
-                rows.append({**row, "iri": iri, "kind": name})
+        for graphs in [[quipu.ROOT_GRAPH], list(planes.iris().values())]:
+            result = client.search(text, graphs=graphs,
+                                   entity_type=to_iri(entities[name]["class"]), limit=cap + 1)
+            if not isinstance(result.get("results"), list):
+                raise quipu.QuipuError("search response has no results; recall completeness unknown")
+            truncated = truncated or bool(result.get("truncated")) or bool(result.get("has_more"))
+            for row in result["results"]:
+                iri = row.get("entity")
+                if iri and iri not in seen:
+                    seen.add(iri)
+                    rows.append({**row, "iri": iri, "kind": name})
     rows.sort(key=lambda r: r.get("score", 0), reverse=True)
     count = len(rows)
     overflow = truncated or count > cap

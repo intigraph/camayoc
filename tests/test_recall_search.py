@@ -23,14 +23,15 @@ class RecallSearchTests(unittest.TestCase):
                 self.assertIn('2026-11-30 dinosaur names', out)
                 self.assertEqual('', err)
                 self.assertEqual('dinosaur names', search.call_args.args[0])
-                self.assertEqual([quipu.ROOT_GRAPH, *planes.iris().values()], search.call_args.kwargs['graphs'])
+                self.assertEqual([[quipu.ROOT_GRAPH], list(planes.iris().values())],
+                                 [c.kwargs["graphs"] for c in search.call_args_list])
                 self.assertTrue(search.call_args.kwargs['entity_type'].endswith('/Directive'))
 
     def test_entityless_search_only_queries_memory_types(self):
         for args in [('dinosaur names',), ('--query', 'dinosaur names')]:
             with patch.object(quipu.Client, 'search', return_value={'results': []}) as search:
                 self.assertEqual(0, self.run_cli(*args)[0])
-                self.assertEqual(5, search.call_count)
+                self.assertEqual(10, search.call_count)
                 self.assertEqual(5, len({c.kwargs['entity_type'] for c in search.call_args_list}))
 
     def test_search_request_uses_hybrid(self):
