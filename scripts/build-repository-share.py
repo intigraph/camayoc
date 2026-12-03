@@ -255,6 +255,17 @@ def verify_former_names(export):
     return len(linked)
 
 
+def load_jobs(source, binary, database, run):
+    jobs = runpy.run_path(str(Path(__file__).with_name("repository_jobs.py")))
+    jobs["inventory"](source)
+    pack = Path(source) / "packs/jobs"
+    shapes = pack / "vendor/recruitment-shapes.ttl"
+    run([binary, "validate", "--shapes", shapes, "--data", pack / "jobs.ttl"])
+    run([binary, "shapes", "load", "camayoc-jobs-recruitment", shapes, "--db", database])
+    run([binary, "knot", pack / "jobs.ttl", "--graph", jobs["GRAPH"], "--db", database])
+    register_queries(binary, database, jobs["queries"](source))
+
+
 def build(revision, source, tooling, binary, bobbin, output):
     repository = repository_identity()
     source, tooling, output = map(Path, (source, tooling, output))
@@ -372,6 +383,7 @@ batch_size = 64
     run([binary, "shapes", "load", "repository-knowledge", constraints, "--db", database])
     run([binary, "knot", knowledge, "--db", database])
     register_queries(binary, database, json.loads(queries.read_text()))
+    load_jobs(source, binary, database, run)
     query = (source / "queries/repository-share-camayoc.rq").read_text()
     stage = private / "share"
     run([binary, "share", "--construct", query, "--turtle", "--output", stage, "--db", database])
@@ -390,6 +402,13 @@ batch_size = 64
     ):
         raise ValueError("repository receiver did not admit a non-stub corpus")
     run([binary, "import", "promote", imported["share_id"], "--db", receiver])
+    (jobs_result,) = local_mcp(binary, receiver, [("quipu_query", {
+        "query": runpy.run_path(str(Path(__file__).with_name("repository_jobs.py")))["queries"](source)[0]["template"],
+        "verbose": True})])
+    kinds = {row["kind"]["value"] if isinstance(row["kind"], dict) else row["kind"]
+             for row in jobs_result.get("rows", [])}
+    if jobs_result.get("truncated") is not False or kinds != {"task", "review", "merge", "triage"}:
+        raise ValueError("jobs kinds missing after governed import")
     positive = run(
         [
             binary,
