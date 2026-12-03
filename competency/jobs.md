@@ -1,0 +1,14 @@
+# Jobs pack competency questions
+
+The offline source pack is [packs/jobs](../packs/jobs/README.md).
+These questions require the existing recruitment vocabulary; no new terms are minted.
+
+| Question | Query | Offline proof |
+|---|---|---|
+| Which jobs react to reason X, including CI red? | `packs/jobs/queries/by-reason.rq` | CI red returns task and triage; every allowed reason pair is covered. |
+| What definition does kind K resolve to, with harness, budgets and verdict? | `packs/jobs/queries/by-kind.rq` | Four AgentTypes return codex, 40 turns, 3600 seconds and the report shape. |
+| What did job X conclude on item Y? | `packs/jobs/queries/run-conclusion.rq` | Placeholder for aegis-8pg.3; this pack contains no runs and returns no conclusions. |
+
+Run `uv run --frozen --python 3.11 --group review python -m pytest tests/test_jobs_pack.py`.
+The tests also remove a budget, misroute a Reaction and supply an invalid verdict;
+each must fail SHACL validation.

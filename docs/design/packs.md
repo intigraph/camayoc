@@ -1,8 +1,10 @@
 # Design: packs and one front door
 
-**Status: accepted, not built (2026-11-28).** Nothing on this page is built
-unless a "today" column says so. The section on job definitions
-is proposed (2026-11-30) and is not yet accepted.
+**Status: S2 pack built (2026-12-03); other phases remain as stated below.**
+The offline [jobs source pack](../../packs/jobs/README.md) contains AgentTypes,
+disabled reason bindings, competency queries and pinned recruitment validation.
+Run/verdict ingress, certification, installation and runtime activation remain
+separate work; no live rollout is claimed.
 
 Camayoc promises a memory that is checked on the way in. That holds on a store
 someone has prepared by hand, and it does not hold for a person starting
@@ -221,6 +223,15 @@ recruited it), `iq:trackedBy` (the work item), `iq:repoRef`, `iq:prRef`,
 observed launch/end envelope and cost through Camayoc ingress. Camayoc owns validation and persistence semantics. Missing or failed
 run delivery stays durable for retry and UNKNOWN; it never manufactures a
 completed verdict.
+
+**Vocabulary update (2026-12-03):** The accepted Quechua recruitment profile
+(quechua #64/#66, v0.17.x) supersedes the `iq:` proposals in this historical
+section. The jobs pack uses `aegis:AgentType` (a `prov:Plan`), `harness`,
+`turnBudget`, `lifetimeSeconds`, `capabilityProfile`, `verdictShape`,
+`stepPerformer` and `assignsWorkflow`. A Reaction assigns a WorkflowDefinition
+whose Step names its AgentType; `schema:identifier` carries the reason.
+No Camayoc vocabulary is minted. The following proposal tables remain design
+history, not instructions to introduce properties.
 
 ### What Quechua needs
 

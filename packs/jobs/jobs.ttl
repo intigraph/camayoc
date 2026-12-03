@@ -1,0 +1,107 @@
+@prefix aegis: <http://aegis.gastown.local/ontology/> .
+@prefix jobs: <https://w3id.org/intigraph/camayoc/id/jobs/> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
+@prefix schema: <https://schema.org/> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+# Default codex recruitment snapshot; installing these records enables nothing.
+jobs:capabilities a sh:NodeShape ;
+    rdfs:comment "Descriptive profile reference only; grants no capabilities. Runtime admission remains external." .
+jobs:verdict a sh:NodeShape ;
+    sh:property [ sh:path aegis:outcome ; sh:minCount 1 ; sh:maxCount 1 ;
+        sh:in ( "approve" "request-changes" "merged" "blocked" "done" "failed" "enqueued" ) ] .
+
+jobs:task a aegis:AgentType, prov:Plan ;
+    schema:identifier "task" ; rdfs:label "Ephemeral task" ;
+    aegis:harness "codex" ; aegis:turnBudget "40"^^xsd:positiveInteger ;
+    aegis:lifetimeSeconds "3600"^^xsd:positiveInteger ;
+    aegis:capabilityProfile jobs:capabilities ; aegis:verdictShape jobs:verdict .
+jobs:task-workflow a aegis:WorkflowDefinition, prov:Plan ;
+    schema:identifier "st-ephemeral-task-v1" ;
+    aegis:hasStep jobs:task-step .
+jobs:task-step a aegis:Step ; aegis:stepPerformer jobs:task .
+
+jobs:review a aegis:AgentType, prov:Plan ;
+    schema:identifier "review" ; rdfs:label "Ephemeral review" ;
+    aegis:harness "codex" ; aegis:turnBudget "40"^^xsd:positiveInteger ;
+    aegis:lifetimeSeconds "3600"^^xsd:positiveInteger ;
+    aegis:capabilityProfile jobs:capabilities ; aegis:verdictShape jobs:verdict .
+jobs:review-workflow a aegis:WorkflowDefinition, prov:Plan ;
+    schema:identifier "st-ephemeral-review-v1" ;
+    aegis:hasStep jobs:review-step .
+jobs:review-step a aegis:Step ; aegis:stepPerformer jobs:review .
+
+jobs:merge a aegis:AgentType, prov:Plan ;
+    schema:identifier "merge" ; rdfs:label "Ephemeral merge" ;
+    aegis:harness "codex" ; aegis:turnBudget "40"^^xsd:positiveInteger ;
+    aegis:lifetimeSeconds "3600"^^xsd:positiveInteger ;
+    aegis:capabilityProfile jobs:capabilities ; aegis:verdictShape jobs:verdict .
+jobs:merge-workflow a aegis:WorkflowDefinition, prov:Plan ;
+    schema:identifier "jobs-merge-v1" ;
+    aegis:hasStep jobs:merge-step .
+jobs:merge-step a aegis:Step ; aegis:stepPerformer jobs:merge .
+
+jobs:triage a aegis:AgentType, prov:Plan ;
+    schema:identifier "triage" ; rdfs:label "Ephemeral triage" ;
+    aegis:harness "codex" ; aegis:turnBudget "40"^^xsd:positiveInteger ;
+    aegis:lifetimeSeconds "3600"^^xsd:positiveInteger ;
+    aegis:capabilityProfile jobs:capabilities ; aegis:verdictShape jobs:verdict .
+jobs:triage-workflow a aegis:WorkflowDefinition, prov:Plan ;
+    schema:identifier "jobs-triage-v1" ;
+    aegis:hasStep jobs:triage-step .
+jobs:triage-step a aegis:Step ; aegis:stepPerformer jobs:triage .
+
+# merge and triage have no dedicated NAMES entry; the legacy resolver defaults to task.
+# Pack workflow identities for them are descriptive, not admitted Shuttle definitions.
+
+jobs:new-head-unreviewed-review a aegis:Reaction, prov:Plan ;
+    schema:identifier "new-head-unreviewed" ;
+    rdfs:label "new-head-unreviewed recruits review" ;
+    aegis:enabled false ; aegis:assignsWorkflow jobs:review-workflow .
+
+jobs:changes-requested-task a aegis:Reaction, prov:Plan ;
+    schema:identifier "changes-requested" ;
+    rdfs:label "changes-requested recruits task" ;
+    aegis:enabled false ; aegis:assignsWorkflow jobs:task-workflow .
+
+jobs:ci-red-task a aegis:Reaction, prov:Plan ;
+    schema:identifier "ci-red" ;
+    rdfs:label "ci-red recruits task" ;
+    aegis:enabled false ; aegis:assignsWorkflow jobs:task-workflow .
+
+jobs:pr-old-triage a aegis:Reaction, prov:Plan ;
+    schema:identifier "pr-old" ;
+    rdfs:label "pr-old recruits triage" ;
+    aegis:enabled false ; aegis:assignsWorkflow jobs:triage-workflow .
+
+jobs:pr-dirty-triage a aegis:Reaction, prov:Plan ;
+    schema:identifier "pr-dirty" ;
+    rdfs:label "pr-dirty recruits triage" ;
+    aegis:enabled false ; aegis:assignsWorkflow jobs:triage-workflow .
+
+jobs:pr-blocked-triage a aegis:Reaction, prov:Plan ;
+    schema:identifier "pr-blocked" ;
+    rdfs:label "pr-blocked recruits triage" ;
+    aegis:enabled false ; aegis:assignsWorkflow jobs:triage-workflow .
+
+jobs:ci-red-triage a aegis:Reaction, prov:Plan ;
+    schema:identifier "ci-red" ;
+    rdfs:label "ci-red recruits triage" ;
+    aegis:enabled false ; aegis:assignsWorkflow jobs:triage-workflow .
+
+jobs:green-and-approved-merge a aegis:Reaction, prov:Plan ;
+    schema:identifier "green-and-approved" ;
+    rdfs:label "green-and-approved recruits merge" ;
+    aegis:enabled false ; aegis:assignsWorkflow jobs:merge-workflow .
+
+jobs:review-satisfied-auto-merge a aegis:Reaction, prov:Plan ;
+    schema:identifier "review-satisfied" ;
+    rdfs:label "review-satisfied recruits merge" ;
+    aegis:enabled false ; aegis:assignsWorkflow jobs:merge-workflow .
+
+jobs:main-red-main-task a aegis:Reaction, prov:Plan ;
+    schema:identifier "main-red" ;
+    rdfs:label "main-red recruits task" ;
+    aegis:enabled false ; aegis:assignsWorkflow jobs:task-workflow .
