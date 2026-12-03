@@ -114,7 +114,8 @@ def build_parser() -> argparse.ArgumentParser:
     pro.add_argument("--pending", action="store_true", help="list blocked captures with the cy call that finishes each")
     pro.add_argument("--event", action="store_true", help="chaski command sink: one event JSON on stdin")
     pro.add_argument("--json", action="store_true")
-    sub.add_parser("mcp", help="serve the generated record_*/recall_* MCP tools on stdio")
+    mcp_parser = sub.add_parser("mcp", help="serve memory tools; create a private local store unless QUIPU_SERVER is set")
+    mcp_parser.add_argument("--data-dir", help="private local store directory (or CAMAYOC_DATA_DIR)")
 
     hook = sub.add_parser("hook", help="harness hooks (installed by tambo; off unless wired)")
     hook_sub = hook.add_subparsers(dest="hook_name", metavar="<hook>")
@@ -194,7 +195,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "mcp":
         from . import mcp
-        return mcp.serve()
+        return mcp.serve(data_dir=args.data_dir)
     if args.command == "hook":
         if args.hook_name == "memory-redirect":
             from . import memory_redirect

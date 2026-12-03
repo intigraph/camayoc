@@ -9,7 +9,7 @@ from camayoc_cli import local_graph as adapter
 
 class InterfaceRuntime(unittest.TestCase):
     def test_python310_refuses_interface_without_breaking_memory_cli(self):
-        with patch.object(interfaces, 'tomllib', None), patch.object(adapter, 'run') as run:
+        with patch.object(interfaces, 'tomllib', None), patch.object(adapter, 'run') as run, patch.object(interfaces, 'enabled', return_value={'job'}):
             with patch('sys.stderr', new_callable=io.StringIO) as out:
                 code = cli.main(['job', 'list', 'recruiter'])
             self.assertEqual(2, code)

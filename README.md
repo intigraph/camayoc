@@ -44,6 +44,9 @@ The full case, and how Camayoc compares with the alternatives:
 
 ## Install
 
+For Claude Desktop or Claude Code with a private database created on first use,
+follow [Private local memory for Claude](docs/local-memory.md).
+
 The memory CLI needs Python 3.10 or newer and
 [uv](https://docs.astral.sh/uv/):
 

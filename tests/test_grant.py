@@ -18,6 +18,10 @@ class GrantTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.path = Path(self.tmp.name) / 'grant.json'
+        folder = Path(self.tmp.name) / '.config/camayoc/interfaces'
+        folder.mkdir(parents=True)
+        for name in ('home', 'job'):
+            (folder / (name + '.toml')).write_text('')
         self.record = dict(schema='st-grant/v0', mode='observe', signed=False,
                            item='fixture', job='worker', principal='worker',
                            resolved_at=datetime.now(timezone.utc).isoformat(),
@@ -27,7 +31,7 @@ class GrantTests(unittest.TestCase):
                                      dict(name='job.show', bound={'id': 'recruiter-fixture'}, limits={}),
                                      dict(name='home.volume', bound={}, limits={'level': {'max': '50'}})],
                            removed=[dict(name='home.stop', reason='ambiguous-bind')], knowledge=[])
-        self.env = patch.dict(os.environ, {'CAMAYOC_GRANT': str(self.path)})
+        self.env = patch.dict(os.environ, {'CAMAYOC_GRANT': str(self.path), 'HOME': self.tmp.name})
         self.env.start()
         self.addCleanup(self.env.stop)
         self.write()

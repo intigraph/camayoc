@@ -20,7 +20,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from camayoc_cli import cli, definitions  # noqa: E402
+from camayoc_cli import cli, definitions, interfaces as interface_runtime  # noqa: E402
 
 DEFS = definitions.load()["entities"]
 SKILLS = {"claude": ROOT / "skills/camayoc-memory/SKILL.md",
@@ -57,7 +57,8 @@ class SurfaceAgreementTests(unittest.TestCase):
     def test_mcp_server_serves_the_generated_list(self):
         generated = json.loads((ROOT / "camayoc_cli/data/mcp-tools.json").read_text())["tools"]
         interfaces = json.loads((ROOT / "camayoc_cli/data/interface-mcp-tools.json").read_text())["tools"]
-        self.assertEqual([t["name"] for t in generated + interfaces], list(self.tools))
+        self.assertEqual([t["name"] for t in generated + [t for t in interfaces
+            if t['name'].split('_')[0] in interface_runtime.enabled()]], list(self.tools))
         self.assertEqual("camayoc-memory", self.init["serverInfo"]["name"])
         self.assertIn("tools", self.init["capabilities"])
 
