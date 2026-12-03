@@ -717,9 +717,16 @@ def render(template: str, params: list[dict], values: dict) -> str:
 
 
 def recall(entity_name: str, filters: dict, *, history: str | None = None,
-           client: quipu.Client | None = None) -> Outcome:
+           client: quipu.Client | None = None, query: str | None = None,
+           limit: int | None = None) -> Outcome:
     try:
-        return _recall(entity_name, filters, history=history, client=client)
+        if limit is not None and limit < 1:
+            return Outcome(2, ["Not recalled: limit must be positive."])
+        if query is not None:
+            return _search_memory(entity_name, query, filters, history, limit, client or quipu.Client(timeout=60.0))
+        if entity_name == "all":
+            return Outcome(2, ["Not recalled: supply a text query to search all memory entities."])
+        return _recall(entity_name, filters, history=history, client=client, limit=limit)
     except BadInput as exc:
         return Outcome(2, [f"Not recalled: {_shown(exc.args[0] if exc.args else '')} is not an entity IRI, "
                            "local name or key path."])
@@ -727,15 +734,18 @@ def recall(entity_name: str, filters: dict, *, history: str | None = None,
 
 def _ask(client: quipu.Client, query: dict, values: dict) -> list:
     try:
-        return client.ask(query["name"], values).get("rows", [])
+        result = client.ask(query["name"], values)
+        if result.get("truncated"):
+            raise quipu.QuipuError(f"Recall truncated: {result.get('count', len(result.get('rows', [])))} returned matches; narrow the filters or give --limit")
+        return result.get("rows", [])
     except quipu.QuipuError as exc:
         if isinstance(exc, quipu.Unreachable) or "unknown" not in str(exc).lower() and "not found" not in str(exc).lower():
             raise
-        return client.query(render(query["template"], query["params"], values))
+        return client.query(render(query["template"], query["params"], values), require_complete=True)
 
 
 def _recall(entity_name: str, filters: dict, *, history: str | None = None,
-            client: quipu.Client | None = None) -> Outcome:
+            client: quipu.Client | None = None, limit: int | None = None) -> Outcome:
     defs = definitions.load()
     entity = defs["entities"][entity_name]
     queries = entity["recall"]
@@ -787,17 +797,22 @@ def _recall(entity_name: str, filters: dict, *, history: str | None = None,
     if history and key.startswith(instance_base()) and len(instance_bases()) > 1:
         path = key[len(instance_base()):]
         variants = [{**values, "key": base + path} for base in instance_bases()]
+    if limit is not None:
+        query = {**query, "template": query["template"].replace("LIMIT 51", f"LIMIT {limit + 1}")}
     rows, seen = [], set()
     for vals in variants:
-        for r in _ask(client, query, vals):
+        for r in (client.query(render(query["template"], query["params"], vals))
+                  if limit is not None else _ask(client, query, vals)):
             r = {k: quipu.value(v) for k, v in r.items()}
             if r.get("iri") not in seen:
                 seen.add(r.get("iri"))
                 rows.append(r)
     if len(variants) > 1:
         rows.sort(key=lambda r: r.get("recordedAt", ""), reverse=True)
-    overflow = len(rows) > 50
-    rows = rows[:50]
+    cap = limit if limit is not None else 50
+    overflow = len(rows) > cap
+    count = len(rows)
+    rows = rows[:cap]
     lines = []
     for r in rows:
         date = r.get("recordedAt", "")[:10]
@@ -805,6 +820,42 @@ def _recall(entity_name: str, filters: dict, *, history: str | None = None,
         lines.append(f"[{r.get('kind', entity_name)}] {text} ({r.get('sourceKind', '')}, {date}) {r.get('iri', '')}")
     if not rows:
         lines.append(f"no current {entity_name} records match")
-    if overflow:
-        lines.append("more than 50 matches; narrow the filters")
-    return Outcome(0, lines, {"query": query["name"], "rows": rows, "overflow": overflow})
+    warning = f"Recall truncated: at least {count} matches; showing {len(rows)}. Narrow the query or give --limit."
+    return Outcome(1 if overflow and limit is None else 0, lines,
+                   {"query": query["name"], "rows": rows, "overflow": overflow, "warning": warning})
+
+
+def _search_memory(entity_name, text, filters, history, limit, client):
+    """Search indexed memory text, scoped by registered planes and memory type."""
+    if history or any(v for v in filters.values()):
+        return Outcome(2, ["Not recalled: text search cannot be combined with history or field filters."])
+    if not text.strip():
+        return Outcome(2, ["Not recalled: query must not be empty."])
+    entities = definitions.load()["entities"]
+    names = list(entities) if entity_name == "all" else [entity_name]
+    cap = limit if limit is not None else 50
+    rows, seen, truncated = [], set(), False
+    # ROOT holds legacy directives; keep its search separate from the memory
+    # plane union so the store can use each scope's native search index.
+    for name in names:
+        for graphs in [[quipu.ROOT_GRAPH], list(planes.iris().values())]:
+            result = client.search(text, graphs=graphs,
+                                   entity_type=to_iri(entities[name]["class"]), limit=cap + 1)
+            if not isinstance(result.get("results"), list):
+                raise quipu.QuipuError("search response has no results; recall completeness unknown")
+            truncated = truncated or bool(result.get("truncated")) or bool(result.get("has_more"))
+            for row in result["results"]:
+                iri = row.get("entity")
+                if iri and iri not in seen:
+                    seen.add(iri)
+                    rows.append({**row, "iri": iri, "kind": name})
+    rows.sort(key=lambda r: r.get("score", 0), reverse=True)
+    count = len(rows)
+    overflow = truncated or count > cap
+    rows = rows[:cap]
+    warning = f"Recall truncated: at least {count} matches; showing {len(rows)}. Narrow the query or give --limit."
+    lines = [f"[{r['kind']}] {r.get('text', '')} {r['iri']}" for r in rows]
+    if not rows:
+        lines = ["no indexed memory records match (search coverage is bounded)"]
+    return Outcome(1 if overflow and limit is None else 0, lines,
+                   {"query": text, "rows": rows, "overflow": overflow, "warning": warning})

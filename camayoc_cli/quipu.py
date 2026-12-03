@@ -20,7 +20,7 @@ from pathlib import Path
 
 DEFAULT_SERVER = "http://localhost:3030"
 ROOT_GRAPH = "urn:quipu:graph:root"
-READ_PATHS = {"/query", "/ask", "/resolve", "/health"}
+READ_PATHS = {"/query", "/ask", "/resolve", "/health", "/search"}
 _UNSAFE = re.compile(r"[^\x21-\x7e ]")
 
 
@@ -195,6 +195,9 @@ class Client:
 
     def ask(self, name: str, params: dict) -> dict:
         return self._request("/ask", {"name": name, "params": params})
+
+    def search(self, query: str, **scope) -> dict:
+        return self._request("/search", {"query": query, "mode": "hybrid", **scope})
 
     def resolve(self, name: str, top_k: int = 3) -> list[dict]:
         try:

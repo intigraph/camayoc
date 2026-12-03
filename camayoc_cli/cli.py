@@ -43,6 +43,11 @@ def build_parser() -> argparse.ArgumentParser:
     rec_sub = rec.add_subparsers(dest="entity", metavar="<entity>")
     rcl = sub.add_parser("recall", help="recall current entities (stored queries)")
     rcl_sub = rcl.add_subparsers(dest="entity", metavar="<entity>")
+    all_recall = rcl_sub.add_parser("all", help="search all memory entity types")
+    all_recall.add_argument("text", nargs="?")
+    all_recall.add_argument("--query")
+    all_recall.add_argument("--limit", type=int)
+    all_recall.add_argument("--json", action="store_true")
     for name, entity in sorted(defs["entities"].items()):
         p = rec_sub.add_parser(name, help=entity["summary"], description=entity["summary"],
                                epilog=memory.example_line(entity),
@@ -57,6 +62,9 @@ def build_parser() -> argparse.ArgumentParser:
 
         q = rcl_sub.add_parser(name, help=entity["recall"][0]["summary"],
                                description=" ".join(r["summary"] for r in entity["recall"]))
+        q.add_argument("text", nargs="?", help="free-text hybrid search")
+        q.add_argument("--query", help="free-text hybrid search")
+        q.add_argument("--limit", type=int, help="explicit result cap; acknowledge partial results")
         seen = set()
         by_name = {f["name"]: f for f in entity["fields"]}
         for r in entity["recall"]:
@@ -151,7 +159,7 @@ def _emit(out: memory.Outcome, as_json: bool) -> int:
     if as_json:
         print(json.dumps({"code": out.code, "lines": out.lines, **out.data}, indent=2, sort_keys=True))
     else:
-        stream = sys.stdout if out.code == 0 else sys.stderr
+        stream = sys.stdout if out.code == 0 or out.data.get("overflow") else sys.stderr
         for line in out.lines:
             print(line, file=stream)
     return out.code
@@ -159,6 +167,10 @@ def _emit(out: memory.Outcome, as_json: bool) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     ap = build_parser()
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "recall" and len(argv) > 1:
+        if argv[1] not in {*definitions.load()["entities"], "all", "-h", "--help"}:
+            argv.insert(1, "all")
     args = ap.parse_args(argv)
     if args.command is None:
         ap.print_help()
@@ -236,9 +248,19 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "recall":
             if not args.entity:
                 ap.parse_args(["recall", "--help"])
-            entity = definitions.load()["entities"][args.entity]
+            if args.limit is not None and args.limit < 1:
+                ap.error("--limit must be positive")
+            if args.text is not None and args.query is not None:
+                ap.error("use positional text or --query, not both")
+            text = args.query if args.query is not None else args.text
+            if text is not None and not text.strip():
+                ap.error("query must not be empty")
+            entity = definitions.load()["entities"].get(args.entity, {"recall": []})
             filters = {f: getattr(args, f, None) for r in entity["recall"] for f in r.get("filters", [])}
-            out = memory.recall(args.entity, filters, history=getattr(args, "history", None))
+            out = memory.recall(args.entity, filters, history=getattr(args, "history", None),
+                                query=text, limit=args.limit)
+            if out.data.get("overflow"):
+                print(out.data["warning"], file=sys.stderr)
             return _emit(out, args.json)
         if args.command == "entity":
             if args.entity_command != "add":
