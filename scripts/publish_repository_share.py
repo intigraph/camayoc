@@ -19,7 +19,9 @@ repository_identity = runpy.run_path(str(Path(__file__).with_name("repository_id
 
 # Native Quipu transport rejects extra raw source members. Jobs use export,
 # shapes and queries; their exact source inventory lives in the producer proof.
-jobs_inventory = runpy.run_path(str(Path(__file__).with_name("repository_jobs.py")))["inventory"]
+jobs_source = runpy.run_path(str(Path(__file__).with_name("repository_jobs.py")))
+jobs_inventory = jobs_source["inventory"]
+JOBS_FILES = jobs_source["FILES"]
 
 MEMBERS = {"export.nt", "export.ttl", "payload.nq", "manifest.json", "manifest.ttl", "shapes.ttl", "queries.ttl"}
 

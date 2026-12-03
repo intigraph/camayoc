@@ -66,14 +66,18 @@ The existing repository pendant carries jobs in native Quipu members:
 and complete verdict lists; `shapes.ttl` carries the vendored recruitment shapes;
 `queries.ttl` carries `camayoc_jobs_by_kind` and
 `camayoc_jobs_run_conclusion`. The latter remains provisional and returns no
-runs until run ingress exists. Both queries have no required parameters; the
+runs until run ingress exists. AgentTypes and their profiles live in the named
+graph `urn:camayoc:jobs-source`.
+Consumers using `quipu.query` must scope their query to that graph, or use the
+carried by-kind stored query. A default-scope read does not establish these facts.
+Both queries have no required parameters; the
 by-kind query enumerates kinds, and callers can filter its result.
 
 The producer receipt pins the pack version and SHA-256 of `manifest.json`,
 `jobs.ttl`, the vendored shapes and both query source files, plus every native
 share member. Hosted verification compares that source inventory with the exact
-release checkout and checks the member digests. Raw source files are not extra
-archive members: Quipu's native archive reader rejects undeclared members.
+release revision from Git and checks the member digests. Raw source files are
+not extra archive members: Quipu's native archive reader rejects undeclared members.
 This preserves its existing manifest, scrub, certification and import gates.
 The producer also imports into a private receiver and checks all four kinds.
 

@@ -74,6 +74,21 @@ def verify_repository_identity(delivered, expected):
             raise ValueError("repository/source/tag/provenance mismatch: repository id or alias changed")
 
 
+def release_jobs_inventory(revision):
+    """Read jobs inputs from the requested commit, independently of checkout bytes."""
+    source = Path(__file__).resolve().parents[1]
+    with tempfile.TemporaryDirectory(prefix="verify-jobs-source-") as temp:
+        pack = Path(temp) / "packs/jobs"
+        for name in publisher.JOBS_FILES:
+            target = pack / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(subprocess.run(
+                ["git", "-C", str(source), "show", revision + ":packs/jobs/" + name],
+                check=True, capture_output=True,
+            ).stdout)
+        return publisher.jobs_inventory(Path(temp))
+
+
 def verify(folder, tag, revision):
     if not re.fullmatch(r"v\d+\.\d+\.\d+(?:[.-][A-Za-z0-9.-]+)?", tag) or not re.fullmatch("[0-9a-f]{40}", revision):
         raise ValueError("invalid release identity")
@@ -110,7 +125,7 @@ def verify(folder, tag, revision):
             for member in members:
                 (stage / member.name).write_bytes(tar.extractfile(member).read())
         publisher.check_share(stage)
-        if proof.get("jobs_pack") != publisher.jobs_inventory(Path(__file__).resolve().parents[1]):
+        if proof.get("jobs_pack") != release_jobs_inventory(revision):
             raise ValueError("jobs source inventory mismatch")
         if proof.get("member_sha256") != {p.name: publisher.digest(p) for p in stage.iterdir()}:
             raise ValueError("share member digest mismatch")

@@ -30,6 +30,7 @@ def inventory(source):
 def queries(source):
     inventory(source)
     return [{"name": "camayoc_jobs_" + Path(name).stem.replace("-", "_"),
-             "description": "Jobs pack: " + Path(name).stem,
+             "description": "Jobs pack: " + Path(name).stem
+             + (" (provisional until run ingress exists)" if Path(name).stem == "run-conclusion" else ""),
              "template": (Path(source) / "packs/jobs" / name).read_text(),
              "params": []} for name in FILES[3:]]

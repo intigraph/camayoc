@@ -31,6 +31,51 @@ publisher = load("publisher_test", ROOT / "publish_repository_share.py")
 verifier = load("verifier_test", ROOT / "verify-repository-share.py")
 
 
+class ReleaseInventory(unittest.TestCase):
+    def test_tagged_inventory_wins_over_different_verifier_checkout(self):
+        import shutil
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp)
+            shutil.copytree(ROOT.parent / "packs/jobs", source / "packs/jobs")
+            def git(*args):
+                return subprocess.run(["git", "-C", str(source), *args],
+                                      check=True, capture_output=True, text=True).stdout.strip()
+            git("init")
+            git("add", "packs/jobs")
+            git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.org",
+                "commit", "-m", "fixture")
+            revision = git("rev-parse", "HEAD")
+            expected = publisher.jobs_inventory(source)
+            manifest = source / "packs/jobs/manifest.json"
+            data = json.loads(manifest.read_text())
+            data["version"] = "different-checkout"
+            manifest.write_text(json.dumps(data))
+            checkout_inventory = publisher.jobs_inventory(source)
+            self.assertNotEqual(expected, checkout_inventory)
+            with patch.object(verifier, "__file__", str(source / "scripts/verify-repository-share.py")):
+                self.assertEqual(verifier.release_jobs_inventory(revision), expected)
+                self.assertNotEqual(verifier.release_jobs_inventory(revision), checkout_inventory)
+                self.root = source
+                self.stage = source / "stage"
+                self.stage.mkdir()
+                recipe = {"model": "model.onnx", "model_sha256": "a" * 64,
+                          "tokenizer_sha256": "b" * 64, "dimension": 384}
+                (self.stage / "manifest.json").write_text(json.dumps({"embedding": recipe}))
+                for name in ("export.nt", "manifest.ttl", "shapes.ttl", "queries.ttl"):
+                    (self.stage / name).write_text("# synthetic fixture only\n")
+                self.archive = source / "camayoc-v1.2.3-repository.pendant.tar.gz"
+                self.revision = revision
+                Publication.prepare(self)
+                with patch.dict(os.environ, {"GITHUB_REPOSITORY": "intigraph/camayoc"}):
+                    verifier.verify(source, "v1.2.3", revision)
+                    self.proof["jobs_pack"] = checkout_inventory
+                    self.proof_path.write_text(json.dumps(self.proof))
+                    with self.assertRaisesRegex(ValueError, "jobs source inventory"):
+                        verifier.verify(source, "v1.2.3", revision)
+                with self.assertRaises(subprocess.CalledProcessError):
+                    verifier.release_jobs_inventory("0" * 40)
+
+
 class Publication(unittest.TestCase):
     def setUp(self):
         environment = patch.dict(os.environ, {"GITHUB_REPOSITORY": "intigraph/camayoc"})
@@ -40,6 +85,10 @@ class Publication(unittest.TestCase):
             verifier.subprocess, "run",
             return_value=SimpleNamespace(stdout=json.dumps({"id": 1324782492, "full_name": "intigraph/camayoc"})),
         )
+        inventory_patch = patch.object(verifier, "release_jobs_inventory",
+                                       return_value=publisher.jobs_inventory(ROOT.parent))
+        inventory_patch.start()
+        self.addCleanup(inventory_patch.stop)
         self.identity_api = identity_patch.start()
         self.addCleanup(identity_patch.stop)
         self.temp = tempfile.TemporaryDirectory()
@@ -110,6 +159,8 @@ class Publication(unittest.TestCase):
 
         with patch.object(builder, "register_queries", side_effect=lambda b, d, q: definitions.extend(q)):
             builder.load_jobs(ROOT.parent, "fixture-engine", "fixture-db", engine)
+        provisional = next(d for d in definitions if d["name"] == "camayoc_jobs_run_conclusion")
+        self.assertIn("provisional", provisional["description"])
         query = (ROOT.parent / "queries/repository-share-camayoc.rq").read_text()
         exported = data.query(query).graph
         source = Graph().parse(ROOT.parent / "packs/jobs/jobs.ttl")
