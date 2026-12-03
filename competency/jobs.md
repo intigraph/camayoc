@@ -3,6 +3,14 @@
 The offline source pack is [packs/jobs](../packs/jobs/README.md).
 These questions require the existing recruitment vocabulary; no new terms are minted.
 
+## Questions
+
+1. Which jobs react to `<reason>`, including CI red?
+2. What definition does kind `<kind>` resolve to, with harness, budgets and verdict?
+3. What did job `<job>` conclude on item `<item>`?
+
+## Query coverage
+
 | Question | Query | Offline proof |
 |---|---|---|
 | Which jobs react to reason X, including CI red? | `packs/jobs/queries/by-reason.rq` | CI red returns task and triage; every allowed reason pair is covered. |
