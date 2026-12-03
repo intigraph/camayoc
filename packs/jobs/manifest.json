@@ -22,8 +22,10 @@
         "shantytown/job_run_compat.py",
         "shantytown/pr_events.py",
         "shantytown/config.py",
-        "shantytown/ephemeral.py"
-      ]
+        "shantytown/ephemeral.py",
+        "shantytown/agent_types.py"
+      ],
+      "effective_bounds_source": "https://github.com/intigraph/camayoc/pull/331#issuecomment-7379451921"
     },
     "quechua": {
       "commit": "d3e7e969edf92bc69fd0bd72ba8e9d2b7074b778",

@@ -132,7 +132,10 @@ vocabulary as one reviewed bundle.
 
 ## Job definitions as shared data
 
-**Status: proposed (2026-11-30), aegis-8pg S0. Not built.**
+**Status: S2 pack built (2026-12-03); broader runtime design remains proposed.**
+The [jobs source pack](../../packs/jobs/README.md) uses canonical Shantytown
+AgentTypes, effective bootstrap bounds and published workflow name/version
+references. The historical proposal below does not describe runtime activation.
 
 Stiwi, 2026-11-30 (verbatim): "we need to be thoughtful about where these
 boundaries are, especially I feel like these specific job definitions, like

@@ -20,18 +20,38 @@ reason-binding predicate is needed. CI red permits task and triage; main-red
 recruits task. Auto-merge is the merge AgentType, with its distinct
 `review-satisfied` reason retained. `green-and-approved` retains legacy merge.
 
-Shantytown's NAMES registry has dedicated task and review identities only
-(plus code-change, outside this ephemeral-kind slice). Merge and triage use
-pack-local descriptive workflow identities; the legacy resolver falls back to
-task for them. These records do not assert admitted Shuttle state machines.
-`job_run_compat.py` is the pinned source for that legacy lifecycle distinction.
+AgentTypes use Shantytown's existing `st:review` identity and the same `st:<kind>`
+pattern for task, merge and triage. Review retains `st:review-kit` and
+`st:review-verdict` from `shantytown/agent_types.py`. The verdict shape validates
+a literal string with the seven legacy report words, not a report envelope.
+The capability profile grants nothing; run envelopes belong to run ingress.
 
-Budgets are source defaults: 40 turns and 60 minutes, converted to 3600 seconds.
-Per-job and repository deployment overrides are not captured as universal facts.
-Codex is the requested harness profile; runtime harness selection remains a
-deployment decision. The capability profile is descriptive and grants nothing.
-All kinds share the seven legacy report verdict words. The report shape checks
-an outcome; run envelopes and required delivery fields belong to the sibling run-ingress slice.
+Workflow references resolve by published `schema:identifier` and `schema:version`
+(`1`): review uses `st-ephemeral-review-v1`; task, merge and triage use
+`st-ephemeral-task-v1`, exactly as `job_definitions.py` resolves them today.
+Kind-specific reference nodes retain the selected step performer so sharing a
+published lifecycle does not introduce extra reason-to-kind pairs. These nodes
+are references, not new published definitions or copies of their state machines.
+Dedicated merge/triage workflows require updating these references when published.
+
+Bootstrap defaults snapshot the effective global operator bounds reviewed on
+2026-12-03:
+
+| kind | harness | turns | lifetime (seconds) |
+|---|---|---|---|
+| task | codex | 40 | 5400 |
+| review | codex | 40 | 3600 |
+| merge (including auto-merge) | codex | 2 | 2400 |
+| triage | codex | 40 | 3600 |
+
+Shantytown's operator bounds win at launch, including per-kind and repository
+overrides. The shape requires both bounds, so these are bootstrap defaults,
+not universal ceilings or permission to override deployment policy. The class
+fallbacks (`config.py:154-155`) are 40/3600; effective task and merge values above
+include operator configuration, as confirmed in the upstream review linked in
+the manifest. Repository-specific overrides are deliberately excluded.
+Codex is the requested harness profile; runtime selection remains a deployment
+decision.
 
 See [competency questions](../../competency/jobs.md). Bind `reason` or `kind`
 using SPARQL initial bindings. For `auto-merge`, query the canonical kind `merge`.
