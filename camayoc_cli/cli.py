@@ -116,6 +116,7 @@ def build_parser() -> argparse.ArgumentParser:
     pro.add_argument("--json", action="store_true")
     mcp_parser = sub.add_parser("mcp", help="serve memory tools; create a private local store unless QUIPU_SERVER is set")
     mcp_parser.add_argument("--data-dir", help="private local store directory (or CAMAYOC_DATA_DIR)")
+    sub.add_parser("desktop-mcp", help="serve private bundled Claude Desktop memory")
 
     hook = sub.add_parser("hook", help="harness hooks (installed by tambo; off unless wired)")
     hook_sub = hook.add_subparsers(dest="hook_name", metavar="<hook>")
@@ -193,6 +194,9 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:  # hook failures must never block the harness
             print("camayoc: offline replay unavailable; backlog unconfirmed", file=sys.stderr)
         return 0
+    if args.command == "desktop-mcp":
+        from . import desktop
+        return desktop.main()
     if args.command == "mcp":
         from . import mcp
         return mcp.serve(data_dir=args.data_dir)

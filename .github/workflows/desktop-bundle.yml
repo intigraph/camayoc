@@ -1,0 +1,83 @@
+name: Desktop bundle proof
+
+on:
+  pull_request:
+    paths:
+      - 'camayoc_cli/**'
+      - 'scripts/*desktop_bundle.py'
+      - '.github/workflows/desktop-bundle.yml'
+      - '.github/workflows/release.yml'
+      - 'pyproject.toml'
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  bundle:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-14
+            arch: arm64
+            target: aarch64-apple-darwin
+            sha256: 1951c1bb1637b91806ea90db142e6363da9465e3c638e711fad661981b4c5cda
+          - runner: macos-15-intel
+            arch: x64
+            target: x86_64-apple-darwin
+            sha256: 5f2d6748de3d92ca1f880c6e2912fdb4f423398e8c0e7fe8b9d6a01ba4af39fc
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.sha || inputs.tag }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Freeze cy with its packaged memory resources
+        run: |
+          python -m pip install pyinstaller==6.17.0 .
+          python -m PyInstaller --noconfirm --clean --name cy --paths . --collect-all camayoc_cli camayoc_cli/__main__.py
+      - name: Fetch pinned native store
+        env:
+          TARGET: ${{ matrix.target }}
+          SHA256: ${{ matrix.sha256 }}
+        run: |
+          set -euo pipefail
+          asset="quipu-quipu-ai-v0.14.1-${TARGET}.tar.gz"
+          curl -fsSL --retry 3 -o quipu.tar.gz "https://github.com/intigraph/quipu/releases/download/quipu-ai-v0.14.1/$asset"
+          echo "$SHA256  quipu.tar.gz" | shasum -a 256 -c -
+          mkdir native
+          tar -xzf quipu.tar.gz -C native --strip-components=1
+          file native/quipu-server
+          if [ "$TARGET" = aarch64-apple-darwin ]; then
+            native_arch=arm64
+          else
+            native_arch=x86_64
+          fi
+          lipo -verify_arch "$native_arch" dist/cy/cy
+          lipo -verify_arch "$native_arch" native/quipu-server
+      - name: Validate, pack and prove manifest launch in clean HOME
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          python scripts/build_desktop_bundle.py --cy-dir dist/cy --quipu-server native/quipu-server --arch "$ARCH" --output bundles
+          python scripts/smoke_desktop_bundle.py bundles/*.mcpb
+          cd bundles
+          shasum -a 256 *.mcpb > "desktop-${ARCH}.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.arch }}
+          path: |
+            bundles/*.mcpb
+            bundles/*.sha256
+          if-no-files-found: error
