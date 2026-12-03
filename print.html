@@ -4490,9 +4490,11 @@ competency question have a stored query that answers it — and stays with
 its pre-Jev name (camayoc-b6h) because other tools read it; read it as "how
 well the asked question maps".</p>
 <div style="break-before: page; page-break-before: always;"></div><h1 id="design-packs-and-one-front-door"><a class="header" href="#design-packs-and-one-front-door">Design: packs and one front door</a></h1>
-<p><strong>Status: accepted, not built (2026-11-28).</strong> Nothing on this page is built
-unless a "today" column says so. The section on job definitions
-is proposed (2026-11-30) and is not yet accepted.</p>
+<p><strong>Status: S2 pack built (2026-12-03); other phases remain as stated below.</strong>
+The offline <a href="design/../../packs/jobs/README.html">jobs source pack</a> contains AgentTypes,
+capability and verdict contracts, competency queries and pinned recruitment validation.
+Run/verdict ingress, certification, installation and runtime activation remain
+separate work; no live rollout is claimed.</p>
 <p>Camayoc promises a memory that is checked on the way in. That holds on a store
 someone has prepared by hand, and it does not hold for a person starting
 fresh. The pieces that keep the promise are spread over one CLI, two MCP
@@ -4603,7 +4605,10 @@ contract. A pack supplies all three.</p>
 <p>A deployment then installs a workflow, its commands, its checks and its
 vocabulary as one reviewed bundle.</p>
 <h2 id="job-definitions-as-shared-data"><a class="header" href="#job-definitions-as-shared-data">Job definitions as shared data</a></h2>
-<p><strong>Status: proposed (2026-11-30), aegis-8pg S0. Not built.</strong></p>
+<p><strong>Status: S2 pack built (2026-12-03); broader runtime design remains proposed.</strong>
+The <a href="design/../../packs/jobs/README.html">jobs source pack</a> uses canonical Shantytown
+AgentTypes, effective bootstrap bounds and published workflow name/version
+references. The historical proposal below does not describe runtime activation.</p>
 <p>Stiwi, 2026-11-30 (verbatim): "we need to be thoughtful about where these
 boundaries are, especially I feel like these specific job definitions, like
 shantytown should have an awareness of a high-level shape and about shapes
@@ -4684,6 +4689,18 @@ recruited it), <code>iq:trackedBy</code> (the work item), <code>iq:repoRef</code
 observed launch/end envelope and cost through Camayoc ingress. Camayoc owns validation and persistence semantics. Missing or failed
 run delivery stays durable for retry and UNKNOWN; it never manufactures a
 completed verdict.</p>
+<p><strong>Vocabulary update (2026-12-03):</strong> The accepted Quechua recruitment profile
+(quechua #64/#66, v0.17.x) supersedes the <code>iq:</code> proposals in this historical
+section. The jobs pack uses <code>aegis:AgentType</code> (a <code>prov:Plan</code>), <code>harness</code>,
+<code>turnBudget</code>, <code>lifetimeSeconds</code>, <code>capabilityProfile</code> and <code>verdictShape</code>,
+with no Reaction, WorkflowDefinition or Step records in this slice.
+Reason-to-kind bindings are deferred: they need a Quechua term naming the
+recruited AgentType on a Reaction and load through the Chaski config release.
+Lifecycle references live in documentation only, by published Shuttle name and
+version: task, merge and triage use <code>st-ephemeral-task-v1</code> version <code>1</code>; review
+uses <code>st-ephemeral-review-v1</code> version <code>1</code>.
+No Camayoc vocabulary is minted. The following proposal tables remain design
+history, not instructions to introduce properties.</p>
 <h3 id="what-quechua-needs"><a class="header" href="#what-quechua-needs">What Quechua needs</a></h3>
 <ul>
 <li><strong>Five new properties:</strong> <code>harness</code>, <code>turnBudget</code>, <code>lifetimeSeconds</code>,
