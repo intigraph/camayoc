@@ -1,0 +1,113 @@
+"""Finished Shuttle runs, using the memory writer's governed Quipu client.
+
+Unlike memory rulings these are stable producer identities, never timestamped
+memory versions. Metadata uses schema PropertyValue rather than local vocabulary.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import re
+
+from . import memory, planes, quipu
+from .secret_rules import refusals
+
+SCHEMA = 'https://schema.org/'
+PROV = 'http://www.w3.org/ns/prov#'
+FIELDS = ('run_id', 'job_kind', 'agent_type', 'workflow', 'workflow_version',
+          'item', 'repo', 'head_sha', 'verdict', 'turns', 'duration',
+          'shuttle_digest', 'started_at', 'state')
+
+
+def add_parser(sub):
+    parser = sub.add_parser('workflow-run', help='record one finished Shuttle run')
+    for field in FIELDS:
+        parser.add_argument('--' + field.replace('_', '-'), required=True)
+    parser.add_argument('--dry-run', action='store_true', help='print triples; write nothing')
+    parser.add_argument('--json', action='store_true')
+
+
+def record(args: dict, *, dry_run=False, client=None, env=None) -> memory.Outcome:
+    """Record a finished run; retries and Shuttle export share its exact subject.
+
+    The caller supplies the actual start instant and export digest. This function
+    neither creates graphs nor loads vocabulary, and preserves every gate refusal.
+    Unreachable writes remain unconfirmed and are never reported as recorded.
+    """
+    try:
+        if any(args.get(key) is None for key in FIELDS):
+            raise ValueError('all workflow-run fields are required')
+        values = {key: str(args[key]) for key in FIELDS}
+        if any(not value.strip() or memory._CONTROL.search(value) for value in values.values()):
+            raise ValueError('all fields must be nonempty and contain no control characters')
+        problems = refusals(values)
+        if problems:
+            return memory.Outcome(2, problems)
+        run = values['run_id']
+        if not re.fullmatch(r'urn:shuttle:run:[A-Za-z0-9._~-]+', run):
+            raise ValueError('--run-id must be urn:shuttle:run:<id>')
+        for name in ('job_kind', 'workflow', 'workflow_version', 'verdict', 'state'):
+            if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._~-]*', values[name]):
+                raise ValueError('--' + name.replace('_', '-') + ' must be a name')
+        if values['verdict'] in ('open', 'pending', 'running', 'in_progress'):
+            raise ValueError('--verdict must describe a finished run')
+        values['item'] = memory.to_iri(values['item'])
+        for key in ('agent_type', 'item'):
+            if not memory._IRI.fullmatch(values[key]):
+                raise ValueError('--' + key.replace('_', '-') + ' must be an absolute IRI')
+        if not re.fullmatch(r'[0-9a-fA-F]{40}|[0-9a-fA-F]{64}', values['head_sha']):
+            raise ValueError('--head-sha must be a full commit SHA')
+        if not re.fullmatch(r'sha256:[0-9a-f]{64}', values['shuttle_digest']):
+            raise ValueError('--shuttle-digest must be sha256:<64 lowercase hex digits>')
+        if not re.fullmatch(r'\d+', values['turns']):
+            raise ValueError('--turns must be a nonnegative integer')
+        if not re.fullmatch(r'\d+(?:\.\d+)?', values['duration']):
+            raise ValueError('--duration must be nonnegative seconds')
+        if not re.match(r'^\d{4}-\d{2}-\d{2}T', values['started_at']):
+            raise ValueError('--started-at must be an ISO timestamp')
+        start = dt.datetime.fromisoformat(values['started_at'].replace('Z', '+00:00'))
+        if start.tzinfo is None:
+            raise ValueError('--started-at needs a timezone')
+        graph = planes.plane_ns().replace('/plane/', '/window/') + 'shuttle/runs/' + values['started_at'][:7]
+        memory.iri_ref(graph)
+        a = memory.ns()
+        iri, lit = memory.iri_ref, memory.lit
+        props = [f'a {iri(a + "WorkflowRun")}',
+                 f'{iri(a + "runOf")} {iri("urn:shuttle:workflow:" + values["workflow"])}',
+                 f'{iri(a + "sourceKind")} "observed"',
+                 f'{iri(a + "createdAt")} {lit(values["started_at"])}',
+                 f'{iri(a + "currentState")} {lit(values["state"])}',
+                 f'{iri(a + "outcome")} {lit(values["verdict"])}',
+                 f'{iri(a + "evidenceHash")} {lit(values["shuttle_digest"])}',
+                 f'{iri(a + "recordedBy")} {lit(memory.agent_name(env))}',
+                 f'{iri("http://purl.org/dc/terms/conformsTo")} {iri(values["agent_type"])}',
+                 f'{iri("http://purl.org/dc/terms/references")} {iri(values["item"])}',
+                 f'{iri(SCHEMA + "codeRepository")} {lit(values["repo"])}']
+        session = memory.session_iri(env)
+        if session:
+            props.append(f'{iri(PROV + "wasDerivedFrom")} {iri(session)}')
+        # Deterministic skolem identities keep repeat writes byte-identical.
+        metadata = []
+        for key, datatype in (('job_kind', 'string'), ('workflow_version', 'string'),
+                              ('head_sha', 'string'), ('turns', 'integer'), ('duration', 'decimal')):
+            node = run + '/metadata/' + key
+            props.append(f'{iri(SCHEMA + "additionalProperty")} {iri(node)}')
+            value = values[key]
+            if datatype == 'integer':
+                value = str(int(value))
+            metadata.append(f'{iri(node)} a {iri(SCHEMA + "PropertyValue")} ; '
+                            f'{iri(SCHEMA + "propertyID")} {lit(key)} ; '
+                            f'{iri(SCHEMA + "value")} {lit(value)}^^'
+                            f'{iri("http://www.w3.org/2001/XMLSchema#" + datatype)} .')
+        turtle = iri(run) + '\n    ' + ' ;\n    '.join(props) + ' .\n' + '\n'.join(metadata) + '\n'
+        data = dict(iri=run, graph=graph)
+        if dry_run:
+            return memory.Outcome(0, [turtle.rstrip(), '# would write to ' + graph],
+                                  dict(data, status='dry-run', turtle=turtle))
+        client = client or quipu.Client(provenance_env=env)
+        result = client.knot(turtle, graph, memory.agent_name(env), 'camayoc:cy record workflow-run')
+        status = 'unchanged' if result.get('outcome') == 'unchanged' else 'recorded'
+        return memory.Outcome(0, [status + ' workflow-run ' + run], dict(data, status=status))
+    except (KeyError, ValueError, memory.BadInput) as exc:
+        return memory.Outcome(2, ['Not recorded: ' + str(exc)])
+    except quipu.Refused as exc:
+        return memory.Outcome(2, list(exc.messages))
