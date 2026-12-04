@@ -159,7 +159,11 @@ class ShippedAuthorityTests(unittest.TestCase):
     def test_the_shipped_grants_are_exactly_the_decided_ones(self):
         promote_plane.AUTHORITY_PATH = ROOT / "config" / "plane-authority.json"
         self.assertEqual(
-            {"publish_work_cost.py": ["read:crew:records"], "sattler": ["crew:declared"]},
+            {
+                "publish_work_cost.py": ["read:crew:records"],
+                "read_work_cost.py": ["read:crew:records"],
+                "sattler": ["crew:declared"],
+            },
             promote_plane.load_authority(),
         )
 
