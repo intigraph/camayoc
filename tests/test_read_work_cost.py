@@ -98,6 +98,51 @@ class WorkCostReaderTests(unittest.TestCase):
         self.assertNotIn('secret', output.getvalue())
         self.assertEqual(json.loads(output.getvalue())['status'], 'UNKNOWN')
 
+    def test_shipped_grant_remains_read_only_and_opt_in(self):
+        authority = json.loads((Path(reader.__file__).resolve().parents[1] /
+                                'config/plane-authority.json').read_text())
+        self.assertEqual(authority[reader.CONSUMER], ['read:crew:records'])
+        with patch.dict(os.environ, {}, clear=True), patch.object(reader.planes, '_post') as post:
+            with self.assertRaises(reader.Unknown):
+                reader.read('p-one')
+            post.assert_not_called()
+
+    def test_shared_estimate_and_session_rollup(self):
+        rows = [self.row(model='gpt-6.1-terra'), self.row(
+            usage='urn:request:2', model='claude-opus-5-5', harness='claude')]
+        result = reader.project('p-one', {'rows': rows})
+        self.assertEqual(result['sessions'][0]['requests'], 2)
+        self.assertEqual(result['sessions'][0]['tokens']['tokensConsumed'], 34)
+        cost = result['estimated_cost']
+        self.assertEqual(cost['label'], 'estimated')
+        self.assertEqual(cost['status'], 'ESTIMATED')
+        from decimal import Decimal
+        self.assertEqual(Decimal(cost['usd']), Decimal('0.0001175'))
+        self.assertEqual(len(cost['price_table_sha256']), 64)
+        self.assertIn('standard service tier', cost['assumptions'])
+        self.assertIsNone(result['usd'])  # No observed bill is invented.
+        self.assertIsNone(cost['plan_share_usd'])
+
+    def test_unpriced_estimate_retains_known_subtotal(self):
+        rows = [self.row(model='gpt-6.1-terra'), self.row(
+            usage='urn:request:2', model='not-listed', session='urn:session:2')]
+        result = reader.project('p-one', {'rows': rows})
+        self.assertEqual(len(result['sessions']), 2)
+        cost = result['estimated_cost']
+        self.assertIsNone(cost['usd'])
+        self.assertIsNotNone(cost['known_usd'])
+        self.assertEqual(cost['records'][1]['reason'], 'unlisted model')
+        for changes in ({'cacheWriteInputTokens': 2}, {'outputTokens': None},
+                        {'model': 'gemini-4-argon', 'harness': 'agy'}):
+            result = reader.project('p-one', {'rows': [self.row(**{'model': 'gpt-6.1-terra', **changes})]})
+            self.assertIsNone(result['estimated_cost']['usd'])
+
+    def test_catalogue_failure_preserves_observed_tokens(self):
+        with patch.object(reader.work_cost_prices, 'project', side_effect=OSError):
+            result = reader.project('p-one', {'rows': [self.row()]})
+        self.assertEqual(result['tokens']['tokensConsumed'], 17)
+        self.assertEqual(result['estimated_cost']['status'], 'UNKNOWN')
+
     @requires_quipu
     def test_disposable_quipu_graph_isolation(self):
         with tempfile.TemporaryDirectory() as directory:

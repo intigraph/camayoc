@@ -272,8 +272,8 @@ rendered samples; recognition does not itself emit prices or establish a scrape.
 
 ## Bounded WorkItem reader
 
-Status: reader source only; administrator admission, consumer wiring and live
-acceptance remain separate gates.
+Status: shared reader and administrator-granted read scope implemented;
+consumer installation, activation and live acceptance remain separate gates.
 
 `python3 scripts/read_work_cost.py ITEM` reads existing canonical WorkItem and
 UsageRecord facts. It does not parse another transcript, publish a snapshot,
@@ -292,11 +292,25 @@ components remain null; they are never filled with zero. Records retain session,
 model and harness, with rolled-up token counts for this published subset.
 
 Successful reads say PARTIAL: neither the absence of unattributed usage nor
-lifetime coverage can be established from an item-scoped query. USD remains null
-because observed token facts do not supply the complete pricing modifiers or an
-independent account allocation. This is a consumer seam for Seeds and Rikuy;
-those consumers and administrator activation are not enabled by this source
-change. Rollback disables the environment opt-in and retains all existing facts.
+lifetime coverage can be established from an item-scoped query. The shared JSON
+contract includes per-session token summaries for Seeds and Rikuy. The authority
+file admits this reader with exactly the publisher's read-only records scope,
+following the administrator ruling of 2026-12-04. The environment opt-in remains
+required. Rollback disables that opt-in and retains all existing facts.
+
+Observed `usd` remains null. A separate `estimated_cost` object projects the
+versioned published list prices in `data/model-prices.json` and labels every
+result `estimated`. It carries the catalogue digest, retrieval date, per-record
+estimates, complete total or known subtotal, and explicit assumptions: standard
+service tier, standard speed, global region and base short-context rates. Whole
+session counters cannot establish individual prompt lengths; this baseline
+therefore does not apply long-context premiums to an entire session. It is an
+API-equivalent comparison under stated assumptions, never an observed bill.
+Unknown models, missing categories, unsupported providers, expired promotions
+and nonzero cache writes without lifetime evidence remain unpriced. A catalogue
+failure preserves observed token results. Plan allocation stays null until an
+independently measured account window is supplied. Consumer installation and
+activation are separate from this shared source contract.
 
 This first slice covers the legacy whole-session publisher's static observed
 graph only. Generation-owned sessions live in separately selected generation

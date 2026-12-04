@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 """Bounded, default-off reader of existing observed WorkItem usage facts.
 
-No publication, promotion, transcript parsing or pricing occurs here.
+No publication, promotion or transcript parsing occurs here. Dollar estimates
+are read-time projections, separate from observed token facts.
 """
 from __future__ import annotations
 
 import argparse
+from decimal import Decimal
 import json
 import os
 from pathlib import Path
 import re
 
 import planes
+import work_cost_prices
 from ingest_session_usage import ONTOLOGY
 
 CONSUMER = 'read_work_cost.py'
@@ -95,6 +98,10 @@ def project(item, response):
     totals = {key: (sum(r[key] for r in records.values())
                     if all(r[key] is not None for r in records.values()) else None)
               for key in ('tokensConsumed', *COUNTS)}
+    sessions = {}
+    for record in records.values():
+        key = record['session']
+        sessions.setdefault(key, []).append(record)
     return {'schema_version': 1, 'status': 'PARTIAL', 'item': item,
             'scope': 'legacy whole-session facts in observed records; not lifetime spend',
             'publication_profile': 'legacy-whole-session',
@@ -102,7 +109,55 @@ def project(item, response):
             'coverage': 'UNKNOWN', 'unattributed_usage': 'UNKNOWN',
             'usd': None, 'usd_reason': 'pricing modifiers and account allocation not supplied',
             'requests': len(records), 'tokens': totals,
+            'sessions': [{'session': session, 'requests': len(values),
+                          'tokens': {key: (sum(r[key] for r in values)
+                                      if all(r[key] is not None for r in values) else None)
+                                     for key in ('tokensConsumed', *COUNTS)}}
+                         for session, values in sorted(sessions.items())],
+            'estimated_cost': estimate(records.values()),
             'records': list(records.values())}
+
+
+def estimate(records):
+    """Estimate the standard/global/short-context baseline, never an invoice.
+
+    Session totals cannot establish per-request thresholds or cache lifetimes.
+    Assumptions are explicit; nonzero cache writes remain unpriced.
+    """
+    try:
+        catalogue = work_cost_prices.project([])
+        table = json.loads(work_cost_prices.TABLE.read_bytes())
+        # Price at base list rates; session totals are not prompt lengths.
+        for model in table['models'].values():
+            model['long_context'] = None
+        estimates = []
+        known = Decimal(0)
+        for record in records:
+            request = {'model': record['model'], 'harness': record['harness'],
+                       'counts': dict(zip(work_cost_prices.COUNTS,
+                                         (record[k] for k in ('inputTokensUncached',
+                                          'cacheReadInputTokens', 'cacheWriteInputTokens',
+                                          'outputTokens')))),
+                       'detail': {'pricing': {'speed': 'standard',
+                                  'service_tier': 'standard', 'inference_geo': 'global'}}}
+            dollars, reason = work_cost_prices.request_price(request, table)
+            if dollars is not None:
+                known += dollars
+            estimates.append({'usage': record['usage'], 'session': record['session'],
+                              'usd': str(dollars) if dollars is not None else None,
+                              'reason': reason})
+    except (OSError, ValueError, KeyError, TypeError):
+        return {'status': 'UNKNOWN', 'label': 'estimated', 'usd': None,
+                'reason': 'price catalogue unavailable'}
+    complete = bool(estimates) and all(r['usd'] is not None for r in estimates)
+    return {'status': 'ESTIMATED' if complete else 'PARTIAL', 'label': 'estimated',
+            'currency': 'USD', 'usd': str(known) if complete else None,
+            'known_usd': str(known) if any(r['usd'] is not None for r in estimates) else None,
+            'price_table_sha256': catalogue['price_table_sha256'],
+            'retrieved_at': catalogue['retrieved_at'], 'basis': catalogue['basis'],
+            'assumptions': ['standard service tier', 'standard speed', 'global region',
+                            'base short-context rates; per-request context unavailable'],
+            'plan_share_usd': None, 'records': estimates}
 
 
 def read(item):
