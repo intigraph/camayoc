@@ -11,7 +11,9 @@ import zipfile
 
 def smoke(artifact):
     with tempfile.TemporaryDirectory(prefix='camayoc-desktop-') as tmp:
-        root = Path(tmp)
+        # macOS temporary paths may traverse /var -> /private/var. The
+        # isolated HOME must use physical parents to satisfy desktop state checks.
+        root = Path(tmp).resolve()
         bundle = root / 'extension with spaces'
         with zipfile.ZipFile(artifact) as archive:
             archive.extractall(bundle)
