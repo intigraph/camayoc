@@ -132,6 +132,42 @@ def board():
 
 
 class Judge(unittest.TestCase):
+    def test_adapters_subscribe_to_public_tracking_changes(self):
+        import change_adapter
+        for kind in ("directive", "directive-lapse"):
+            self.assertIn("https://w3id.org/intigraph/quechua/ns#aboutWorkItem",
+                          change_adapter.description(kind)["attributes"])
+
+    def test_public_tracker_verdicts_match_legacy(self):
+        public = "https://w3id.org/intigraph/quechua/ns#aboutWorkItem"
+        for graph, expected in ((None, de.TRACED), (de.DECLARED, de.TRACED),
+                                (de.INFERRED, de.PROPOSED)):
+            for predicate in (A + "trackedBy", public):
+                with self.subTest(graph=graph, predicate=predicate):
+                    q = board()
+                    q.add(A + "new", predicate, TRACKER, graph)
+                    self.assertEqual(de.judge(q, "new", NOW)["verdict"], expected)
+
+    def test_public_tracker_resolves_seeds_and_rejects_dangling_targets(self):
+        public = "https://w3id.org/intigraph/quechua/ns#aboutWorkItem"
+        graph = [g for g in bb.graphs() if g and g != de.DECLARED][-1]
+        for plane in (None, de.DECLARED):
+            for target in (A + "aegis-example", bb.SEED_ITEM + "aegis-example"):
+                with self.subTest(plane=plane, target=target):
+                    q = board()
+                    q.add(A + "new", public, target, plane)
+                    self.assertEqual(de.judge(q, "new", NOW)["verdict"], de.UNTRACED)
+                    q.g[graph] = set()
+                    q.add(bb.SEED_ITEM + "aegis-example", "a", bb.SCHEMA + "Action", graph)
+                    self.assertEqual(de.judge(q, "new", NOW)["verdict"], de.TRACED)
+
+    def test_both_tracker_terms_share_one_target(self):
+        q = board()
+        for predicate in (A + "trackedBy", "https://w3id.org/intigraph/quechua/ns#aboutWorkItem"):
+            q.add(A + "new", predicate, TRACKER)
+        self.assertEqual(de._targets(q, "new", "trackedBy"), {TRACKER})
+        self.assertEqual(de.judge(q, "new", NOW)["verdict"], de.TRACED)
+
     def test_three_verdicts_by_plane(self):
         q = board()
         self.assertEqual(de.judge(q, "old", NOW)["verdict"], de.TRACED)
@@ -199,6 +235,37 @@ class Judge(unittest.TestCase):
 
 
 class Policies(unittest.TestCase):
+    def test_public_trackers_supply_member_votes_and_policy_overrides(self):
+        public = "https://w3id.org/intigraph/quechua/ns#aboutWorkItem"
+        for graph in (None, de.DECLARED):
+            with self.subTest(graph=graph):
+                q = board()
+                q.g[de.DECLARED].remove((A + "old", A + "trackedBy", TRACKER))
+                q.add(A + "old", public, TRACKER, graph)
+                self.assertEqual(de.trackers(q)[POLICY], TRACKER)
+                client, _ = jev_answering("policy_measurement-needs-a-control", 0.91)
+                out = de.plan(q, client, "new", NOW)
+                self.assertEqual(out["tracker"], TRACKER)
+                self.assertIn(f"<{A}trackedBy>", out["turtle"])
+                self.assertNotIn(public, out["turtle"])
+                q.add(POLICY, public, A + "aegis-override", graph)
+                self.assertEqual(de.trackers(q)[POLICY], A + "aegis-override")
+
+    def test_duplicate_vocabulary_does_not_double_member_vote(self):
+        q = board()
+        public = "https://w3id.org/intigraph/quechua/ns#aboutWorkItem"
+        q.add(A + "old", public, TRACKER, de.DECLARED)
+        for member in ("second", "third"):
+            q.add(A + member, A + "governedBy", POLICY)
+            q.add(A + member, public, A + "aegis-majority")
+        self.assertEqual(de.trackers(q)[POLICY], A + "aegis-majority")
+
+    def test_inferred_public_tracker_does_not_supply_policy_vote(self):
+        q = board()
+        q.add(OTHER, "https://w3id.org/intigraph/quechua/ns#aboutWorkItem",
+              TRACKER, de.INFERRED)
+        self.assertNotIn(OTHER, de.trackers(q))
+
     def test_only_directly_typed_policies_are_options(self):
         self.assertEqual(set(de.policies(board())), {POLICY, OTHER})
 
