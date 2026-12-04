@@ -84,6 +84,7 @@ def description(kind, *, native_reader=None):
     if kind in DIRECTIVE_KINDS:
         import directive_edges as de
         return {"version": 1, "attributes": sorted({bb.A + p for p in DIRECTIVE} | {
+                    de.ABOUT_WORK_ITEM,
                     "https://w3id.org/intigraph/quechua/ns#traceabilityDueAt",
                     "https://scbrown.github.io/quechua/ns#traceabilityDueAt"}),
                 "graphs": ["ROOT", de.DECLARED, de.INFERRED],
