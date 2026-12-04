@@ -26,7 +26,11 @@ IRI_PROPS = {"naturalKey", "topic", "issuedBy", "appliesTo", "person", "agent", 
 #: 2026-10-28, camayoc#185 review). Canonical aliases are declared only as
 #: rdf:Property, preserving their existing object/datatype classification.
 ALREADY_SANCTIONED_LIVE = {"about", "chose", "contentHash", "decidedBy", "decidedIn", "over",
-                           "rationale", "sourceKind", "supersededBy"}
+                           "rationale", "sourceKind", "supersededBy",
+                           # Directive traceability links: the target store's
+                           # Directive shape already requires both, and the
+                           # admitted directive writer sets them (2026-12-04).
+                           "governedBy", "trackedBy"}
 
 
 def shape_paths(text: str) -> set[str]:

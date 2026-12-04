@@ -237,6 +237,32 @@ def entity_exists(client: quipu.Client, iri: str) -> bool:
     return bool(rows)
 
 
+def directive_traceability(client: quipu.Client, args: dict) -> list[str]:
+    """Verify links against trusted typed records; never invent a policy."""
+    graphs = [quipu.ROOT_GRAPH, planes.plane_for("declared")]
+    dataset = " ".join(f"FROM {iri_ref(g)}" for g in dict.fromkeys(graphs))
+    a = ns()
+    for name, target in (("trackedBy", "WorkItem"), ("governedBy", "Policy")):
+        for raw in _values(args.get(name)):
+            iri = to_iri(raw)
+            rows = client.query(f"SELECT ?target {dataset} WHERE {{ "
+                                f"BIND({iri_ref(iri)} AS ?target) "
+                                f"?target a <{a}{target}> }} LIMIT 1")
+            if not rows:
+                return [f"Not recorded: --{'tracked-by' if name == 'trackedBy' else 'governed-by'} "
+                        f"must reference an existing typed {target} in the trusted graph."]
+    if args.get("trackedBy") and not args.get("governedBy"):
+        rows = client.query(f"SELECT DISTINCT ?policy {dataset} WHERE {{ "
+                            f"?policy a <{a}Policy> . FILTER(isIRI(?policy)) }} "
+                            "ORDER BY ?policy LIMIT 2")
+        if len(rows) == 1:
+            args["governedBy"] = quipu.value(rows[0]["policy"])
+        elif not args.get("traceabilityDueAt"):
+            return ["Not recorded: no unique Policy; provide --governed-by or an explicit "
+                    "--traceability-due-at for deferred traceability."]
+    return []
+
+
 def nearest(client: quipu.Client, name: str) -> list[str]:
     return [local_name(c["iri"]) for c in client.resolve(name, 3) if c.get("iri")][:3]
 
@@ -316,12 +342,17 @@ def record(entity_name: str, args: dict, *, supersede: str | None = None, flags:
     if problems:
         return Outcome(2, problems + [example_line(entity)])
     client = client or quipu.Client()
+    args = dict(args)
     by_name = {f["name"]: f for f in entity["fields"]}
 
     # Resolve IRI-valued fields and topics (§2.1). Unknown key parts refuse.
     resolved: dict[str, list[str]] = {}
     unknown = []
     try:
+        if entity_name == "directive":
+            problems = directive_traceability(client, args)
+            if problems:
+                return Outcome(2, problems)
         for f in entity["fields"]:
             vals = _values(args.get(f["name"]))
             if not vals:

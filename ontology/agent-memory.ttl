@@ -1,4 +1,4 @@
-# Generated from shapes/agent-memory.shapes.ttl sha256:356db1c9c33c8e806b1fda6669fab3f80ab9d6b818f1aee967686145b17e9737
+# Generated from shapes/agent-memory.shapes.ttl sha256:27d83cfe7542df36d3956d22106ac46ca3dbdbc383dfa45796d39fcaf83b0a80
 # by scripts/memory_schema_proposal.py (aegis-gshu.12). Do not hand-edit.
 @prefix aegis: <http://aegis.gastown.local/ontology/> .
 @prefix sh:    <http://www.w3.org/ns/shacl#> .
@@ -74,6 +74,10 @@ aegis:decidedIn a rdf:Property ;
 
 aegis:example a rdf:Property , owl:DatatypeProperty ;
     rdfs:label "example" ;
+    rdfs:comment "camayoc agent-memory field; see shapes/agent-memory.shapes.ttl." .
+
+aegis:governedBy a rdf:Property ;
+    rdfs:label "governedBy" ;
     rdfs:comment "camayoc agent-memory field; see shapes/agent-memory.shapes.ttl." .
 
 aegis:handoffContext a rdf:Property , owl:DatatypeProperty ;
@@ -158,6 +162,10 @@ aegis:supersedes a rdf:Property , owl:ObjectProperty ;
 
 aegis:topic a rdf:Property , owl:ObjectProperty ;
     rdfs:label "topic" ;
+    rdfs:comment "camayoc agent-memory field; see shapes/agent-memory.shapes.ttl." .
+
+aegis:trackedBy a rdf:Property ;
+    rdfs:label "trackedBy" ;
     rdfs:comment "camayoc agent-memory field; see shapes/agent-memory.shapes.ttl." .
 
 aegis:verbatim a rdf:Property , owl:DatatypeProperty ;

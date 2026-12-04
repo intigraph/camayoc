@@ -176,7 +176,17 @@ aegis:MemoryDirectiveShape a sh:NodeShape ;
         sh:maxCount 1 ; sh:datatype xsd:dateTime ;
         sh:order 8 ; sh:name "traceabilityDueAt" ;
         sh:description "Explicit timezone-bearing evaluation deadline when policy/work-item traceability is deferred; no automatic date is chosen." ;
-        sh:message "Not recorded: --traceability-due-at needs one valid timezone-bearing dateTime." ] .
+        sh:message "Not recorded: --traceability-due-at needs one valid timezone-bearing dateTime." ] ;
+    sh:property [
+        sh:path aegis:trackedBy ; sh:maxCount 1 ; sh:nodeKind sh:IRI ;
+        sh:order 9 ; sh:name "trackedBy" ;
+        sh:description "Existing typed WorkItem tracking this directive (IRI or local name)." ;
+        sh:message "Not recorded: give one existing WorkItem with --tracked-by." ] ;
+    sh:property [
+        sh:path aegis:governedBy ; sh:maxCount 1 ; sh:nodeKind sh:IRI ;
+        sh:order 10 ; sh:name "governedBy" ;
+        sh:description "Existing Policy IRI; omitted only when exactly one trusted Policy is available or traceability is deferred." ;
+        sh:message "Not recorded: give one existing Policy with --governed-by." ] .
 
 # ---- Preference: how a person wants things done -----------------------------
 

@@ -65,6 +65,8 @@ Record a standing rule: one imperative sentence, who issued it, who it binds.
 | why | `--why` | `why` | no | Why the rule exists, in one sentence. |
 | verbatim | `--verbatim` | `verbatim` | no | The rule in the issuer's own words. |
 | traceabilityDueAt | `--traceability-due-at` | `traceabilityDueAt` | no | Explicit timezone-bearing evaluation deadline when policy/work-item traceability is deferred; no automatic date is chosen. |
+| trackedBy | `--tracked-by` | `trackedBy` | no | Existing typed WorkItem tracking this directive (IRI or local name). |
+| governedBy | `--governed-by` | `governedBy` | no | Existing Policy IRI; omitted only when exactly one trusted Policy is available or traceability is deferred. |
 
 - Natural key: --applies-to + --topic; the same key supersedes.
 - Record: `cy record directive` (MCP `record_directive`)
