@@ -68,6 +68,21 @@ class ReadBatching(unittest.TestCase):
                 print(f"{kind}: sequential={oracle['cost']['quipu_requests']}; "
                       f"batched={len(after.calls)}; cap=40; items={len(names)}")
 
+    def test_mixed_review_ages_and_histories_fit_the_cap(self):
+        names, store = self.fixture("review")
+        for i, name in enumerate(names):
+            store.t.extend([(name, "maxAge", "P1D"), (f"verification-{i}", "verifies", name),
+                            (f"verification-{i}", "verifiedAt", '"2026-09-01"'),
+                            (name, "idleLimit", "P1D"), (name, "observes", f"activity-{i}"),
+                            (f"activity-{i}", "observedAt", '"2026-09-02"'),
+                            (f"activity-{i}", "observedStatus", '"open"')])
+        with patch.object(bb, "batched", sequential):
+            oracle = ca.run("review", {"now": NOW, "items": names}, CountingStore(store).post)
+        result = ca.run("review", {"now": NOW, "items": names,
+                                  "budget": {"max_requests": 40}}, CountingStore(store).post)
+        self.assertEqual(result["records"], oracle["records"])
+        self.assertLessEqual(result["cost"]["quipu_requests"], 40)
+
     def test_command_protocol_exits_three_on_exhaustion_and_zero_after_batching(self):
         for kind in ("review", "blocked"):
             names, store = self.fixture(kind)

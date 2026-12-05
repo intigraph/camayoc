@@ -182,6 +182,8 @@ class BatchReads:
         subject = next(iter(subjects))
         predicates = {t[1] for t in triples}
         families = [
+            ("reviewAfter", [("maxAge", "v"), ("idleLimit", "v"),
+                             ("workKind", "v"), ("ownedBy", "v"), ("identifier", "v")]),
             ("blockedOn", [("observes", "obs"), ("closedAt", "c")]),
             ("observedAt", [("observedStatus", "st"), ("observedValue", "v"),
                             ("observedBlockedOn", "t")]),
