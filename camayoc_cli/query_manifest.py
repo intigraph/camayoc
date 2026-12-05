@@ -5,7 +5,7 @@ from . import planes
 
 COST_QUERIES = {
     'camayoc_' + name for name in (
-        'work_item_token_cost', 'principal_consumption_by_provider',
+        'work_item_token_cost', 'work_item_spend_v1', 'principal_consumption_by_provider',
         'work_per_token', 'sessions_without_usage', 'provider_burn_window',
         'decision_cost', 'work_item_usage_records',
     )

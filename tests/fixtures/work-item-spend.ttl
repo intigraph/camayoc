@@ -1,0 +1,13 @@
+@prefix a: <http://aegis.gastown.local/ontology/> .
+@prefix ex: <https://example.test/> .
+ex:session-one a:usageSourceComplete true .
+ex:session-two a:usageSourceComplete true .
+ex:r1 a a:UsageRecord ; a:inSession ex:session-one ; a:attributedTo ex:item ;
+ a:usageHarness "codex" ; a:usageModel "model-a" ; a:observedAt "2026-12-01T01:00:00Z" ;
+ a:inputTokensUncached 10 ; a:outputTokens 20 ; a:cacheReadInputTokens 30 ; a:cacheWriteInputTokens 40 .
+ex:r2 a a:UsageRecord ; a:inSession ex:session-one ; a:attributedTo ex:item ;
+ a:usageHarness "codex" ; a:usageModel "model-b" ; a:observedAt "2026-12-01T02:00:00Z" ;
+ a:inputTokensUncached 100 ; a:outputTokens 200 ; a:cacheReadInputTokens 300 ; a:cacheWriteInputTokens 400 .
+ex:r3 a a:UsageRecord ; a:inSession ex:session-two ; a:attributedTo ex:item ;
+ a:usageHarness "claude" ; a:usageModel "model-c" ; a:observedAt "2026-12-01T03:00:00Z" ;
+ a:inputTokensUncached 1 ; a:outputTokens 2 ; a:cacheReadInputTokens 3 ; a:cacheWriteInputTokens 4 .

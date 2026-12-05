@@ -338,3 +338,59 @@ or use the resolver before registration. Re-register after changing routing.
 The administrator-maintained `config/plane-authority.json` contains read and
 promotion grants, not plane IRIs; resolving a query default grants no authority
 and does not change that file.
+
+## Per-item spend result contract (v1)
+
+`camayoc_work_item_spend_v1` answers Q16 from the configured observed records
+plane plus legacy ROOT, using the same routing resolver as the other cost
+queries. It excludes inferred and generation graphs. `workitem` is a required
+canonical IRI. Optional `from` and `to` are timezone-qualified ISO-8601 timestamps;
+each defaults to the empty string (unbounded). Nonempty bounds select request
+observation times in the half-open interval `[from, to)`. Callers must validate
+that timestamps are valid and `from < to` when both are supplied.
+
+One `detail` row is returned per `(harness, model)`, plus one `summary` row.
+The `row_kind` discriminator identifies the summary; its dimensions are empty.
+Empty detail dimensions mean unknown, rather than an invented model or harness.
+No attributed requests means **no rows**, which consumers must render as
+unavailable, never zero. A failed, truncated or partial query response is also
+unavailable; consumers must not display an aggregate from an incomplete response.
+
+| Column | Meaning |
+| --- | --- |
+| `row_kind` | `detail` or `summary` |
+| `harness`, `model` | Recorded dimensions; empty means unknown or summary |
+| `input_tokens` | Uncached input, excluding cache reads and writes |
+| `output_tokens` | Output including reasoning where counted by the producer |
+| `cache_read_tokens`, `cache_write_tokens` | Disjoint cache token counts |
+| `attributed_requests` | Requests attributed to this item in the selected window |
+| `unattributed_requests_in_same_sources` | Unassigned requests in the same session sources and window |
+| `window_start`, `window_end` | Supplied bounds, otherwise earliest/latest attributed observation |
+| `status` | `measured` or `partial`, scoped to selected source snapshots |
+
+A token column remains unbound if any contributing request lacks that count;
+known zero remains zero. The source unit is `inSession`. A detail row's source
+set contains sessions contributing that dimension pair; its unattributed count
+includes all unassigned requests in those sessions, regardless of their model.
+Requests assigned to another item are excluded from the unattributed count.
+A session shared by multiple detail groups is counted once in the summary;
+consumers must use the summary rather than sum detail coverage counts.
+Unassigned requests with missing/invalid observation times are conservatively
+included in coverage counts even when bounds are supplied.
+
+`partial` means an unattributed request exists or any contributing source lacks
+an affirmative `usageSourceComplete` assertion. That optional boolean records
+whether a session snapshot was parsed without unreadable, abstained or conflicting
+requests at publication time. The deterministic publisher emits `true` only after
+its existing complete-read gate passes. Legacy snapshots without the assertion
+remain partial. A missing/invalid attributed timestamp also makes its source
+partial; it contributes only to an unbounded query and leaves window endpoints
+unbound if no contributing timestamps are known. Explicit bounds exclude requests
+whose observation times cannot be established.
+
+`measured` proves coverage of this selected published subset, never lifetime
+spend, current transcript freshness, generation completeness or invoice cost.
+No monetary columns are returned in v1. Any future priced extension must cite
+`catalogue_version` from the versioned price catalogue and preserve token facts
+and pricing assumptions separately. This contract stores neither totals nor a
+status judgment; both are computed at read time.
