@@ -1,0 +1,18 @@
+{
+  "format": "intigraph-namespace-map/usage-coverage-v1",
+  "published": false,
+  "pairs": [
+    {
+      "old": "http://aegis.gastown.local/ontology/usageSourceComplete",
+      "new": "https://w3id.org/intigraph/camayoc/usage-breakdown/ns#usageSourceComplete",
+      "roles": [
+        "property"
+      ]
+    },
+    {
+      "old": "http://aegis.gastown.local/ontology/UsageSourceCoverageShape",
+      "new": "https://w3id.org/intigraph/camayoc/usage-breakdown/ns#UsageSourceCoverageShape",
+      "roles": []
+    }
+  ]
+}

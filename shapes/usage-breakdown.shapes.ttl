@@ -9,3 +9,6 @@ a:UsageBreakdownShape a sh:NodeShape ; sh:targetClass a:UsageRecord ;
     sh:property [ sh:path a:usageModel ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
     sh:property [ sh:path a:usageHarness ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
     sh:property [ sh:path a:usageModelSource ; sh:maxCount 1 ; sh:datatype xsd:string ] .
+
+a:UsageSourceCoverageShape a sh:NodeShape ; sh:targetSubjectsOf a:usageSourceComplete ;
+    sh:property [ sh:path a:usageSourceComplete ; sh:maxCount 1 ; sh:datatype xsd:boolean ] .

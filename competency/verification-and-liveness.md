@@ -150,6 +150,8 @@ Questions:
 16. What did `<work-item>` cost, in tokens, across every principal that touched it?
     Break this down by harness, request model and disjoint uncached input,
     cache-read input, cache-write input and output; unknown fields stay absent.
+    For a selected window, how many requests are attributed versus unattributed
+    in those same sources, and did every source snapshot have a complete read?
 17. What has `<principal>` consumed in `<time-window>`, by provider?
 18. What is the work-per-token of `<principal>` or `<provider>` — items closed,
     or decisions recorded, per unit of consumption?

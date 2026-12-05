@@ -45,8 +45,8 @@ class StableNamespaces(unittest.TestCase):
         manifest = json.loads(self.artifacts['manifest.json'])
         self.assertFalse(manifest['automatic_load'])
         self.assertEqual(set(manifest['retained_legacy']), KEPT)
-        self.assertEqual(manifest['pair_count'], 1254 + 45 + 4 + 37 + 4)
-        self.assertEqual(manifest['unpublished_pairs'], 49 + 37 + 4)
+        self.assertEqual(manifest['pair_count'], 1254 + 45 + 4 + 37 + 4 + 2)
+        self.assertEqual(manifest['unpublished_pairs'], 49 + 37 + 4 + 2)
         self.assertFalse(set(manifest['retained_legacy']) & self.mapping.keys())
         self.assertEqual(set(SOURCES), {'core', 'delivery', 'code-entities',
                          'session-transcript', 'usage-breakdown', 'homelab-infra',
@@ -64,7 +64,7 @@ class StableNamespaces(unittest.TestCase):
 
     def test_every_property_has_a_real_property_equivalence_bridge(self):
         graph = Graph().parse(data=self.artifacts['compatibility/aliases.ttl'], format='turtle')
-        self.assertEqual(len(list(graph.triples((None, OWL.sameAs, None)))), 1254 + 45 + 4 + 37 + 4)
+        self.assertEqual(len(list(graph.triples((None, OWL.sameAs, None)))), 1254 + 45 + 4 + 37 + 4 + 2)
         for row in self.ledger['pairs']:
             pair = URIRef(row['old']), URIRef(row['new'])
             self.assertIn((pair[0], OWL.sameAs, pair[1]), graph)
@@ -141,7 +141,8 @@ class StableNamespaces(unittest.TestCase):
             root = Path(tmp)
             for file in ('ontology/core.ttl', *SOURCES['core'], 'namespaces/intigraph/mapping.json',
                          'namespaces/intigraph/stage-two.json', 'namespaces/intigraph/publications.json', 'namespaces/intigraph/agent-memory.json',
-                         'namespaces/intigraph/gate-attribution.json'):
+                         'namespaces/intigraph/gate-attribution.json',
+                         'namespaces/intigraph/usage-coverage.json'):
                 path = root/file
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes((ROOT/file).read_bytes())
@@ -157,7 +158,8 @@ class StableNamespaces(unittest.TestCase):
             root = Path(tmp)
             for file in ('ontology/core.ttl', 'namespaces/intigraph/mapping.json',
                          'namespaces/intigraph/stage-two.json', 'namespaces/intigraph/publications.json', 'namespaces/intigraph/agent-memory.json',
-                         'namespaces/intigraph/gate-attribution.json'):
+                         'namespaces/intigraph/gate-attribution.json',
+                         'namespaces/intigraph/usage-coverage.json'):
                 path = root/file
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes((ROOT/file).read_bytes())
@@ -179,6 +181,24 @@ class StableNamespaces(unittest.TestCase):
                 build_stable_namespaces.publication_ledger(tmp, self.stage_one['pairs'])
         with self.assertRaisesRegex(ValueError, 'collides'):
             build_stable_namespaces.publication_ledger(ROOT, additions)
+
+    def test_usage_coverage_disposition_is_pinned_and_source_backed(self):
+        rows = [r for r in self.ledger['pairs']
+                if r['old'] in self.ledger['usage_coverage']]
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(set(self.ledger['usage_coverage']) <= set(self.ledger['unpublished']))
+        for row in rows:
+            self.assertEqual(row['new'],
+                             'https://w3id.org/intigraph/camayoc/usage-breakdown/ns#'
+                             + row['old'].rsplit('/', 1)[1])
+        with self.assertRaisesRegex(ValueError, 'collides'):
+            build_stable_namespaces.usage_coverage_ledger(ROOT, rows)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'namespaces/intigraph/usage-coverage.json'
+            path.parent.mkdir(parents=True)
+            path.write_bytes((ROOT / 'namespaces/intigraph/usage-coverage.json').read_bytes() + b' ')
+            with self.assertRaisesRegex(ValueError, 'pinned snapshot'):
+                build_stable_namespaces.usage_coverage_ledger(tmp, [])
 
     def test_stage_two_disposes_every_retained_term_and_unseen_shape(self):
         moved = {row['old']: row for row in self.ledger['pairs'][1254:1254+45]}

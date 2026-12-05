@@ -141,6 +141,7 @@ class ProjectionTests(unittest.TestCase):
         self.assertIn('attributedTo> <http://aegis.gastown.local/ontology/project-1>', body['turtle'])
         self.assertNotIn('a <http://aegis.gastown.local/ontology/WorkItem>', body['turtle'])
         self.assertIn('usageModel> "example-model"', body['turtle'])
+        self.assertIn('usageSourceComplete> true', body['turtle'])
         self.assertTrue(body['replace_snapshot'])
         self.assertIn('usage-breakdown', str(Path(__file__).resolve().parents[1] / 'shapes/usage-breakdown.shapes.ttl'))
 
@@ -502,3 +503,9 @@ class SchedulerStatusTests(unittest.TestCase):
             publish(None, 'st-cost', state, scheduler_only='tick')
             self.assertEqual(pending.read_text(), '{"body":"preserve exactly"}')
             self.assertEqual(json.loads(state.with_suffix('.receipt.json').read_text())['status'], 'STALLED')
+
+
+class SourceCompletenessTests(unittest.TestCase):
+    def test_failed_source_cannot_assert_completeness(self):
+        with self.assertRaisesRegex(ValueError, 'incomplete source reads'):
+            list(snapshots({'errors': ['abstained request'], 'records': []}, 'publisher'))
