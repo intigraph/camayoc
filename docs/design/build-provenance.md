@@ -58,8 +58,9 @@ the exact instance graph and escaped RDF literal values before running them.
 `python3 -m unittest discover -s tests -p test_build_provenance.py -v` exercises
 mapping refusals and a disposable native mini lifecycle with loaded shapes,
 separate home and lane files, both competency queries, absence at home before
-merge and both answers at home after merge. The native test requires `quipu` on
-PATH; without it the integration case is explicitly skipped.
+merge and both answers at home after merge. The native test uses `QUIPU_PROVENANCE_BIN` or `quipu` on PATH. CI pins a
+separate native-mini CLI; a promised missing binary fails instead of skipping.
+Without either binary locally, the integration case is explicitly skipped.
 
 The public release `quipu-ai-v0.19.11` was inspected on 2026-12-05. Its asset list
 contains archive checksums and repository-pack provenance receipts, but no

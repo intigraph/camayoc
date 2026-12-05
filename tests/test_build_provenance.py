@@ -10,6 +10,10 @@ import subprocess
 import tempfile
 import unittest
 
+from quipu_bin_guard import _guard
+
+QUIPU_PROVENANCE = os.environ.get("QUIPU_PROVENANCE_BIN") or shutil.which("quipu")
+
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('build_provenance', ROOT / 'scripts/build_provenance.py')
 bp = importlib.util.module_from_spec(spec)
@@ -53,7 +57,11 @@ class Mapping(unittest.TestCase):
                 bp.check_lane(path, GRAPH)
 
 
-@unittest.skipUnless(shutil.which('quipu'), 'requires native Quipu CLI')
+def requires_provenance_cli(target):
+    return _guard(target, QUIPU_PROVENANCE, "QUIPU_PROVENANCE_BIN", "quipu")
+
+
+@requires_provenance_cli
 class NativeLane(unittest.TestCase):
     def test_queries_isolation_and_merge(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -65,7 +73,7 @@ class NativeLane(unittest.TestCase):
             env = dict(os.environ, QUIPU_MINI_OWNERS=str(root / 'owners.json'))
 
             def run(*args):
-                result = subprocess.run(['quipu', *map(str, args)], cwd=root, env=env,
+                result = subprocess.run([QUIPU_PROVENANCE, *map(str, args)], cwd=root, env=env,
                                         text=True, capture_output=True)
                 self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
                 return result.stdout
@@ -93,7 +101,7 @@ class NativeLane(unittest.TestCase):
             mini_args = ['--owner', 'local', '--name', 'provenance', '--mini', 'lane.db']
             run('mini', 'materialize', *mini_args, '--writable', GRAPH, '--timestamp', TIME)
             lane = minis / 'lane.db'
-            bp.ingest(BOM, lane=lane, timestamp=TIME, **ARGS)
+            bp.ingest(BOM, lane=lane, timestamp=TIME, executable=QUIPU_PROVENANCE, **ARGS)
             queries = []
             for filename, substitutions in [
                 ('built-against.rq', {'ARTIFACT_SHA256': 'a' * 64}),

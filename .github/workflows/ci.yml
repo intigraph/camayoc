@@ -191,6 +191,20 @@ jobs:
           echo "${QUIPU_SHA256}  memory-server/$asset" | sha256sum -c -
           tar -xzf "memory-server/$asset" -C memory-server
           echo "QUIPU_MEMORY_SERVER_BIN=$PWD/memory-server/quipu-${tag}-x86_64-unknown-linux-gnu/quipu-server" >> "$GITHUB_ENV"
+      - name: Fetch native mini provenance CLI
+        env:
+          QUIPU_TAG: quipu-ai-v0.19.11
+          QUIPU_SHA256: 9a41302efd46ad47abf81d51ab5173dbd9ef9d1b6e0b2893ff5238bd7c5e9b65
+        run: |
+          set -euo pipefail
+          tag="$QUIPU_TAG"
+          asset="quipu-${tag}-x86_64-unknown-linux-gnu.tar.gz"
+          mkdir -p provenance-cli
+          curl -fsSL --retry 3 -o "provenance-cli/$asset" \
+            "https://github.com/intigraph/quipu/releases/download/${tag}/${asset}"
+          echo "${QUIPU_SHA256}  provenance-cli/$asset" | sha256sum -c -
+          tar -xzf "provenance-cli/$asset" -C provenance-cli
+          echo "QUIPU_PROVENANCE_BIN=$PWD/provenance-cli/quipu-${tag}-x86_64-unknown-linux-gnu/quipu" >> "$GITHUB_ENV"
       - name: Install just
         uses: ./.github/actions/install-just
       # Captured rather than merely printed. `unittest` exits 0 when every test
