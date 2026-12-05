@@ -32,6 +32,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - uses: astral-sh/setup-uv@v6
       - name: Validate release version and existing stable tag
         env:
           REQUESTED_TAG: ${{ inputs.tag || github.ref_name }}

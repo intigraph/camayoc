@@ -320,3 +320,21 @@ fall back to retired generations or treat missing generation coverage as zero.
 Its output states the legacy publication profile and UNKNOWN generation
 coverage explicitly. Cross-profile aggregation remains a consumer integration
 step, using that existing generation validator.
+
+## Stored cost query plane selection
+
+Q16–Q21 and `camayoc_work_item_usage_records` compose the explicit `records`
+plane with `urn:quipu:graph:root` for session, work-item and decision metadata.
+Other named planes, including inferred records, are excluded. The merged
+dataset also retains legacy root usage without counting identical triples twice.
+An item or decision without attributed usage still returns no row: UNKNOWN.
+The result columns are unchanged; these totals do not establish complete coverage.
+
+During bootstrap, `scripts/query_manifest.py` supplies the `records` default
+using `planes.plane_for('observed')`, the publisher's routing function.
+`CAMAYOC_PLANE_NS` therefore selects the same namespace for publishing and
+query registration. Direct manifest loaders must supply `records` explicitly
+or use the resolver before registration. Re-register after changing routing.
+The administrator-maintained `config/plane-authority.json` contains read and
+promotion grants, not plane IRIs; resolving a query default grants no authority
+and does not change that file.

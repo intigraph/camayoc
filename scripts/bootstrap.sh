@@ -208,8 +208,10 @@ R=$(python3 -c 'import json,sys; print(json.dumps({"action":"load","name":"camay
 
 for query in "$PLUGIN_ROOT"/queries/*.json; do
   [ -e "$query" ] || continue
+  manifest=$(python3 "$PLUGIN_ROOT/scripts/query_manifest.py" "$query") \
+    || { say "query plane resolution FAILED ($query)"; exit 1; }
   R=$(curl -sf -m 10 -X POST "$SERVER/queries" -H 'Content-Type: application/json' \
-      ${AUTH[@]+"${AUTH[@]}"} --data-binary @"$query" 2>&1) \
+      ${AUTH[@]+"${AUTH[@]}"} --data-binary "$manifest" 2>&1) \
     && say "query: loaded ($(basename "$query" .json))" \
     || { say "query load FAILED ($query): $R"; exit 1; }
 done

@@ -1,14 +1,20 @@
 {
   "action": "load",
   "name": "camayoc_work_per_token",
-  "description": "verification-and-liveness Q18: the two legs of work-per-token for a principal — items closed, and total tokens consumed. The ratio is left to the reader: dividing here would hide a zero denominator. Caveat, stated because it is SPARQL's doing: SUM over no records is 0, and 0-consumption and unmeasured are different claims — run Q19 (camayoc_sessions_without_usage) before believing a zero here.",
-  "template": "PREFIX aegis: <http://aegis.gastown.local/ontology/> PREFIX quechua: <https://scbrown.github.io/quechua/ns#> PREFIX schema: <https://schema.org/> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?itemsClosed ?tokensConsumed WHERE { { SELECT (COUNT(DISTINCT ?item) AS ?itemsClosed) WHERE { { ?item a aegis:WorkItem ; aegis:assignedTo <{principal}> ; aegis:closedAt ?closedAt . } UNION { ?item a quechua:WorkItem ; aegis:assignedTo <{principal}> ; aegis:closedAt ?closedAt . } UNION { ?item a schema:Action ; schema:agent <{principal}> ; schema:endTime ?closedAt . } } } { SELECT (SUM(?tokens) AS ?tokensConsumed) WHERE { ?record a aegis:UsageRecord ; aegis:inSession ?session ; aegis:tokensConsumed ?tokens . ?session aegis:actor <{principal}> . } } }",
+  "description": "verification-and-liveness Q18: the two legs of work-per-token for a principal \u2014 items closed, and total tokens consumed. The ratio is left to the reader: dividing here would hide a zero denominator. Caveat, stated because it is SPARQL's doing: SUM over no records is 0, and 0-consumption and unmeasured are different claims \u2014 run Q19 (camayoc_sessions_without_usage) before believing a zero here.",
+  "template": "PREFIX aegis: <http://aegis.gastown.local/ontology/> PREFIX quechua: <https://scbrown.github.io/quechua/ns#> PREFIX schema: <https://schema.org/> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?itemsClosed ?tokensConsumed FROM <{records}> FROM <urn:quipu:graph:root> WHERE { { SELECT (COUNT(DISTINCT ?item) AS ?itemsClosed) WHERE { { ?item a aegis:WorkItem ; aegis:assignedTo <{principal}> ; aegis:closedAt ?closedAt . } UNION { ?item a quechua:WorkItem ; aegis:assignedTo <{principal}> ; aegis:closedAt ?closedAt . } UNION { ?item a schema:Action ; schema:agent <{principal}> ; schema:endTime ?closedAt . } } } { SELECT (SUM(?tokens) AS ?tokensConsumed) WHERE { ?record a aegis:UsageRecord ; aegis:inSession ?session ; aegis:tokensConsumed ?tokens . ?session aegis:actor <{principal}> . } } }",
   "params": [
     {
       "name": "principal",
       "type": "iri",
       "required": true,
       "description": "Principal IRI."
+    },
+    {
+      "name": "records",
+      "type": "iri",
+      "required": true,
+      "description": "Observed records plane IRI, resolved with planes.plane_for(\"observed\"). Bootstrap supplies this default from the configured plane namespace."
     }
   ]
 }
