@@ -35,8 +35,11 @@ so the webhook receiver and the budgeted poller cannot disagree about meaning:
   --retain-days (default 2).
 - drain: payload -> episode in the ONE `github` operational graph. The activity key (payload fields only) is
   recorded in the spool, so the same change from both transports is written
-  once. A re-sent body is byte-identical, so a lost Quipu response is safe to
-  retry. An event the mapping cannot place is QUARANTINED with its reason.
+  once. Activity identities survive retries, including a lost batch response.
+  Due deliveries share one episode up to --batch-limit; conflicting node
+  representations split writes. Permanent batch refusals are bisected until
+  each delivery can be settled independently. An event the mapping cannot
+  place is QUARANTINED with its reason.
   Full repository metadata is asserted when its content differs from the
   digest last written (spool table repo_assertions). Otherwise the repository
   node is omitted; inGitHubRepository edges still resolve to its existing IRI.
@@ -917,6 +920,8 @@ class Spool:
 class Writer:
     """Posts episodes; registers and labels the github graph once."""
 
+    batch = True
+
     def __init__(self):
         self.ensured: set[str] = set()
 
@@ -933,7 +938,9 @@ class Writer:
                                           **windows.WINDOW_LABEL}, client=CLIENT)
             self.ensured.add(graph)
         try:
-            planes._post("/episode", body, client=CLIENT)
+            result = planes._post("/episode", body, client=CLIENT)
+            if result.get("conforms") is False:
+                raise EpisodeRefused(f"episode failed SHACL validation: {str(result)[:400]}")
         except planes.PlaneError as exc:
             # Only the episode POST can be a permanent refusal of these exact
             # bytes. A 400 from /graph/create or /graph/label is about the
@@ -944,7 +951,7 @@ class Writer:
 
 
 class EpisodeRefused(Exception):
-    """The /episode POST itself answered HTTP 400 for these exact bytes."""
+    """The episode POST refused these bytes via HTTP 400 or conforms:false."""
 
 
 def permanent_refusal(exc: BaseException) -> bool:
@@ -983,16 +990,89 @@ def elide_repository(body: dict, written_digest: str | None) -> tuple[dict, bool
                              if n.get("type") != "GitHubRepository"]), True
 
 
+def compatible_episodes(bodies: list[dict], candidate: dict) -> bool:
+    """Keep conflicting representations of a shared node in separate writes."""
+    nodes = {node["name"]: node for body in bodies for node in body["nodes"]}
+    return all(node["name"] not in nodes or nodes[node["name"]] == node
+               for node in candidate["nodes"])
+
+
+def merge_episodes(bodies: list[dict]) -> dict:
+    """One deterministic episode, retaining activity identities and source evidence."""
+    nodes = {node["name"]: node for body in bodies for node in body["nodes"]}
+    edges = {json.dumps(edge, sort_keys=True): edge for body in bodies for edge in body["edges"]}
+    identity = _digest(*(json.dumps(body, sort_keys=True) for body in bodies))
+    return dict(bodies[0], name=f"github:batch:{identity}",
+                source="github:batch:" + identity,
+                episode_body="\n".join(body["source"] + " " + body["episode_body"] for body in bodies),
+                nodes=list(nodes.values()), edges=list(edges.values()))
+
+
 def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = None,
                now: float | None = None, mapping: tuple[dict, str] | None = None,
                batch_limit: int = 50) -> dict:
-    """Map and write a bounded batch of due deliveries once. Returns counts by outcome."""
+    """Map due deliveries and return per-delivery outcome counts.
+
+    Writers advertising ``batch = True`` receive compatible merged episodes;
+    other callables retain the single-delivery interface. ``batch_limit`` bounds
+    both due rows per pass and deliveries per write.
+    """
     now = time.time() if now is None else now
     mapping, sha = mapping or load_mapping()
     out: dict[str, int] = {}
 
     def tally(outcome: str) -> None:
         out[outcome] = out.get(outcome, 0) + 1
+
+    pending = []
+
+    def settle(entry, exc=None):
+        delivery, key, body, repo, elided, attempts = entry
+        if exc is not None:
+            if isinstance(exc, EpisodeRefused) and elided:
+                # The store refused a body that relied on the repository already
+                # being there (e.g. sh:class on inGitHubRepository after a store
+                # rebuild). Forget the digest and retry: the next attempt asserts
+                # the repository in full, and only that one can be judged permanent.
+                spool.set_repo_asserted(repo[0], None)
+                spool.retry(delivery, attempts, now, f"refused without repository metadata: {exc}")
+                tally("retry")
+                return
+            if isinstance(exc, EpisodeRefused):
+                # Only an isolated, full delivery can be judged permanently refused.
+                spool.settle(delivery, "quarantined", reason=f"permanent refusal: {exc}"[:500])
+                tally("refused")
+                return
+            spool.retry(delivery, attempts, now, f"{type(exc).__name__}: {exc}")
+            tally("retry")
+            return
+        spool.written(delivery, key, now)
+        if repo is not None and not elided:
+            spool.set_repo_asserted(*repo)
+        tally("written")
+
+    def flush(entries):
+        if not entries:
+            return
+        bodies = [entry[2] for entry in entries]
+        body = bodies[0] if len(bodies) == 1 else merge_episodes(bodies)
+        try:
+            writer(body)
+        except EpisodeRefused as exc:
+            if len(entries) > 1:
+                # A batch refusal says nothing about any individual delivery.
+                # Isolate it without quarantining innocent peers.
+                middle = len(entries) // 2
+                flush(entries[:middle])
+                flush(entries[middle:])
+            else:
+                settle(entries[0], exc)
+        except Exception as exc:  # noqa: BLE001 - indeterminate writes stay retryable
+            for entry in entries:
+                settle(entry, exc)
+        else:
+            for entry in entries:
+                settle(entry)
 
     if not 1 <= batch_limit <= MAX_PENDING:
         raise ValueError(f"batch_limit must be between 1 and {MAX_PENDING}")
@@ -1032,35 +1112,19 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
             # refusal. Persisted attempts keep every retry self-contained,
             # including after restart; a full-body refusal can then quarantine.
             elided = False
-        try:
-            writer(body)
-        except Exception as exc:  # noqa: BLE001 - a failed write stays pending, never lost
-            if isinstance(exc, EpisodeRefused) and elided:
-                # The store refused a body that relied on the repository already
-                # being there (e.g. sh:class on inGitHubRepository after a store
-                # rebuild). Forget the digest and retry: the next attempt asserts
-                # the repository in full, and only that one can be judged permanent.
-                spool.set_repo_asserted(repo[0], None)
-                spool.retry(delivery, attempts, now, f"refused without repository metadata: {exc}")
-                tally("retry")
+        if pending and (any(entry[1] == key for entry in pending)
+                        or not compatible_episodes([entry[2] for entry in pending], body)):
+            flush(pending)
+            pending = []
+            if spool.activity_written(key):
+                spool.settle(delivery, "duplicate", activity=key, reason="activity already written")
+                tally("duplicate")
                 continue
-            if isinstance(exc, EpisodeRefused):
-                # The store judged these exact bytes and refused them (aegis-n0wc:
-                # SHACL MaxCount on a repeated state change). A retry sends the
-                # same bytes and gets the same 400, so retrying forever only
-                # spends store time: 65 such rows cost ~43% of this client's
-                # /episode calls. Quarantine with the reason; nothing is lost
-                # that a retry could have written.
-                spool.settle(delivery, "quarantined", reason=f"permanent refusal: {exc}"[:500])
-                tally("refused")
-                continue
-            spool.retry(delivery, attempts, now, f"{type(exc).__name__}: {exc}")
-            tally("retry")
-            continue
-        spool.written(delivery, key, now)
-        if repo is not None and not elided:
-            spool.set_repo_asserted(*repo)
-        tally("written")
+        pending.append((delivery, key, body, repo, elided, attempts))
+        if not getattr(writer, "batch", False):
+            flush(pending)
+            pending = []
+    flush(pending)
     return out
 
 
@@ -1873,7 +1937,7 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument("--retain-days", type=float, default=RETAIN_DAYS)
     for cmd in (s, p, d):
         cmd.add_argument("--batch-limit", type=int, default=50,
-                         help=f"due deliveries per pass (1..{MAX_PENDING}; default: 50)")
+                         help=f"due deliveries per pass and at most per write (1..{MAX_PENDING}; default: 50)")
         cmd.add_argument("--spool-metrics-file", type=Path,
                          help="separate node_exporter textfile for quarantine count and freshness")
         cmd.add_argument("--spool-group-shared", action="store_true",

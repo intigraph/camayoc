@@ -397,6 +397,92 @@ class PendingCoalescingTests(unittest.TestCase):
             self.assertEqual(2, exc.exception.code)
 
 
+class BatchTests(unittest.TestCase):
+    def spool(self, count=8):
+        spool = gi.Spool(":memory:")
+        for i in range(count):
+            payload = copy.deepcopy(delivery("check_run.completed")["body"])
+            payload["check_run"]["node_id"] = f"CR_batch_{i}"
+            payload["check_run"]["id"] = 1000 + i
+            spool.add(f"d{i}", "check_run", payload, now=0)
+        return spool
+
+    def writer(self):
+        writer = Collect()
+        writer.batch = True
+        return writer
+
+    def test_batch_keeps_all_activities_in_one_write(self):
+        spool, writer = self.spool(), self.writer()
+        self.assertEqual({"written": 8}, gi.drain_once(spool, actor="t", writer=writer, now=1))
+        self.assertEqual(1, len(writer.bodies))
+        self.assertEqual(8, sum(n["type"] == "GitHubActivity" for n in writer.bodies[0]["nodes"]))
+        self.assertEqual(1, sum(n["type"] == "GitHubRepository" for n in writer.bodies[0]["nodes"]))
+        self.assertEqual({}, gi.drain_once(spool, actor="t", writer=writer, now=2))
+
+    def test_batch_limit_bounds_delivery_count_and_body_is_deterministic(self):
+        bodies = []
+        for _ in range(2):
+            spool, writer = self.spool(), self.writer()
+            self.assertEqual({"written": 3}, gi.drain_once(
+                spool, actor="t", writer=writer, now=1, batch_limit=3))
+            self.assertEqual({"written": 3, "pending": 5}, spool.counts())
+            bodies.append(writer.bodies)
+            spool.conn.close()
+        self.assertEqual(bodies[0], bodies[1])
+
+    def test_permanent_refusal_isolated_and_peers_land(self):
+        spool, accepted = self.spool(), []
+        def writer(body):
+            if any(n["name"] == "github.CR_batch_3" for n in body["nodes"]):
+                raise gi.EpisodeRefused("bad delivery")
+            accepted.append(body)
+        writer.batch = True
+        self.assertEqual({"written": 7, "refused": 1},
+                         gi.drain_once(spool, actor="t", writer=writer, now=1))
+        self.assertEqual({"written": 7, "quarantined": 1}, spool.counts())
+        self.assertEqual(7, sum(n["type"] == "GitHubActivity" for b in accepted for n in b["nodes"]))
+
+    def test_indeterminate_batch_retries_every_delivery(self):
+        spool, writer = self.spool(), self.writer()
+        writer.fail = 1
+        self.assertEqual({"retry": 8}, gi.drain_once(spool, actor="t", writer=writer, now=1))
+        self.assertIsNone(spool.repo_asserted("github.R_kgDOTvaTnA"))
+        self.assertEqual({"written": 8}, gi.drain_once(spool, actor="t", writer=writer, now=1000))
+        self.assertEqual(1, len(writer.bodies))
+
+    def test_duplicate_within_batch_is_settled_after_acknowledgement(self):
+        spool, writer = self.spool(1), self.writer()
+        payload = json.loads(spool.conn.execute("SELECT body FROM deliveries").fetchone()[0])
+        spool.add("duplicate", "check_run", payload, now=0)
+        self.assertEqual({"written": 1, "duplicate": 1},
+                         gi.drain_once(spool, actor="t", writer=writer, now=1))
+        self.assertEqual(1, len(writer.bodies))
+
+    def test_conflicting_repository_versions_use_separate_writes(self):
+        spool, writer = self.spool(1), self.writer()
+        payload = copy.deepcopy(delivery("push")["body"])
+        payload["repository"]["html_url"] += "-renamed"
+        spool.add("changed", "push", payload, now=0)
+        self.assertEqual({"written": 2}, gi.drain_once(spool, actor="t", writer=writer, now=1))
+        self.assertEqual(2, len(writer.bodies))
+
+    def test_malformed_delivery_does_not_poison_batch(self):
+        spool, writer = self.spool(), self.writer()
+        spool.add("bad", "check_run", {}, now=0)
+        self.assertEqual({"written": 8, "quarantined": 1},
+                         gi.drain_once(spool, actor="t", writer=writer, now=1))
+        self.assertEqual(1, len(writer.bodies))
+
+    def test_semantic_validation_refusal_is_not_success(self):
+        from unittest import mock
+        import planes
+        with mock.patch.object(planes, "_post", return_value={"conforms": False}):
+            spool = self.spool(2)
+            self.assertEqual({"refused": 2}, gi.drain_once(spool, actor="t", writer=gi.Writer(), now=1))
+        self.assertEqual({"quarantined": 2}, spool.counts())
+
+
 class ReplayTests(unittest.TestCase):
     def test_recorded_deliveries_end_to_end(self):
         counts, bodies = replay()
