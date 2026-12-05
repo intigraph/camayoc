@@ -171,6 +171,14 @@ class ShippedAuthorityTests(unittest.TestCase):
         with self.assertRaises(promote_plane.PromotionRefused):
             promote_plane.check_not_self_promotion("sattler", "sattler")
 
+    def test_the_cost_reader_cannot_promote_into_any_plane(self):
+        promote_plane.AUTHORITY_PATH = ROOT / "config" / "plane-authority.json"
+        grants = promote_plane.load_authority()
+        for plane in promote_plane.planes.PLANES:
+            with self.subTest(plane=plane):
+                with self.assertRaises(promote_plane.PromotionRefused):
+                    promote_plane.check_authority("read_work_cost.py", plane, grants)
+
 
 class PromotionRecordTests(unittest.TestCase):
     def test_the_record_names_where_the_fact_came_from(self):
