@@ -51,6 +51,22 @@ def component(value):
     return name, version, hashes.pop()
 
 
+def rdf_literal(value):
+    """Serialize a short RDF string literal using Turtle UCHAR escapes."""
+    escaped = []
+    for char in value:
+        code = ord(char)
+        if 0xD800 <= code <= 0xDFFF:
+            raise ValueError('RDF literals require Unicode scalar values')
+        if char in ('"', '\\'):
+            escaped.append('\\' + char)
+        elif code < 0x20 or code == 0x7F:
+            escaped.append(f'\\u{code:04X}')
+        else:
+            escaped.append(char)
+    return '"' + ''.join(escaped) + '"'
+
+
 def render(sbom, *, name, version, sha256, base):
     """Map all listed components (including nested ones); never infer missing hashes."""
     base = iri(base).rstrip('/') + '/'
@@ -79,7 +95,7 @@ def render(sbom, *, name, version, sha256, base):
 
     lines = set()
     def triple(s, p, o, literal=False):
-        obj = json.dumps(o, ensure_ascii=True) if literal else f'<{o}>'
+        obj = rdf_literal(o) if literal else f'<{o}>'
         lines.add(f'<{s}> <{p}> {obj} .')
 
     def describe(subject, value, cls):

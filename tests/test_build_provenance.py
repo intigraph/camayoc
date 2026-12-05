@@ -10,6 +10,8 @@ import subprocess
 import tempfile
 import unittest
 
+from rdflib import Graph, Literal, URIRef
+
 from quipu_bin_guard import _guard
 
 QUIPU_PROVENANCE = os.environ.get("QUIPU_PROVENANCE_BIN") or shutil.which("quipu")
@@ -32,6 +34,24 @@ class Mapping(unittest.TestCase):
         bom['components'] *= 2
         self.assertEqual(bp.render(BOM, **ARGS), bp.render(bom, **ARGS))
         self.assertEqual(len(bp.render(BOM, **ARGS)[1].splitlines()), 9)
+
+    def test_rdf_literal_round_trip(self):
+        for value in ('emoji \U0001f600', 'controls \b\f', 'quotes " and slash \\',
+                      'line\nreturn\rtab\t', 'other \x00\x1f\x7f'):
+            bom = copy.deepcopy(BOM)
+            bom['components'][0]['name'] = value
+            bom['components'][0]['version'] = value
+            args = dict(ARGS, name=value, version=value)
+            with self.subTest(value=value):
+                _, data = bp.render(bom, **args)
+                graph = Graph().parse(data=data, format='turtle')
+                for predicate in ('name', 'version'):
+                    self.assertEqual(list(graph.objects(None, URIRef(bp.Q + predicate))),
+                                     [Literal(value), Literal(value)])
+
+    def test_refuses_surrogate_literals(self):
+        with self.assertRaisesRegex(ValueError, 'Unicode scalar'):
+            bp.render(BOM, **dict(ARGS, name='invalid \ud800'))
 
     def test_refuses_missing_or_conflicting_checksums_and_versions(self):
         for field in ('name', 'version', 'hashes'):
@@ -63,6 +83,17 @@ def requires_provenance_cli(target):
 
 @requires_provenance_cli
 class NativeLane(unittest.TestCase):
+    def test_unicode_and_control_literals_validate(self):
+        bom = copy.deepcopy(BOM)
+        bom['components'][0]['name'] = 'library \U0001f600\b\f'
+        _, data = bp.render(bom, **dict(ARGS, name='artifact \U0001f600\b\f'))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'provenance.ttl'
+            path.write_text(data, encoding='utf-8')
+            result = subprocess.run([QUIPU_PROVENANCE, 'validate', '--shapes', str(bp.SHAPES),
+                                     '--data', str(path)], text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_queries_isolation_and_merge(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
