@@ -3740,6 +3740,56 @@ or use the resolver before registration. Re-register after changing routing.
 The administrator-maintained <code>config/plane-authority.json</code> contains read and
 promotion grants, not plane IRIs; resolving a query default grants no authority
 and does not change that file.</p>
+<h2 id="per-item-spend-result-contract-v1"><a class="header" href="#per-item-spend-result-contract-v1">Per-item spend result contract (v1)</a></h2>
+<p><code>camayoc_work_item_spend_v1</code> answers Q16 from the configured observed records
+plane plus legacy ROOT, using the same routing resolver as the other cost
+queries. It excludes inferred and generation graphs. <code>workitem</code> is a required
+canonical IRI. Optional <code>from</code> and <code>to</code> are timezone-qualified ISO-8601 timestamps;
+each defaults to the empty string (unbounded). Nonempty bounds select request
+observation times in the half-open interval <code>[from, to)</code>. Callers must validate
+that timestamps are valid and <code>from &lt; to</code> when both are supplied.</p>
+<p>One <code>detail</code> row is returned per <code>(harness, model)</code>, plus one <code>summary</code> row.
+The <code>row_kind</code> discriminator identifies the summary; its dimensions are empty.
+Empty detail dimensions mean unknown, rather than an invented model or harness.
+No attributed requests means <strong>no rows</strong>, which consumers must render as
+unavailable, never zero. A failed, truncated or partial query response is also
+unavailable; consumers must not display an aggregate from an incomplete response.</p>
+<div class="table-wrapper"><table><thead><tr><th>Column</th><th>Meaning</th></tr></thead><tbody>
+<tr><td><code>row_kind</code></td><td><code>detail</code> or <code>summary</code></td></tr>
+<tr><td><code>harness</code>, <code>model</code></td><td>Recorded dimensions; empty means unknown or summary</td></tr>
+<tr><td><code>input_tokens</code></td><td>Uncached input, excluding cache reads and writes</td></tr>
+<tr><td><code>output_tokens</code></td><td>Output including reasoning where counted by the producer</td></tr>
+<tr><td><code>cache_read_tokens</code>, <code>cache_write_tokens</code></td><td>Disjoint cache token counts</td></tr>
+<tr><td><code>attributed_requests</code></td><td>Requests attributed to this item in the selected window</td></tr>
+<tr><td><code>unattributed_requests_in_same_sources</code></td><td>Unassigned requests in the same session sources and window</td></tr>
+<tr><td><code>window_start</code>, <code>window_end</code></td><td>Supplied bounds, otherwise earliest/latest attributed observation</td></tr>
+<tr><td><code>status</code></td><td><code>measured</code> or <code>partial</code>, scoped to selected source snapshots</td></tr>
+</tbody></table>
+</div>
+<p>A token column remains unbound if any contributing request lacks that count;
+known zero remains zero. The source unit is <code>inSession</code>. A detail row's source
+set contains sessions contributing that dimension pair; its unattributed count
+includes all unassigned requests in those sessions, regardless of their model.
+Requests assigned to another item are excluded from the unattributed count.
+A session shared by multiple detail groups is counted once in the summary;
+consumers must use the summary rather than sum detail coverage counts.
+Unassigned requests with missing/invalid observation times are conservatively
+included in coverage counts even when bounds are supplied.</p>
+<p><code>partial</code> means an unattributed request exists or any contributing source lacks
+an affirmative <code>usageSourceComplete</code> assertion. That optional boolean records
+whether a session snapshot was parsed without unreadable, abstained or conflicting
+requests at publication time. The deterministic publisher emits <code>true</code> only after
+its existing complete-read gate passes. Legacy snapshots without the assertion
+remain partial. A missing/invalid attributed timestamp also makes its source
+partial; it contributes only to an unbounded query and leaves window endpoints
+unbound if no contributing timestamps are known. Explicit bounds exclude requests
+whose observation times cannot be established.</p>
+<p><code>measured</code> proves coverage of this selected published subset, never lifetime
+spend, current transcript freshness, generation completeness or invoice cost.
+No monetary columns are returned in v1. Any future priced extension must cite
+<code>catalogue_version</code> from the versioned price catalogue and preserve token facts
+and pricing assumptions separately. This contract stores neither totals nor a
+status judgment; both are computed at read time.</p>
 <div style="break-before: page; page-break-before: always;"></div><h1 id="github-ingress-one-reader-typed-facts-events"><a class="header" href="#github-ingress-one-reader-typed-facts-events">GitHub ingress: one reader, typed facts, events</a></h1>
 <p><strong>Status: proposed (2026-10-28).</strong> Shapes and the producer are source only.
 Nothing is deployed, scheduled or registered with GitHub by these changes.</p>
