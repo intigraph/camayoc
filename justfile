@@ -8,7 +8,8 @@ check:
     npx --yes markdownlint-cli2 "**/*.md" "!node_modules" "!.venv"
 
 test:
-    python3 -m unittest discover -s tests -v
+    uv run --frozen --python 3.11 --group review python scripts/review_preflight.py
+    uv run --frozen --python 3.11 --group review python -m unittest discover -s tests -v
 
 # Locked, project-managed interpreter for RDF review, not a runtime migration.
 review-preflight:
