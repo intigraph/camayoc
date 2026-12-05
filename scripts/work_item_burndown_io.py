@@ -34,13 +34,15 @@ class Transport:
     def __call__(self, path, body=None, *, method='POST'):
         # Resolve before HTTP; a missing credential is not an unauthenticated
         # production probe. It never enters argv, logs, or error text.
-        token = planes.auth_token()
+        endpoint, reference = planes.quipu_auth.routing_module().destination(self.server, path, body)
+        token = (planes.quipu_auth.routing_module().credential(reference)
+                 if reference else planes.auth_token())
         if not token:
             raise b.Unknown('nonempty Quipu credential required before HTTP')
         headers = {'Content-Type': 'application/json', 'X-Quipu-Client': self.client,
                    'Authorization': 'Bearer '+token, **planes.provenance_headers(self.client)}
         data = None if method == 'GET' else json.dumps(body).encode()
-        req = Request(self.server+path, data=data, headers=headers, method=method)
+        req = Request(endpoint+path, data=data, headers=headers, method=method)
         started = time.monotonic()
         try:
             with self.opener(req, timeout=4) as response:

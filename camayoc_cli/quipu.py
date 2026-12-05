@@ -18,6 +18,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from . import routing
+
 DEFAULT_SERVER = "http://localhost:3030"
 ROOT_GRAPH = "urn:quipu:graph:root"
 READ_PATHS = {"/query", "/ask", "/resolve", "/health", "/search"}
@@ -137,11 +139,15 @@ class Client:
 
     def _request_once(self, path: str, body: dict | None = None, timeout: float | None = None) -> dict:
         headers = {"Content-Type": "application/json", "X-Quipu-Client": "camayoc-cy", **provenance_headers(self.provenance_env)}
-        bearer = token()
+        try:
+            endpoint, reference = routing.destination(self.base, path, body)
+            bearer = routing.credential(reference) if reference else token()
+        except routing.RoutingError as exc:
+            raise QuipuError(str(exc)) from None
         if bearer:
             headers["Authorization"] = f"Bearer {bearer}"
         data = None if body is None else json.dumps(body).encode()
-        req = urllib.request.Request(self.base + path, data=data, headers=headers,
+        req = urllib.request.Request(endpoint + path, data=data, headers=headers,
                                      method="GET" if body is None else "POST")
         request_timeout = timeout or self.timeout
         if self.deadline is not None:

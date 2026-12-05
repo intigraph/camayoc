@@ -259,7 +259,7 @@ def main(argv: list[str] | None = None) -> int:
             filters = {f: getattr(args, f, None) for r in entity["recall"] for f in r.get("filters", [])}
             out = memory.recall(args.entity, filters, history=getattr(args, "history", None),
                                 query=text, limit=args.limit)
-            if out.data.get("overflow"):
+            if out.data.get("overflow") or out.data.get("partial"):
                 print(out.data["warning"], file=sys.stderr)
             return _emit(out, args.json)
         if args.command == "entity":

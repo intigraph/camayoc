@@ -111,7 +111,8 @@ def _call(path: str, payload: dict | None = None) -> dict:
     is_write = path == "/knot"
     if is_write:
         try:
-            headers = planes.quipu_auth.write_headers(planes.SERVER, planes.AUTH)
+            endpoint, headers = planes.quipu_auth.write_destination(planes.SERVER, path, payload, planes.AUTH)
+            req.full_url = endpoint + path
         except planes.quipu_auth.CredentialRefused as exc:
             raise ExtractError(str(exc)) from None
         req.add_header("Authorization", headers["Authorization"])
@@ -128,7 +129,7 @@ def _call(path: str, payload: dict | None = None) -> dict:
     except urllib.error.HTTPError as exc:
         if exc.code == 401 and is_write:
             exc.close()
-            raise ExtractError(str(planes.quipu_auth.refuse(planes.SERVER, "rejected (HTTP 401)"))) from None
+            raise ExtractError(str(planes.quipu_auth.refuse(endpoint, "rejected (HTTP 401)"))) from None
         if exc.code == 404:
             raise ExtractError(
                 f"{path} returned 404 — this quipu predates the surface this "
