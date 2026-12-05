@@ -263,11 +263,19 @@ def evaluate(kind, post, request):
     scope = None if full else targets(post, kind, request.get("changes", []), request.get("items", []))
     if full:
         records = bb.evaluate(post, today=instant.date()) if kind == "blocked" else rd.evaluate(post, now=instant)
-    elif kind == "blocked":
-        records = [r for item in scope for r in bb.evaluate(post, item=item, today=instant.date(), batch_history=True)]
     else:
-        records = [rd.judge(post, item, instant) for item in scope]
-        records = [r for r in records if r["basis"]]
+        def evaluate_item(reads, item):
+            if kind == "blocked":
+                rows = bb.evaluate(reads, item=item, today=instant.date(), batch_history=True)
+            else:
+                record = rd.judge(reads, item, instant)
+                rows = [record] if record["basis"] else []
+            return rows, {r[key]: next_check(reads, kind, r, now) for r in rows}
+        groups = bb.batched(post, [lambda reads, item=item: evaluate_item(reads, item)
+                                   for item in scope])
+        return {"version": 1, "scope": scope,
+                "records": [r for rows, _ in groups for r in rows],
+                "next_checks": {k: v for _, checks in groups for k, v in checks.items()}}
     return {"version": 1, "scope": scope, "records": records,
             "next_checks": {r[key]: next_check(post, kind, r, now) for r in records}}
 

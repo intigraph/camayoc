@@ -48,6 +48,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from urllib.parse import unquote
@@ -115,6 +116,175 @@ class _EvaluationReads:
         return self.post(endpoint, body)
 
 
+
+class _PendingRead(BaseException):
+    """Suspend a pure item evaluation until its pending reads are available."""
+
+
+class BatchReads:
+    """Coalesce independent SELECTs without joins or cross-graph leakage.
+
+    Evaluations restart at a missing read; only complete results enter the
+    cache. This preserves conditional read semantics, including negative reads,
+    while sharing each dependency layer across the requested items. The cache
+    and all pending work belong to one adapter call.
+    """
+
+    MAX_BRANCHES = 128
+    _token = r"(?:<[^<>\s]*>|\?[A-Za-z_][A-Za-z_0-9]*|a)"
+    _triple = re.compile(rf"{_token}\s+{_token}\s+{_token}")
+    _variable = re.compile(r"<[^>]*>|\?[A-Za-z_][A-Za-z_0-9]*")
+
+    def __init__(self, post):
+        self.post, self.cache, self.pending = post, {}, {}
+        self.probe_results = {}
+
+    @staticmethod
+    def key(endpoint, body):
+        return endpoint, json.dumps(body, sort_keys=True)
+
+    @classmethod
+    def parts(cls, body):
+        if set(body) - {"query", "graph"}:
+            return None
+        match = re.fullmatch(r"SELECT ((?:\?\w+\s*)+) WHERE \{ (.*) \}", body.get("query", ""))
+        if not match:
+            return None
+        columns, pattern_text = match.groups()
+        triples = cls._triple.findall(pattern_text)
+        residue = cls._triple.sub("", pattern_text)
+        if not triples or re.sub(r"UNION|[{}\s]", "", residue):
+            return None
+        return columns.split(), triples
+
+    def __call__(self, endpoint, body):
+        key = self.key(endpoint, body)
+        if key in self.cache:
+            return self.cache[key]
+        if endpoint != "/query" or self.parts(body) is None:
+            # Native authority queries and executable ASK conditions retain
+            # their own protocol; only the adapter's single patterns coalesce.
+            result = self.post(endpoint, body)
+            self.cache[key] = result
+            return result
+        self.pending[key] = body
+        raise _PendingRead()
+
+    def _enqueue(self, key, body):
+        self.pending[key] = body
+        # Read small, related predicate families together when the subject is
+        # already known. Every extra branch remains bound to that subject.
+        parts = self.parts(body)
+        triples = [t.split() for t in parts[1]]
+        subjects = {t[0] for t in triples}
+        if len(subjects) != 1 or not next(iter(subjects)).startswith("<"):
+            return
+        subject = next(iter(subjects))
+        predicates = {t[1] for t in triples}
+        families = [
+            ("blockedOn", [("observes", "obs"), ("closedAt", "c")]),
+            ("observedAt", [("observedStatus", "st"), ("observedValue", "v"),
+                            ("observedBlockedOn", "t")]),
+            ("resolutionQuery", [("blockerKind", "v"), ("resolvesOn", "v")]),
+        ]
+        if "a" in predicates:
+            families.append((None, [("closedAt", "c"), ("observes", "obs")]))
+        for trigger, fields in families:
+            if trigger is not None and not predicates.intersection(f"<{iri}>" for iri in term_iris(trigger)):
+                continue
+            for name, variable in fields:
+                query = f"SELECT ?{variable} WHERE {{ {pattern(subject, name, '?' + variable)} }}"
+                extra = {**body, "query": query}
+                extra_key = self.key("/query", extra)
+                if extra_key not in self.cache:
+                    self.pending[extra_key] = extra
+
+    def select(self, query):
+        missing = False
+        for graph in graphs():
+            body = {"query": query, **({"graph": graph} if graph else {})}
+            key = self.key("/query", body)
+            if key not in self.cache:
+                if self.parts(body) is None:
+                    return select(self.__call__, query)
+                self._enqueue(key, body)
+                missing = True
+        if missing:
+            raise _PendingRead()
+        return select(self.__call__, query)
+
+    def flush(self):
+        grouped = {}
+        for key, body in self.pending.items():
+            grouped.setdefault(body.get("graph"), []).append((key, body))
+        self.pending = {}
+        for graph, requests in grouped.items():
+            batch, size = [], 0
+            for request in requests:
+                count = len(self.parts(request[1])[1])
+                if count > self.MAX_BRANCHES:
+                    result = self.post("/query", request[1])
+                    self._check(result)
+                    self.cache[request[0]] = result
+                    continue
+                if size + count > self.MAX_BRANCHES:
+                    self._flush_batch(graph, batch)
+                    batch, size = [], 0
+                batch.append(request)
+                size += count
+            if batch:
+                self._flush_batch(graph, batch)
+
+    @staticmethod
+    def _check(result):
+        if not isinstance(result.get("rows"), list) or result.get("truncated"):
+            raise ValueError("batched query unproven")
+
+    def _flush_batch(self, graph, batch):
+        branches, columns, maps = [], [], []
+        for i, (_, body) in enumerate(batch):
+            selected, triples = self.parts(body)
+            variables = set(v for t in triples for v in re.findall(r"\?\w+", t))
+            mapping = {v: f"?b{i}_{v[1:]}" for v in variables}
+            maps.append({mapping[v][1:]: v[1:] for v in selected})
+            columns.extend(mapping[v] for v in selected)
+            for triple in triples:
+                branches.append(self._variable.sub(lambda m: mapping.get(m[0], m[0]), triple))
+        body = {"query": f"SELECT {' '.join(columns)} WHERE {{ {union(branches)} }}",
+                **({"graph": graph} if graph else {})}
+        result = self.post("/query", body)
+        self._check(result)
+        for (key, _), mapping in zip(batch, maps):
+            rows, seen = [], set()
+            for row in result["rows"]:
+                projected = {old: row[new] for new, old in mapping.items() if row.get(new) is not None}
+                if not projected:
+                    continue
+                identity = json.dumps(projected, sort_keys=True)
+                if identity not in seen:
+                    seen.add(identity)
+                    rows.append(projected)
+            self.cache[key] = {"rows": rows, "truncated": False}
+
+
+def batched(post, jobs):
+    """Evaluate independent read-only jobs in dependency rounds, in input order."""
+    reads = post if isinstance(post, BatchReads) else BatchReads(post)
+    remaining = list(enumerate(jobs))
+    results = [None] * len(remaining)
+    while remaining:
+        waiting = []
+        for i, job in remaining:
+            try:
+                results[i] = job(reads)
+            except _PendingRead:
+                waiting.append((i, job))
+        if waiting:
+            reads.flush()
+        remaining = waiting
+    return results
+
+
 def graphs() -> list[str | None]:
     """Where blocking facts live: the default graph, the observed records (the
     tracker projection), seeds boards, and the DECLARED plane (conditions
@@ -159,6 +329,10 @@ def _local(term: str) -> str:
 
 def select(post, query: str) -> list[dict]:
     """Rows from every graph a record can live in, de-duplicated."""
+    if isinstance(post, BatchReads):
+        return post.select(query)
+    if isinstance(post, _EvaluationReads) and isinstance(post.post, BatchReads):
+        return post.post.select(query)
     seen, rows = set(), []
     for graph in graphs():
         result = post("/query", {"query": query, **({"graph": graph} if graph else {})})
@@ -435,7 +609,14 @@ def blocker_state(post, target: str, today: dt.date, probes=None) -> tuple[str, 
             values = [_prop(post, target, a) for a in args]
             if None in values:
                 return UNKNOWN, f"{target}: {kind} blocker missing {args}"
-            answer = probes[kind](*values)
+            reads = post.post if isinstance(post, _EvaluationReads) else post
+            if isinstance(reads, BatchReads):
+                probe_key = (id(probes[kind]), tuple(values))
+                if probe_key not in reads.probe_results:
+                    reads.probe_results[probe_key] = probes[kind](*values)
+                answer = reads.probe_results[probe_key]
+            else:
+                answer = probes[kind](*values)
             if answer is None:
                 return UNKNOWN, f"{target}: {kind} {' '.join(values)} could not be checked"
             return (RESOLVED if answer else UNRESOLVED), f"{target}: {kind} {' '.join(values)} -> {answer}"
@@ -493,29 +674,36 @@ def evaluate(post, *, item: str | None = None, today: dt.date | None = None,
             for row in select(post, f"SELECT ?t WHERE {{ {pattern(f'<{A}{latest}>', 'observedBlockedOn', '?t')} }}"):
                 by_item.setdefault(item, []).append(_local(row["t"]))
     elif not item:
-        owner: dict[str, str | None] = {}
-        for row in select(post, f"SELECT ?obs ?t WHERE {{ {pattern('?obs', 'observedBlockedOn', '?t')} }}"):
+        edges = select(post, f"SELECT ?obs ?t WHERE {{ {pattern('?obs', 'observedBlockedOn', '?t')} }}")
+        def projected(reads, row):
+            reads = _EvaluationReads(reads, batch_history=True)
             obs = _local(row["obs"])
-            if obs not in owner:
-                found = select(post, f"SELECT ?w WHERE {{ {pattern('?w', 'observes', f'<{A}{obs}>')} }}")
-                owner[obs] = _local(found[0]["w"]) if found else None
-            w = owner[obs]
-            if w and latest_observation(post, w) == obs:
-                by_item.setdefault(w, []).append(_local(row["t"]))
-    out = []
-    for w, targets in sorted(by_item.items()):
+            found = select(reads, f"SELECT ?w WHERE {{ {pattern('?w', 'observes', f'<{A}{obs}>')} }}")
+            w = _local(found[0]["w"]) if found else None
+            return (w, _local(row["t"])) if w and latest_observation(reads, w) == obs else None
+        for edge in batched(post, [lambda reads, row=row: projected(reads, row) for row in edges]):
+            if edge:
+                w, target = edge
+                by_item.setdefault(w, []).append(target)
+    def judge_item(post, w, targets):
         if current_status(post, w) in ("closed", "tombstone"):
-            continue
+            return None
         names = sorted(set(targets))
         judged = [blocker_state(post, t, today, probes) for t in names]
         state = verdict([s for s, _ in judged])
-        out.append({"item": w, "verdict": state,
+        return {"item": w, "verdict": state,
                     **({"event_id": event_id(post, w, names, judged)} if state == UNBLOCKED else {}),
                     "evidence": evidence_id(w, [(t, s) for t, (s, _) in zip(names, judged)]),
                     "assignee": current_assignee(post, w),
                     "blockers": [{"target": t, "state": s, "why": why}
-                                 for t, (s, why) in zip(names, judged)]})
-    return out
+                                 for t, (s, why) in zip(names, judged)]}
+    if item is not None:
+        return [r for w, targets in sorted(by_item.items())
+                if (r := judge_item(post, w, targets)) is not None]
+    results = batched(post, [lambda reads, w=w, targets=targets:
+                            judge_item(_EvaluationReads(reads, batch_history=True), w, targets)
+                            for w, targets in sorted(by_item.items())])
+    return [r for r in results if r is not None]
 
 
 def main(argv=None) -> int:
