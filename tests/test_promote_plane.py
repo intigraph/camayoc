@@ -159,13 +159,23 @@ class ShippedAuthorityTests(unittest.TestCase):
     def test_the_shipped_grants_are_exactly_the_decided_ones(self):
         promote_plane.AUTHORITY_PATH = ROOT / "config" / "plane-authority.json"
         self.assertEqual(
-            {"publish_work_cost.py": ["read:crew:records"], "sattler": ["crew:declared"]},
+            {"publish_work_cost.py": ["read:crew:records"],
+             "read_work_cost.py": ["read:crew:records"],
+             "sattler": ["crew:declared"]},
             promote_plane.load_authority(),
         )
 
     def test_the_grantee_still_cannot_promote_its_own_output(self):
         with self.assertRaises(promote_plane.PromotionRefused):
             promote_plane.check_not_self_promotion("sattler", "sattler")
+
+    def test_the_cost_reader_cannot_promote_into_any_plane(self):
+        promote_plane.AUTHORITY_PATH = ROOT / "config" / "plane-authority.json"
+        grants = promote_plane.load_authority()
+        for plane in promote_plane.planes.PLANES:
+            with self.subTest(plane=plane):
+                with self.assertRaises(promote_plane.PromotionRefused):
+                    promote_plane.check_authority("read_work_cost.py", plane, grants)
 
 
 class PromotionRecordTests(unittest.TestCase):
