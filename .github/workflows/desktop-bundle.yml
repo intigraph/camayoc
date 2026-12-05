@@ -63,8 +63,8 @@ jobs:
           else
             native_arch=x86_64
           fi
-          lipo -verify_arch "$native_arch" dist/cy/cy
-          lipo -verify_arch "$native_arch" native/quipu-server
+          lipo dist/cy/cy -verify_arch "$native_arch"
+          lipo native/quipu-server -verify_arch "$native_arch"
       - name: Validate, pack and prove manifest launch in clean HOME
         env:
           ARCH: ${{ matrix.arch }}
