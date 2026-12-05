@@ -576,3 +576,9 @@ SLICES["jobs"] = {
     1: {"query": None, "expressible": "AgentTypes carry harness, turnBudget, lifetimeSeconds and verdictShape in the accepted recruitment profile. packs/jobs/queries/by-kind.rq proves the offline snapshot; a named stored query is not yet installed."},
     2: {"query": None, "gap": "The pack's run-conclusion query is provisional until the sibling run-ingress slice supplies the final run/verdict contract.", "needs": ["governed run/verdict ingress contract and records"]},
 }
+
+# Lane query files are executable templates, not installed stored queries.
+SLICES["build-provenance"] = {
+    1: {"query": None, "expressible": "competency/build-provenance/built-against.rq answers in the lane graph; no named stored query is installed."},
+    2: {"query": None, "expressible": "competency/build-provenance/containing-artifacts.rq answers in the lane graph; no named stored query is installed."},
+}
