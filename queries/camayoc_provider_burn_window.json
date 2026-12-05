@@ -2,7 +2,7 @@
   "action": "load",
   "name": "camayoc_provider_burn_window",
   "description": "verification-and-liveness Q20: consumption per provider over a half-open window [from, to) \u2014 the numerator of a burn rate, whose denominator is the window the caller chose. Answerable without ever knowing the ceiling: rate needs consumption alone, which is why this survives a provider that publishes no quota.",
-  "template": "PREFIX aegis: <http://aegis.gastown.local/ontology/> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?provider (SUM(?tokens) AS ?totalTokens) WHERE { ?record a aegis:UsageRecord ; aegis:provider ?provider ; aegis:observedAt ?at ; aegis:tokensConsumed ?tokens . FILTER(?at >= \"{from}\" && ?at < \"{to}\") } GROUP BY ?provider ORDER BY ?provider",
+  "template": "PREFIX aegis: <http://aegis.gastown.local/ontology/> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?provider (SUM(?tokens) AS ?totalTokens) FROM <{records}> FROM <urn:quipu:graph:root> WHERE { ?record a aegis:UsageRecord ; aegis:provider ?provider ; aegis:observedAt ?at ; aegis:tokensConsumed ?tokens . FILTER(?at >= \"{from}\" && ?at < \"{to}\") } GROUP BY ?provider ORDER BY ?provider",
   "params": [
     {
       "name": "from",
@@ -15,6 +15,12 @@
       "type": "text",
       "required": true,
       "description": "to parameter for this stored query."
+    },
+    {
+      "name": "records",
+      "type": "iri",
+      "required": true,
+      "description": "Observed records plane IRI, resolved with planes.plane_for(\"observed\"). Bootstrap supplies this default from the configured plane namespace."
     }
   ]
 }
