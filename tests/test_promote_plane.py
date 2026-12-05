@@ -328,8 +328,12 @@ class PromotionAgainstARealStoreTests(unittest.TestCase):
         crew:declared without the edge, and the script must say so (exit 5)."""
         self.assertTrue(self.ask("crew:inferred"))
         self.assertFalse(self.ask("crew:declared"))
-        mutant_dir = Path(self.temp.name) / "mutant"
-        mutant_dir.mkdir()
+        mutant_root = Path(self.temp.name) / "mutant"
+        mutant_dir = mutant_root / "scripts"
+        mutant_dir.mkdir(parents=True)
+        routing_dir = mutant_root / "camayoc_cli"
+        routing_dir.mkdir()
+        (routing_dir / "routing.py").write_text((ROOT / "camayoc_cli" / "routing.py").read_text())
         (mutant_dir / "planes.py").write_text((ROOT / "scripts" / "planes.py").read_text())
         (mutant_dir / "quipu_auth.py").write_text((ROOT / "scripts" / "quipu_auth.py").read_text())
         source = (ROOT / "scripts" / "promote_plane.py").read_text()
