@@ -209,7 +209,8 @@ def _post(path: str, body: dict, *, client: str, form: bool = False,
     is_write = path not in ("/query", "/search", "/search/nodes", "/search_nodes")
     if is_write:
         try:
-            headers = quipu_auth.write_headers(SERVER, AUTH)
+            endpoint, headers = quipu_auth.write_destination(SERVER, path, body, AUTH)
+            req.full_url = endpoint + path
         except quipu_auth.CredentialRefused as exc:
             raise PlaneError(str(exc)) from None
         req.add_header("Authorization", headers["Authorization"])
@@ -230,7 +231,7 @@ def _post(path: str, body: dict, *, client: str, form: bool = False,
     except urllib.error.HTTPError as e:
         if e.code == 401 and is_write:
             e.close()
-            raise PlaneError(str(quipu_auth.refuse(SERVER, "rejected (HTTP 401)"))) from None
+            raise PlaneError(str(quipu_auth.refuse(endpoint, "rejected (HTTP 401)"))) from None
         if e.code == 404:
             raise PlaneError(
                 f"{path} returned 404 — this quipu has no plane routing. "

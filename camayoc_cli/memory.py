@@ -866,20 +866,24 @@ def _search_memory(entity_name, text, filters, history, limit, client):
     names = list(entities) if entity_name == "all" else [entity_name]
     cap = limit if limit is not None else 50
     rows, seen, truncated = [], set(), False
-    # ROOT holds legacy directives; keep its search separate from the memory
-    # plane union so the store can use each scope's native search index.
+    scopes, missing = [], []
+    partial = False
     for name in names:
-        for graphs in [[quipu.ROOT_GRAPH], list(planes.iris().values())]:
-            result = client.search(text, graphs=graphs,
-                                   entity_type=to_iri(entities[name]["class"]), limit=cap + 1)
-            if not isinstance(result.get("results"), list):
-                raise quipu.QuipuError("search response has no results; recall completeness unknown")
-            truncated = truncated or bool(result.get("truncated")) or bool(result.get("has_more"))
-            for row in result["results"]:
-                iri = row.get("entity")
-                if iri and iri not in seen:
-                    seen.add(iri)
-                    rows.append({**row, "iri": iri, "kind": name})
+        result = client.search(text, entity_type=to_iri(entities[name]["class"]), limit=cap + 1)
+        if not isinstance(result.get("results"), list):
+            raise quipu.QuipuError("search response has no results; recall completeness unknown")
+        scope = result.get("search_scope", {})
+        scopes.append(scope)
+        partial = partial or bool(result.get("partial")) or bool(scope.get("partial")) or scope.get("status") == "partial"
+        for shard in scope.get("shards", []):
+            if shard.get("status") not in ("ok", "complete"):
+                missing.append(shard)
+        truncated = truncated or bool(result.get("truncated")) or bool(result.get("has_more"))
+        for row in result["results"]:
+            iri = row.get("entity")
+            if iri and iri not in seen:
+                seen.add(iri)
+                rows.append({**row, "iri": iri, "kind": name})
     rows.sort(key=lambda r: r.get("score", 0), reverse=True)
     count = len(rows)
     overflow = truncated or count > cap
@@ -888,5 +892,15 @@ def _search_memory(entity_name, text, filters, history, limit, client):
     lines = [f"[{r['kind']}] {r.get('text', '')} {r['iri']}" for r in rows]
     if not rows:
         lines = ["no indexed memory records match (search coverage is bounded)"]
-    return Outcome(1 if overflow and limit is None else 0, lines,
-                   {"query": text, "rows": rows, "overflow": overflow, "warning": warning})
+    for scope in scopes:
+        for shard in scope.get("shards", []):
+            lines.append("graph store: " + json.dumps(shard, sort_keys=True))
+    partial = partial or bool(missing)
+    if partial:
+        warning = "Recall partial: missing graph stores: " + ", ".join(
+            str(s.get("store", s.get("store_alias", s.get("alias", "unknown")))) + " (" + str(s.get("graph", "unknown")) + ")"
+            for s in missing) + (" (coverage incomplete)" if not missing else "") + ("; " + warning if overflow else "")
+        lines.append(warning)
+    return Outcome(1 if partial or (overflow and limit is None) else 0, lines,
+                   {"query": text, "rows": rows, "overflow": overflow, "warning": warning,
+                    "partial": partial, "search_scope": scopes})

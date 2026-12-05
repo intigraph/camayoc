@@ -260,3 +260,35 @@ just test
 ## 📜 License
 
 [Apache-2.0](LICENSE).
+
+## Graph-store writer routes
+
+With a home server that mounts graph stores (Quipu #1476), keep `QUIPU_SERVER`
+pointing at the home. Text recall sends omitted-scope searches to that home,
+which searches its mounted stores. Recall preserves shard coverage and hit
+provenance in JSON, prints shard status in text, and exits nonzero for partial
+coverage even with an explicit result limit.
+
+Set `CAMAYOC_GRAPH_ROUTES` to a JSON file mapping exact graph IRIs to writers:
+
+```json
+{
+  "https://example.org/graph/memory": {
+    "endpoint": "https://writer.example.org",
+    "credential_file": "/run/secrets/memory-writer"
+  }
+}
+```
+
+Credential files contain the bearer and should be readable only by the caller.
+Configuration holds file references, never credential values. Routed writes use
+only the writer credential; missing credentials or unavailable writers fail
+without falling back to home. Unrouted writes use home, whose ownership refusal
+names the graph and store requiring a route. Reads continue using home credentials.
+The CLI, capture/replay, and ingress transports use the same routing rules.
+Mixed graph batches are refused before sending. With routes configured, SPARQL
+updates are conservatively refused: submit individual explicitly scoped graph
+writes instead of splitting an update across independent stores.
+
+The graph-store tests use two disposable local HTTP fakes of the Quipu #1476
+ownership and search-shard contract; they do not run real Quipu binaries.
