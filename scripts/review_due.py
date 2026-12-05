@@ -378,7 +378,8 @@ def judge(post, entity: str, now: dt.datetime, *, native_reader=None) -> dict:
 
 def evaluate(post, *, now: dt.datetime | None = None) -> list[dict]:
     now = now or dt.datetime.now(dt.timezone.utc)
-    return [judge(post, e, now) for e in discover(post)]
+    from blocked_by import batched
+    return batched(post, [lambda reads, e=e: judge(reads, e, now) for e in discover(post)])
 
 
 def main(argv=None) -> int:
