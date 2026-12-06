@@ -52,6 +52,7 @@ jobs:
           sha256sum -c SHA256SUMS
           sha256sum -c desktop-arm64.sha256
           sha256sum -c desktop-x64.sha256
+          sha256sum -c desktop-windows-x64.sha256
           current_revision=$(gh api "repos/$GH_REPO/commits/$RELEASE_TAG" --jq .sha)
           expected_revision=$(python3 -c 'import json; print(json.load(open("source.json"))["source_revision"])')
           test "$current_revision" = "$expected_revision"
@@ -59,7 +60,7 @@ jobs:
           python3 -c 'import json; p=json.load(open("source.json")); print("Source bundle from revision " + p["source_revision"] + ". The dependency-free Python CLI wheel is also attached.")' > notes.txt
           wheel=$(python3 -c 'import json; print(json.load(open("source.json"))["wheel"]["artifact"])')
           python3 -c 'import hashlib,json,sys; p=json.load(open("source.json")); w=p["wheel"]; assert w["artifact"] == "camayoc-" + p["version"] + "-py3-none-any.whl"; assert hashlib.sha256(open(w["artifact"],"rb").read()).hexdigest() == w["sha256"]'
-          echo 'Includes native macOS arm64 and x64 Claude Desktop memory extensions. See docs/desktop-extension.md for installation and the manual Gatekeeper check.' >> notes.txt
+          echo 'Includes native macOS arm64, macOS x64 and Windows x64 Claude Desktop memory extensions. See docs/desktop-extension.md for installation and the manual Gatekeeper check.' >> notes.txt
           gh release create "$RELEASE_TAG" "camayoc-${RELEASE_TAG}.tar.gz" "$wheel" *.mcpb desktop-*.sha256 SHA256SUMS source.json --verify-tag --title "Camayoc $RELEASE_TAG" --notes-file notes.txt
 
   repository-pendant:

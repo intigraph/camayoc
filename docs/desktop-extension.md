@@ -63,12 +63,13 @@ launches `server/cy.exe desktop-mcp`, alongside `server/quipu-server.exe`.
 Native Windows byte-range locking holds the database for the whole MCP session
 and refuses a second session, just as the existing macOS lock does.
 
-Windows release bundles are not enabled yet. The macOS release workflow keeps
-its existing pin; the Windows pin will be selected separately. Before enabling Windows release publication, pin
-a released Windows archive by version and SHA256, verify its publisher checksum,
-and run the manifest smoke on a Windows runner. Do not substitute a locally
-built server or an unverified development artifact. The release tag must wait
-for that dependency and a successful Windows smoke proof.
+The desktop workflow builds Windows x64 on `windows-latest`, using the released
+`quipu-ai-v0.19.13` Windows archive. It checks the archive against both a pinned
+SHA256 and the publisher checksum before extracting it. The executable checksum
+and store version are included in the bundle receipt. macOS retains its existing
+store pin. Every platform must pass its native manifest smoke before the release
+workflow publishes bundles and their checksum receipts. Cut the release tag only
+after the Windows workflow has passed on the merged source.
 
 For a native Windows packaging check, freeze `cy` with PyInstaller and place the
 verified released `quipu-server.exe` and its license in `native`, then run:
@@ -84,14 +85,14 @@ Set `$StoreVersion` to the released store version and `$StoreExecutableSha256`
 to the SHA256 of the extracted executable, after verifying the release archive
 against its publisher checksum. Both inputs are required on Windows; a mismatch
 is refused before staging. The bundle includes them in `quipu-source.json`.
-No Windows release version or checksum is selected by the source implementation.
+The workflow selects the Windows store version and archive checksum explicitly.
 
 This produces `camayoc-<version>-windows-x64.mcpb`. The smoke harness uses an
 isolated Windows profile and APPDATA, starts the manifest command, provisions
 memory, records and recalls a decision, stops, and verifies recall after restart.
 The platform unit workflow exercises native lock contention on Windows, macOS
-and Linux. Actual Windows bundle smoke and release publication remain pending
-the released server asset.
+and Linux. The desktop workflow runs the actual Windows bundle smoke against the released
+server before uploading the artifact.
 
 The platform unit workflow also exercises CLI imports, a stubbed store startup,
 provisioning dispatch, MCP discovery and clean shutdown without downloading a
