@@ -1,7 +1,6 @@
 """Self-contained desktop memory. No inherited fleet endpoint or interface tools."""
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -12,7 +11,7 @@ import subprocess
 import sys
 import time
 
-from . import initialize, mcp, memory, quipu
+from . import initialize, locking, mcp, memory, quipu
 
 
 def handle(message):
@@ -40,24 +39,33 @@ def handle(message):
     return mcp.handle(message)
 
 
+def state_directory():
+    """Return the platform-owned persistent Desktop directory."""
+    if sys.platform == 'win32':
+        appdata = os.environ.get('APPDATA')
+        if not appdata or not Path(appdata).is_absolute():
+            raise quipu.QuipuError('Desktop requires an absolute APPDATA directory.')
+        return Path(appdata) / 'Camayoc'
+    return Path.home() / 'Library/Application Support/Camayoc'
+
+
 def main():
     def stop(signum, frame):
         raise SystemExit(0)
     signal.signal(signal.SIGTERM, stop)
-    state = Path.home() / 'Library/Application Support/Camayoc'
+    state = state_directory()
     if any(p.is_symlink() for p in (state, *state.parents)):
         raise quipu.QuipuError('Desktop state directories must not be symlinks.')
     state.mkdir(parents=True, mode=0o700, exist_ok=True)
     os.chmod(state, 0o700)
     # Lock the persistent database for this stdio session. A second Desktop
     # instance fails explicitly rather than opening the same store twice.
-    with (state / 'desktop.lock').open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with (state / 'desktop.lock').open('a+b') as lock, locking.exclusive(lock, blocking=False):
         return run(state)
 
 
 def run(state):
-    binary = Path(sys.executable).resolve().parent / 'quipu-server'
+    binary = Path(sys.executable).resolve().parent / ('quipu-server.exe' if sys.platform == 'win32' else 'quipu-server')
     if not binary.is_file():
         raise quipu.QuipuError('Bundled quipu-server is missing.')
     # Ignore inherited remote endpoints, credentials, namespace overrides and

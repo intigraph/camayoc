@@ -4,12 +4,13 @@ its mutation lock. A separate nonblocking lock permits one ordered replayer.
 from __future__ import annotations
 
 from contextlib import contextmanager
-import fcntl
 import json
 import os
 from pathlib import Path
 import stat
 import tempfile
+
+from . import locking
 
 MAX_BYTES = 16 * 1024 * 1024
 MAX_RECORD_BYTES = 1024 * 1024
@@ -27,7 +28,9 @@ def queue_path(env=None):
 
 def _read(path):
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        if path.is_symlink():
+            raise QueueError('queue must not be a symlink')
+        fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_NOFOLLOW', 0))
     except FileNotFoundError:
         return []
     with os.fdopen(fd, 'rb') as stream:
@@ -61,11 +64,8 @@ def locked(path, *, replay=False):
     with os.fdopen(fd, 'a') as stream:
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
             raise QueueError('lock is not a regular file')
-        fcntl.flock(stream, fcntl.LOCK_EX | (fcntl.LOCK_NB if replay else 0))
-        try:
+        with locking.exclusive(stream, blocking=not replay):
             yield
-        finally:
-            fcntl.flock(stream, fcntl.LOCK_UN)
 
 
 def _sync_dir(path):

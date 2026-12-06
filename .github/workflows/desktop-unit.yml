@@ -1,0 +1,32 @@
+name: Desktop platform tests
+
+on:
+  pull_request:
+    paths:
+      - 'camayoc_cli/**'
+      - 'scripts/*desktop_bundle.py'
+      - 'tests/test_desktop.py'
+      - 'tests/test_locking.py'
+      - 'tests/test_build_desktop_bundle.py'
+      - '.github/workflows/desktop-unit.yml'
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-14, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Test native locking, state paths and manifests
+        run: python -m unittest discover -s tests -p test_locking.py
+      - run: python -m unittest discover -s tests -p test_desktop.py
+      - run: python -m unittest discover -s tests -p test_build_desktop_bundle.py
