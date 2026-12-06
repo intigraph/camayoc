@@ -300,3 +300,22 @@ class NativeBusyDiagnostics(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class NativeUncertaintyMetrics(unittest.TestCase):
+    def test_read_failure_move_uncertain_effect_and_unknown_custody_are_distinct(self):
+        cases=[({'status':'UNKNOWN','writes':0,'indeterminate':0},2,0,1,0),
+               ({'status':'UNKNOWN','writes':1,'indeterminate':1},2,1,1,0),
+               ({'status':'UNKNOWN','moved_verified':1,'indeterminate':0},2,0,1,1),
+               ({'status':'UNKNOWN'},2,-1,0,0),
+               ({'status':'UNKNOWN','indeterminate':None},2,-1,0,0),
+               ({'status':'OK','writes':0,'verified':7,'moved_verified':7,'indeterminate':0,'retired_effects':1},0,0,1,7)]
+        for receipt,code,uncertain,known,moved in cases:
+            with self.subTest(receipt=receipt),patch.object(sync.camayoc_metrics,'push',return_value=(True,'')) as push,redirect_stdout(io.StringIO()):
+                self.assertEqual(sync.publish_native_receipt(SimpleNamespace(publish_status=True,actor='fixture'),
+                                                           receipt,1000,None,'urn:private:board'),code)
+                text=push.call_args.args[1]
+                self.assertIn(f'camayoc_workitem_ingress_indeterminate {uncertain}\n',text)
+                self.assertIn(f'camayoc_workitem_ingress_indeterminate_known {known}\n',text)
+                self.assertIn(f'camayoc_workitem_ingress_moved_verified {moved}\n',text)
+                self.assertIn(f'camayoc_workitem_ingress_exit_status {code}\n',text)
