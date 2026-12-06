@@ -54,3 +54,34 @@ python scripts/build_desktop_bundle.py --cy-dir dist/cy \
   --quipu-server native/quipu-server --arch arm64 --output bundles
 python scripts/smoke_desktop_bundle.py bundles/*.mcpb
 ```
+
+## Windows packaging support
+
+The runtime and packager support Windows x64. Windows state lives in
+`%APPDATA%\Camayoc`; an absent or relative `APPDATA` is refused. The manifest
+launches `server/cy.exe desktop-mcp`, alongside `server/quipu-server.exe`.
+Native Windows byte-range locking holds the database for the whole MCP session
+and refuses a second session, just as the existing macOS lock does.
+
+Windows release bundles are not enabled yet. The pinned Quipu v0.14.1 release
+has no Windows server asset. Before enabling Windows release publication, pin
+a released Windows archive by version and SHA256, verify its publisher checksum,
+and run the manifest smoke on a Windows runner. Do not substitute a locally
+built server or an unverified development artifact. The release tag must wait
+for that dependency and a successful Windows smoke proof.
+
+For a native Windows packaging check, freeze `cy` with PyInstaller and place the
+verified released `quipu-server.exe` and its license in `native`, then run:
+
+```powershell
+python scripts/build_desktop_bundle.py --cy-dir dist/cy `
+  --quipu-server native/quipu-server.exe --platform win32 --arch x64 --output bundles
+python scripts/smoke_desktop_bundle.py (Get-ChildItem bundles/*.mcpb).FullName
+```
+
+This produces `camayoc-<version>-windows-x64.mcpb`. The smoke harness uses an
+isolated Windows profile and APPDATA, starts the manifest command, provisions
+memory, records and recalls a decision, stops, and verifies recall after restart.
+The platform unit workflow exercises native lock contention on Windows, macOS
+and Linux. Actual Windows bundle smoke and release publication remain pending
+the released server asset.

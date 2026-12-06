@@ -2,7 +2,9 @@
 """Unpack and launch exactly the manifest command, with a clean HOME and PATH."""
 import json
 from pathlib import Path
-import select
+import os
+import queue
+import threading
 import subprocess
 import sys
 import tempfile
@@ -28,16 +30,32 @@ def smoke(artifact):
         home = root / 'home'
         home.mkdir()
         env = {'HOME': str(home), 'PATH': '/usr/bin:/bin', 'LANG': 'en_US.UTF-8'}
+        if sys.platform == 'win32':
+            env.update({key: os.environ[key] for key in ('SystemRoot', 'WINDIR') if key in os.environ})
+            env.update(USERPROFILE=str(home), APPDATA=str(home / 'AppData/Roaming'),
+                       LOCALAPPDATA=str(home / 'AppData/Local'), TEMP=str(root), TMP=str(root),
+                       PATH=str(Path(os.environ['SystemRoot']) / 'System32'))
+            state = home / 'AppData/Roaming/Camayoc'
+        else:
+            state = home / 'Library/Application Support/Camayoc'
         for attempt in range(2):  # same persisted store survives a full restart
             proc = subprocess.Popen(command, cwd=root, env=env, stdin=subprocess.PIPE,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            replies = queue.Queue()
+            def read_replies():
+                for line in proc.stdout:
+                    replies.put(line)
+                replies.put(b'')
+            reader = threading.Thread(target=read_replies, daemon=True)
+            reader.start()
             def request(mid, method, params=None):
                 proc.stdin.write((json.dumps({'jsonrpc': '2.0', 'id': mid, 'method': method,
                                              'params': params or {}}) + '\n').encode())
                 proc.stdin.flush()
-                if not select.select([proc.stdout], [], [], 45)[0]:
-                    raise AssertionError('Manifest launch timed out')
-                line = proc.stdout.readline()
+                try:
+                    line = replies.get(timeout=45)
+                except queue.Empty:
+                    raise AssertionError('Manifest launch timed out') from None
                 assert line, 'Manifest process exited before replying'
                 reply = json.loads(line)
                 assert reply['id'] == mid and 'error' not in reply, reply
@@ -61,13 +79,14 @@ def smoke(artifact):
                 assert 'Keep desktop decisions locally.' in json.dumps(result), result
                 refused = request(5, 'tools/call', {'name': 'job_run', 'arguments': {}})
                 assert refused['isError'], refused
-                assert (home / 'Library/Application Support/Camayoc/store.db').is_file()
+                assert (state / 'store.db').is_file()
                 proc.stdin.close()
                 assert proc.wait(timeout=10) == 0, proc.stderr.read().decode()
             finally:
                 if proc.poll() is None:
                     proc.kill()
                     proc.wait()
+                reader.join(timeout=5)
                 diagnostics = proc.stderr.read().decode()
                 if diagnostics:
                     print(diagnostics, file=sys.stderr)

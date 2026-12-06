@@ -41,3 +41,26 @@ class DesktopTools(unittest.TestCase):
             desktop.handle({'id': 4, 'method': 'tools/call', 'params': {
                 'name': 'record_decision', 'arguments': {'topic': 'new', 'dry_run': True}}})
         dispatch.assert_called_once()
+
+
+class DesktopState(unittest.TestCase):
+    def test_macos_path_unchanged(self):
+        from pathlib import Path
+        with patch.object(desktop.sys, 'platform', 'darwin'), \
+                patch.object(Path, 'home', return_value=Path('/Users/example')):
+            self.assertEqual(desktop.state_directory(), Path('/Users/example/Library/Application Support/Camayoc'))
+
+    def test_windows_appdata(self):
+        from pathlib import Path
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(desktop.sys, 'platform', 'win32'), \
+                patch.dict(desktop.os.environ, {'APPDATA': tmp}):
+            self.assertEqual(desktop.state_directory(), Path(tmp) / 'Camayoc')
+
+    def test_windows_missing_or_relative_appdata_refused(self):
+        for value in ('', 'relative'):
+            with patch.object(desktop.sys, 'platform', 'win32'), \
+                    patch.dict(desktop.os.environ, {'APPDATA': value}):
+                with self.assertRaises(desktop.quipu.QuipuError):
+                    desktop.state_directory()
