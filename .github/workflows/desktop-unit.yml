@@ -5,7 +5,7 @@ on:
     paths:
       - 'camayoc_cli/**'
       - 'scripts/*desktop_bundle.py'
-      - 'tests/test_desktop.py'
+      - 'tests/test_desktop*.py'
       - 'tests/test_locking.py'
       - 'tests/test_build_desktop_bundle.py'
       - '.github/workflows/desktop-unit.yml'
@@ -30,3 +30,5 @@ jobs:
         run: python -m unittest discover -s tests -p test_locking.py
       - run: python -m unittest discover -s tests -p test_desktop.py
       - run: python -m unittest discover -s tests -p test_build_desktop_bundle.py
+      - name: Prove native startup and queue I/O with a stub store
+        run: python -m unittest discover -s tests -p test_desktop_startup.py

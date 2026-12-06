@@ -26,11 +26,17 @@ def queue_path(env=None):
     return root / 'camayoc' / 'memory-queue.jsonl'
 
 
+def _open(path, flags):
+    """Preserve native no-follow and nonblocking flags where available."""
+    if path.is_symlink():
+        raise QueueError('queue path must not be a symlink')
+    return os.open(path, flags | getattr(os, 'O_NONBLOCK', 0) |
+                   getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0), 0o600)
+
+
 def _read(path):
     try:
-        if path.is_symlink():
-            raise QueueError('queue must not be a symlink')
-        fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_NOFOLLOW', 0))
+        fd = _open(path, os.O_RDONLY)
     except FileNotFoundError:
         return []
     with os.fdopen(fd, 'rb') as stream:
@@ -60,7 +66,7 @@ def queue_length(env=None):
 def locked(path, *, replay=False):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     lock = path.with_suffix('.replay.lock' if replay else '.lock')
-    fd = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW, 0o600)
+    fd = _open(lock, os.O_CREAT | os.O_RDWR)
     with os.fdopen(fd, 'a') as stream:
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
             raise QueueError('lock is not a regular file')
@@ -69,6 +75,9 @@ def locked(path, *, replay=False):
 
 
 def _sync_dir(path):
+    # Windows CRT cannot fsync directories; file contents are flushed separately.
+    if os.name == 'nt':
+        return
     fd = os.open(path, os.O_RDONLY)
     try:
         os.fsync(fd)
@@ -85,9 +94,10 @@ def enqueue(call, env=None, *, path=None):
         rows = _read(path)
         if path.exists() and path.stat().st_size + len(raw) > MAX_BYTES:
             raise QueueError('local buffer is full')
-        fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+        fd = _open(path, os.O_CREAT | os.O_WRONLY | os.O_APPEND)
         with os.fdopen(fd, 'wb') as stream:
-            os.fchmod(stream.fileno(), 0o600)
+            if os.name != 'nt':
+                os.fchmod(stream.fileno(), 0o600)
             stream.write(raw)
             stream.flush()
             os.fsync(stream.fileno())

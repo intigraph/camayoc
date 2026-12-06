@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Stage a native PyInstaller cy directory and verified Quipu as an MCPB."""
 import argparse
+import hashlib
+import re
 import json
 from pathlib import Path
 import shutil
@@ -15,6 +17,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cy-dir', type=Path, required=True)
     parser.add_argument('--quipu-server', type=Path, required=True)
+    parser.add_argument('--quipu-version', help='Released store version (required for Windows)')
+    parser.add_argument('--quipu-sha256', help='SHA256 of the verified store executable (required for Windows)')
     parser.add_argument('--arch', choices=['arm64', 'x64'], required=True)
     parser.add_argument('--platform', choices=['darwin', 'win32'], default='win32' if sys.platform == 'win32' else 'darwin')
     parser.add_argument('--output', type=Path, required=True)
@@ -26,6 +30,11 @@ def main():
     server = 'quipu-server.exe' if windows else 'quipu-server'
     if not (args.cy_dir / executable).is_file() or not args.quipu_server.is_file():
         parser.error('native binaries are missing')
+    if windows or args.quipu_version or args.quipu_sha256:
+        if not args.quipu_version or not re.fullmatch(r'[0-9a-fA-F]{64}', args.quipu_sha256 or ''):
+            parser.error('store version and a 64-digit SHA256 are required together')
+        if hashlib.sha256(args.quipu_server.read_bytes()).hexdigest() != args.quipu_sha256.lower():
+            parser.error('store executable SHA256 mismatch')
     version = json.loads((ROOT / '.claude-plugin/plugin.json').read_text())['version']
     args.output.mkdir(parents=True, exist_ok=True)
     stage = args.output / ('desktop-' + args.platform + '-' + args.arch)
@@ -44,6 +53,11 @@ def main():
         'tools': [{'name': t['name'], 'description': t['description']} for t in
                   json.loads((ROOT / 'camayoc_cli/data/mcp-tools.json').read_text())['tools']],
     }, indent=2) + '\n')
+    if args.quipu_version:
+        (stage / 'quipu-source.json').write_text(json.dumps({
+            'version': args.quipu_version, 'executable': 'server/' + server,
+            'sha256': args.quipu_sha256.lower(),
+        }, indent=2) + '\n')
     shutil.copy2(ROOT / 'LICENSE', stage / 'LICENSE')
     shutil.copy2(args.quipu_server.parent / 'LICENSE', stage / 'QUIPU-LICENSE')
     mcpb = [shutil.which('npx.cmd') or 'npx.cmd', *MCPB[1:]] if windows else MCPB
