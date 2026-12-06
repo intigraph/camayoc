@@ -54,3 +54,47 @@ python scripts/build_desktop_bundle.py --cy-dir dist/cy \
   --quipu-server native/quipu-server --arch arm64 --output bundles
 python scripts/smoke_desktop_bundle.py bundles/*.mcpb
 ```
+
+## Windows packaging support
+
+The runtime and packager support Windows x64. Windows state lives in
+`%APPDATA%\Camayoc`; an absent or relative `APPDATA` is refused. The manifest
+launches `server/cy.exe desktop-mcp`, alongside `server/quipu-server.exe`.
+Native Windows byte-range locking holds the database for the whole MCP session
+and refuses a second session, just as the existing macOS lock does.
+
+Windows release bundles are not enabled yet. The macOS release workflow keeps
+its existing pin; the Windows pin will be selected separately. Before enabling Windows release publication, pin
+a released Windows archive by version and SHA256, verify its publisher checksum,
+and run the manifest smoke on a Windows runner. Do not substitute a locally
+built server or an unverified development artifact. The release tag must wait
+for that dependency and a successful Windows smoke proof.
+
+For a native Windows packaging check, freeze `cy` with PyInstaller and place the
+verified released `quipu-server.exe` and its license in `native`, then run:
+
+```powershell
+python scripts/build_desktop_bundle.py --cy-dir dist/cy `
+  --quipu-server native/quipu-server.exe --platform win32 --arch x64 `
+  --quipu-version $StoreVersion --quipu-sha256 $StoreExecutableSha256 --output bundles
+python scripts/smoke_desktop_bundle.py (Get-ChildItem bundles/*.mcpb).FullName
+```
+
+Set `$StoreVersion` to the released store version and `$StoreExecutableSha256`
+to the SHA256 of the extracted executable, after verifying the release archive
+against its publisher checksum. Both inputs are required on Windows; a mismatch
+is refused before staging. The bundle includes them in `quipu-source.json`.
+No Windows release version or checksum is selected by the source implementation.
+
+This produces `camayoc-<version>-windows-x64.mcpb`. The smoke harness uses an
+isolated Windows profile and APPDATA, starts the manifest command, provisions
+memory, records and recalls a decision, stops, and verifies recall after restart.
+The platform unit workflow exercises native lock contention on Windows, macOS
+and Linux. Actual Windows bundle smoke and release publication remain pending
+the released server asset.
+
+The platform unit workflow also exercises CLI imports, a stubbed store startup,
+provisioning dispatch, MCP discovery and clean shutdown without downloading a
+server. Native queue tests cover append, read and acknowledgement. On Windows,
+queue files are flushed with `fsync`; directory `fsync` is unavailable through
+the Windows CRT, so directory-entry crash durability follows the OS guarantees.
