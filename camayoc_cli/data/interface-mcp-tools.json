@@ -4,6 +4,37 @@
       "_meta": {
         "irreversible": false,
         "reach": "act",
+        "records": "host-local CommandCall and Receipt with pin evidence",
+        "runsVia": "external-cli",
+        "tested": true,
+        "undoneBy": "revert the pin commit named in the receipt"
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Pin a brief release and record its artifact and rehearsal evidence.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "tag": {
+            "description": "Release tag in rikuy-vMAJOR.MINOR.PATCH form.",
+            "pattern": "^rikuy-v\\d+\\.\\d+\\.\\d+$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tag"
+        ],
+        "type": "object"
+      },
+      "name": "brief_rikuy_pin"
+    },
+    {
+      "_meta": {
+        "irreversible": false,
+        "reach": "act",
         "records": "digest-only host-local CommandCall and Receipt",
         "runsVia": "external-cli",
         "tested": true,
