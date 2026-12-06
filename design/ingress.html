@@ -648,6 +648,44 @@ missing or authorize a release. Missing legacy IDs, refused lookups and
 unavailable responses remain distinguishable and keep the existing decisions.
 The summary is cleared before each attempted item so a later failure cannot
 inherit a previous item's completion evidence.</p>
+<h3 id="verified-operations-log-moves"><a class="header" href="#verified-operations-log-moves">Verified operations-log moves</a></h3>
+<p>The protected board has one fixed operations-log sibling, formed by appending
+<code>#operations-log</code>. A candidate cannot select a graph. After a complete empty
+live read, <code>Reader.get_moved</code> reads that exact subject from the sibling. It must
+be a complete typed, closed <code>ops</code> record with a valid stored close time. A final
+bounded control proves the destination still has that version and the live
+board and archive have no facts for the subject. Partial, conflicting or failed reads remain
+UNKNOWN; there is no text search or arbitrary graph fallback.</p>
+<p>Delivery follows this move only for a fresh, unprepared candidate whose exact
+version was previously verified. The same fused projection readback must match
+the destination's current content. The logical board and snapshot identity stay
+unchanged, as they do for archive reads: the existing source-owned projection is
+retained, not deleted, forked, rewritten or replayed. Only then is custody
+acknowledged by a same-version, fresh-candidate CAS. No prepared-effect row is
+created for this read-only disposition. The receipt records <code>move.destination_graph</code>, disposition
+<code>retained-exact-snapshot</code>, and <code>moved_verified</code>. A mismatched version or missing
+projection stays UNKNOWN. Prepared effects keep their existing reconciliation
+path and never use a move as evidence that a write failed or may be resent.
+This follows closed moves already present in board custody; it does not enroll
+an operations-log feed or backfill historical records.</p>
+<p>Native receipts now separate delivery health from effect uncertainty:</p>
+<ul>
+<li><code>indeterminate</code> counts non-retired prepared effects still in custody. A fresh
+canonical read failure with no prepared effect reports zero while the tick
+remains UNKNOWN and its exit status stays nonzero.</li>
+<li><code>indeterminate = -1</code> and <code>indeterminate_known = 0</code> mean custody was not proved;
+unavailable or inconsistent custody never reports a synthetic zero.</li>
+<li><code>moved_verified</code> counts moved records verified in this tick, including their
+retained projection proof. It does not count writes or suppress failures.</li>
+<li>Active-retired effects remain in <code>retired_effects</code> with their exact bodies;
+they are excluded from the unresolved prepared count and are never attempted.</li>
+</ul>
+<p>The publisher exposes these as <code>camayoc_workitem_ingress_indeterminate</code>,
+<code>camayoc_workitem_ingress_indeterminate_known</code>, and
+<code>camayoc_workitem_ingress_moved_verified</code>. Scheduled and persistent-stream
+callers use the same contract. Exit-status and success-freshness alerts retain
+their existing meaning; neither a move nor a zero uncertain-effect count makes
+an unsuccessful tick healthy.</p>
 <h3 id="native-feed-capacity-fallback"><a class="header" href="#native-feed-capacity-fallback">Native feed capacity fallback</a></h3>
 <p>When a whole four-transaction feed page exceeds pending custody, the native
 producer retries at the unchanged cursor with two transactions, then one.
