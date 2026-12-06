@@ -626,10 +626,14 @@ def publish_native_receipt(args,receipt,started,last_success,graph):
     print(json.dumps(receipt,sort_keys=True))
     code=0 if receipt['status']=='OK' else 2
     if args.publish_status:
+        indeterminate=receipt.get('indeterminate')
+        if type(indeterminate) is not int or indeterminate<0:indeterminate=-1
         samples=[('camayoc_workitem_ingress_timestamp_seconds',{},started),
                  ('camayoc_workitem_ingress_exit_status',{},code),
                  ('camayoc_workitem_ingress_backlog',{},receipt.get('backlog',-1)),
-                 ('camayoc_workitem_ingress_indeterminate',{},int(code!=0)),
+                 ('camayoc_workitem_ingress_indeterminate',{},indeterminate),
+                 ('camayoc_workitem_ingress_indeterminate_known',{},int(indeterminate>=0)),
+                 ('camayoc_workitem_ingress_moved_verified',{},receipt.get('moved_verified',0)),
                  ('camayoc_workitem_ingress_retired_effects',{},receipt.get('retired_effects',-1)),
                  ('camayoc_workitem_ingress_requests',{},receipt.get('requests',0)),
                  ('camayoc_workitem_ingress_writes',{},receipt.get('writes',0)),

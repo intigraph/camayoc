@@ -291,6 +291,28 @@ class Journal:
             self.db.execute('COMMIT')
         except Exception:self.db.execute('ROLLBACK');raise
 
+    def acknowledge_moved(self,item,tx,version):
+        """Ack one fresh same-version move after controlled source/projection proof.
+
+        No projection write occurred, so never create a prepared effect. Native
+        version, exact pending transaction and empty effect custody are checked
+        atomically. A concurrent candidate change, retirement or stored body
+        refuses the transition without changing anything.
+        """
+        self.assert_not_retired(item)
+        tx,version=integer(tx),integer(version)
+        if version<1:raise CustodyUnknown('moved version unproved')
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            self.assert_not_retired(item)
+            previous=self.db.execute('SELECT version FROM verified WHERE id=?',(item,)).fetchone()
+            pending=self.db.execute('SELECT tx,body,effect_tx FROM pending WHERE id=?',(item,)).fetchone()
+            if previous!=(version,) or pending!=(tx,None,None):
+                raise CustodyUnknown('moved candidate changed or effect custody is not fresh')
+            self.db.execute('DELETE FROM pending WHERE id=? AND tx=?',(item,tx))
+            self.db.execute('COMMIT')
+        except Exception:self.db.execute('ROLLBACK');raise
+
     def acknowledge(self,item,tx,version):
         """Caller may ack only after independently controlled effect readback."""
         self.assert_not_retired(item)
@@ -325,6 +347,19 @@ class Journal:
     def send_ended(self,item,write_id):
         row=self.db.execute('SELECT attempt_ended FROM effect_send WHERE write_id=? AND id=?',(write_id,item)).fetchone()
         return None if row is None else row[0]
+
+    def prepared_count(self):
+        """Unresolved prepared effects, excluding explicitly retired custody.
+
+        A read failure before prepare is not an uncertain write. Unknown journal
+        reads raise; callers must publish UNKNOWN rather than a synthetic zero.
+        """
+        inconsistent = self.db.execute('SELECT COUNT(*) FROM pending WHERE (body IS NULL) != (effect_tx IS NULL) AND NOT EXISTS '
+                                       '(SELECT 1 FROM retired_effect r WHERE r.active=1 AND r.id=pending.id)').fetchone()[0]
+        if inconsistent:
+            raise CustodyUnknown('prepared custody shape unproved')
+        return self.db.execute('SELECT COUNT(*) FROM pending WHERE body IS NOT NULL AND NOT EXISTS '
+                               '(SELECT 1 FROM retired_effect r WHERE r.active=1 AND r.id=pending.id)').fetchone()[0]
 
     def retired_count(self):
         return self.db.execute('SELECT COUNT(*) FROM retired_effect WHERE active=1').fetchone()[0]

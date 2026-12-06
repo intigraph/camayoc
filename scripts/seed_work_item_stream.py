@@ -7,6 +7,7 @@ from __future__ import annotations
 import fcntl
 import json
 import math
+import sqlite3
 import sys
 import time
 
@@ -92,9 +93,13 @@ def run(args):
                                         plane=planes.plane_for('observed'), actor=args.actor, completion=True,
                                         process_start=process_start)
                 else:
-                    receipt = {'status': 'UNKNOWN', 'writes': 0, 'requests': 0, 'verified': 0,
-                               'cursor': journal.cursor,
-                               'backlog': journal.db.execute('SELECT COUNT(*) FROM pending').fetchone()[0]}
+                    receipt = {'status':'UNKNOWN','writes':0,'requests':0,'verified':0,
+                               'backlog':-1,'retired_effects':-1,'indeterminate':-1,'moved_verified':0}
+                    try:
+                        receipt.update(cursor=journal.cursor,backlog=journal.backlog_count(),
+                                       retired_effects=journal.retired_count(),indeterminate=journal.prepared_count())
+                    except (sqlite3.Error,custody.CustodyUnknown) as exc:
+                        receipt['custody_error']=type(exc).__name__
                 receipt.update(stream_connected=int(stream.connected), stream_errors=stream.errors,
                                stream_source_verified=int(stream.source_verified),
                                stream_admission_paused=int(stream.paused),

@@ -507,6 +507,48 @@ unavailable responses remain distinguishable and keep the existing decisions.
 The summary is cleared before each attempted item so a later failure cannot
 inherit a previous item's completion evidence.
 
+### Verified operations-log moves
+
+The protected board has one fixed operations-log sibling, formed by appending
+`#operations-log`. A candidate cannot select a graph. After a complete empty
+live read, `Reader.get_moved` reads that exact subject from the sibling. It must
+be a complete typed, closed `ops` record with a valid stored close time. A final
+bounded control proves the destination still has that version and the live
+board and archive have no facts for the subject. Partial, conflicting or failed reads remain
+UNKNOWN; there is no text search or arbitrary graph fallback.
+
+Delivery follows this move only for a fresh, unprepared candidate whose exact
+version was previously verified. The same fused projection readback must match
+the destination's current content. The logical board and snapshot identity stay
+unchanged, as they do for archive reads: the existing source-owned projection is
+retained, not deleted, forked, rewritten or replayed. Only then is custody
+acknowledged by a same-version, fresh-candidate CAS. No prepared-effect row is
+created for this read-only disposition. The receipt records `move.destination_graph`, disposition
+`retained-exact-snapshot`, and `moved_verified`. A mismatched version or missing
+projection stays UNKNOWN. Prepared effects keep their existing reconciliation
+path and never use a move as evidence that a write failed or may be resent.
+This follows closed moves already present in board custody; it does not enroll
+an operations-log feed or backfill historical records.
+
+Native receipts now separate delivery health from effect uncertainty:
+
+- `indeterminate` counts non-retired prepared effects still in custody. A fresh
+  canonical read failure with no prepared effect reports zero while the tick
+  remains UNKNOWN and its exit status stays nonzero.
+- `indeterminate = -1` and `indeterminate_known = 0` mean custody was not proved;
+  unavailable or inconsistent custody never reports a synthetic zero.
+- `moved_verified` counts moved records verified in this tick, including their
+  retained projection proof. It does not count writes or suppress failures.
+- Active-retired effects remain in `retired_effects` with their exact bodies;
+  they are excluded from the unresolved prepared count and are never attempted.
+
+The publisher exposes these as `camayoc_workitem_ingress_indeterminate`,
+`camayoc_workitem_ingress_indeterminate_known`, and
+`camayoc_workitem_ingress_moved_verified`. Scheduled and persistent-stream
+callers use the same contract. Exit-status and success-freshness alerts retain
+their existing meaning; neither a move nor a zero uncertain-effect count makes
+an unsuccessful tick healthy.
+
 ### Native feed capacity fallback
 
 When a whole four-transaction feed page exceeds pending custody, the native

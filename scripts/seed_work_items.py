@@ -2,7 +2,8 @@
 
 The caller supplies ONE deployment-selected protected board. Candidate feeds and
 legacy metadata cannot choose authority, override native state, or make a failed
-read look like absence. No tracker process, local database, or fallback is used.
+read look like absence. Only the board's fixed, positively proved operations-log
+sibling can supply a moved record. No tracker process or local fallback is used.
 """
 from __future__ import annotations
 
@@ -86,6 +87,11 @@ class Board:
                 or not re.fullmatch(r'[a-z][a-z0-9_]{0,63}', self.prefix)):
             raise NativeUnknown('board graph and prefix must be explicit safe deployment authority')
 
+    @property
+    def operations_graph(self) -> str:
+        """The fixed Seeds operations-log sibling, never chosen by a candidate."""
+        return self.graph + '#operations-log'
+
     def subject(self, item_id: str) -> str:
         if not item_id.startswith(self.prefix+'-'):
             raise NativeUnknown('item is outside the selected board prefix')
@@ -162,6 +168,33 @@ class Reader:
 
     def get(self, item_id: str) -> Record:
         return self._read(item_id, self.board.graph)
+
+    def get_moved(self, item_id: str) -> Record | None:
+        """Follow a proven closed operations-log record, preserving board identity.
+
+        Only after a complete missing live read. Positive destination authority
+        and a final exact-version/primary-absence control must both hold. Missing
+        destination means no move proof; partial/conflicting evidence is UNKNOWN.
+        As with archive reads, the logical board/snapshot identity is unchanged.
+        """
+        try:
+            record = self._read(item_id, self.board.operations_graph)
+        except NativeMissing:
+            return None
+        if record.status != 'closed' or record.kind != 'ops':
+            raise NativeUnknown('moved record is not a closed operation')
+        record.closure_record()  # A complete final record, not a guessed close.
+        subject = self.board.subject(item_id)
+        query = (f'ASK {{ GRAPH <{self.board.operations_graph}> {{ <{subject}> '
+                 f'a <{SCHEMA}Action> ; <{SEEDS}status> "closed" ; '
+                 f'<{SEEDS}issueType> "ops" ; <{SCHEMA}version> {record.version} }} '
+                 f'FILTER NOT EXISTS {{ GRAPH <{self.board.graph}> {{ <{subject}> ?p ?o }} }} '
+                 f'FILTER NOT EXISTS {{ GRAPH <{self.board.archive_graph}> {{ <{subject}> ?ap ?ao }} }} }}')
+        response = self.post('/query', {'query': query})
+        if (not isinstance(response, dict) or response.get('truncated', False) is not False
+                or response.get('result') is not True):
+            raise NativeUnknown('operations-log move control unproved')
+        return record
 
     def get_archived(self, item_id: str) -> Record:
         """Read a seed from the board ARCHIVE graph (aegis-j3q2).
@@ -285,7 +318,7 @@ class Reader:
                 raise NativeUnknown('native blocker identity is ambiguous')
             blockers.append(blocker)
         # The BOARD graph is the record's identity even when read from the
-        # archive: archived seeds keep their IRIs, and the projection snapshot
+        # archive or operations log: moved seeds keep their IRIs, and the projection snapshot
         # is keyed on (graph, id), so an archive-graph identity would fork a
         # second snapshot beside the stale one instead of replacing it.
         return Record(item_id,subject,self.board.graph,version,status,owner,created,modified,
