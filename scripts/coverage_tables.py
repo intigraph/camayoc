@@ -582,3 +582,11 @@ SLICES["build-provenance"] = {
     1: {"query": None, "expressible": "competency/build-provenance/built-against.rq answers in the lane graph; no named stored query is installed."},
     2: {"query": None, "expressible": "competency/build-provenance/containing-artifacts.rq answers in the lane graph; no named stored query is installed."},
 }
+
+# Command competencies execute offline; receipt queries are not installed queries.
+SLICES["brief-release"] = {
+    1: {"expressible": "The declared receipt fields record pin, artifact, staging and rehearsal evidence; the offline adapter fixture verifies them, but no named receipt query is installed."},
+    2: {"expressible": "CommandCall and Receipt record validation refusal and the argument digest; the offline fixture observes that no process executes, with no named query installed."},
+    3: {"expressible": "An asserted receipt with the same command and argument digest supplies the original pin evidence and noOp marker; no named receipt query is installed."},
+    4: {"expressible": "Receipt callOutcome and callRejectionReason distinguish malformed evidence from success; offline fixtures verify missing fields and malformed JSON, with no named query installed."},
+}
