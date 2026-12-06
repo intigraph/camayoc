@@ -39,3 +39,14 @@ arises:
 
 What carries both cases is the adapter isolating the conflicting Directive per
 item (camayoc#299), so the rest of the batch is still evaluated.
+
+## Per-item deadline quarantine (aegis-b9k)
+
+Source candidate; not installed or a release of the Chaski hold. Following the
+retention contract, an unreadable deadline produces an `UNKNOWN` record naming
+the Directive, with `quarantine: deadline-unknown`, its reason in `evidence`,
+no event and no next check. The response counts these in `quarantined_count`.
+The consumer retains that item's previous verdict and outbox unchanged; the
+remaining items still receive verdicts. A conflict never becomes a lapse notice.
+A definite overdue deadline still produces `LAPSED`. Transport or request-budget
+failures still fail the batch; they are not quarantined as item data.

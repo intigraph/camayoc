@@ -1,6 +1,9 @@
 """One Directive's unreadable deadline is a per-item UNKNOWN, not a failed batch (aegis-b9k)."""
 import datetime as dt
+import io
+import json
 import unittest
+from unittest.mock import patch
 
 from test_directive_edges import board, jev_answering, NOW, A
 import change_adapter as ca
@@ -27,35 +30,45 @@ def post_with(deadlines):
 
 
 class Isolation(unittest.TestCase):
-    def test_conflicting_item_keeps_its_verdict_and_rest_is_judged(self):
-        # Review finding 1: the proposer view keeps the verdict judge() knows.
+    def test_conflict_is_quarantined_in_both_views_and_rest_is_judged(self):
         post = post_with({'new': ([row(NOW)], [row(NOW + dt.timedelta(days=1))])})
-        plain = de.judge(board(), 'new', NOW)
-        out = ca._directive('directive', post, {'items': ['new', 'old']}, NOW, NOW.timestamp())
-        by = {r['entity']: r for r in out['records']}
-        self.assertEqual(set(by), {'new', 'old'})
-        want = de.UNTRACED if plain['verdict'] == de.PROPOSED else plain['verdict']
-        self.assertNotEqual(want, de.TRACED)
-        self.assertEqual(by['new']['verdict'], want)
-        self.assertEqual(by['new']['event_id'], de.event_id('new'))
-        self.assertIn('conflicting traceability deadlines', by['new']['evidence'])
-        self.assertEqual(by['old']['verdict'], de.TRACED)
+        for kind, good in (('directive', de.TRACED), ('directive-lapse', de.NOT_LAPSED)):
+            with self.subTest(kind=kind):
+                out = ca._directive(kind, post, {'items': ['new', 'old']}, NOW, NOW.timestamp())
+                by = {r['entity']: r for r in out['records']}
+                self.assertEqual(set(by), {'new', 'old'})
+                self.assertEqual(by['new']['verdict'], 'UNKNOWN')
+                self.assertIsNone(by['new']['event_id'])
+                self.assertEqual(by['new']['quarantine'], 'deadline-unknown')
+                self.assertIn('conflicting traceability deadlines', by['new']['evidence'])
+                self.assertIn('new', by['new']['evidence'])
+                self.assertIn(NOW.isoformat(), by['new']['evidence'])
+                self.assertIn((NOW + dt.timedelta(days=1)).isoformat(), by['new']['evidence'])
+                self.assertEqual(by['old']['verdict'], good)
+                self.assertEqual(out['quarantined_count'], 1)
+                self.assertIsNone(out['next_checks']['new'])
 
-    def test_conflicting_item_lapses_now_and_rest_is_judged(self):
-        # Review finding 2: no UNKNOWN reaches the lapse emitter; the item
-        # reaches a person now (like an unanchored one) with the reason.
+    def test_mixed_batch_cli_exits_zero_and_names_quarantine(self):
         post = post_with({'new': ([row(NOW)], [row(NOW + dt.timedelta(days=1))])})
-        out = ca._directive('directive-lapse', post, {'items': ['new', 'old']}, NOW, NOW.timestamp())
-        by = {r['entity']: r for r in out['records']}
-        self.assertEqual(set(by), {'new', 'old'})
-        self.assertEqual(by['new']['verdict'], de.LAPSED)
-        self.assertTrue(by['new']['event_id'])
-        self.assertIsNone(by['new']['due_at'])
-        self.assertFalse(by['new']['explicit_deadline'])
-        self.assertIn('conflicting traceability deadlines', by['new']['evidence'])
-        self.assertEqual(by['old']['verdict'], de.NOT_LAPSED)
-        verdicts = {r['verdict'] for r in out['records']}
-        self.assertLessEqual(verdicts, {de.LAPSED, de.NOT_LAPSED})
+        for kind in ('directive', 'directive-lapse'):
+            output = io.StringIO()
+            request = {'items': ['new', 'old'], 'now': NOW.timestamp()}
+            with self.subTest(kind=kind), patch('sys.stdin', io.StringIO(json.dumps(request))), \
+                    patch('sys.stdout', output), patch.object(ca.planes, '_post', side_effect=lambda ep, body, **kw: post(ep, body)), \
+                    patch.object(ca.time, 'sleep'):
+                self.assertEqual(ca.main(kind), 0)
+            result = json.loads(output.getvalue())
+            self.assertEqual(result['quarantined_count'], 1)
+            by = {r['entity']: r for r in result['records']}
+            self.assertEqual(by['new']['verdict'], 'UNKNOWN')
+            self.assertNotEqual(by['old']['verdict'], 'UNKNOWN')
+
+    def test_real_lapse_still_lapses(self):
+        post = post_with({'new': ([row(NOW - dt.timedelta(days=1))], [])})
+        out = ca._directive('directive-lapse', post, {'items': ['new']}, NOW, NOW.timestamp())
+        self.assertEqual(out['records'][0]['verdict'], de.LAPSED)
+        self.assertTrue(out['records'][0]['event_id'])
+        self.assertEqual(out['quarantined_count'], 0)
 
     def test_unreadable_lapse_event_is_stable_and_distinct(self):
         post = post_with({'new': ([row(NOW)], [row(NOW + dt.timedelta(days=1))])})
@@ -72,7 +85,8 @@ class Isolation(unittest.TestCase):
                 by = {r['entity']: r for r in out['records']}
                 self.assertIn('new', by)
                 self.assertIn('deadline UNKNOWN', by['new']['evidence'])
-                self.assertNotIn('UNKNOWN', {r['verdict'] for r in out['records']})
+                self.assertEqual(by['new']['verdict'], 'UNKNOWN')
+                self.assertEqual(out['quarantined_count'], 1)
 
     def test_one_instant_spelled_twice_is_not_a_conflict(self):
         post = post_with({'new': ([row('2026-10-08T00:00:00Z')], [row('2026-10-08T00:00:00+00:00')])})
