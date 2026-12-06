@@ -81,3 +81,56 @@ jobs:
             bundles/*.mcpb
             bundles/*.sha256
           if-no-files-found: error
+
+  windows-bundle:
+    runs-on: windows-latest
+    env:
+      STORE_VERSION: quipu-ai-v0.19.13
+      STORE_ARCHIVE_SHA256: a647e4be1b105858296766e754a21ae4e9802104d424bbde0b95a503f4bc2c1d
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.sha || inputs.tag }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Freeze native Windows CLI with packaged memory resources
+        run: |
+          python -m pip install pyinstaller==6.17.0 .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m PyInstaller --noconfirm --clean --name cy --paths . --collect-all camayoc_cli camayoc_cli/__main__.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify released Windows store against pin and publisher checksum
+        run: |
+          $asset = "quipu-$env:STORE_VERSION-x86_64-pc-windows-msvc.tar.gz"
+          $url = "https://github.com/intigraph/quipu/releases/download/$env:STORE_VERSION/$asset"
+          Invoke-WebRequest $url -OutFile $asset
+          Invoke-WebRequest "$url.sha256" -OutFile "$asset.sha256"
+          $publisher = ((Get-Content "$asset.sha256" -Raw).Trim() -split '\s+')[0]
+          $actual = (Get-FileHash $asset -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $env:STORE_ARCHIVE_SHA256 -or $publisher -ne $env:STORE_ARCHIVE_SHA256) {
+            throw 'Windows store archive checksum mismatch'
+          }
+          New-Item -ItemType Directory native
+          tar -xzf $asset -C native --strip-components=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Validate, pack and prove Windows manifest launch in clean profile
+        run: |
+          $serverHash = (Get-FileHash native/quipu-server.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          python scripts/build_desktop_bundle.py --cy-dir dist/cy --quipu-server native/quipu-server.exe --platform win32 --arch x64 --quipu-version $env:STORE_VERSION --quipu-sha256 $serverHash --output bundles
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $bundle = Get-Item bundles/*-windows-x64.mcpb
+          python scripts/smoke_desktop_bundle.py $bundle.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $hash = (Get-FileHash $bundle.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $($bundle.Name)" | Set-Content bundles/desktop-windows-x64.sha256 -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-windows-x64
+          path: |
+            bundles/*-windows-x64.mcpb
+            bundles/desktop-windows-x64.sha256
+          if-no-files-found: error
