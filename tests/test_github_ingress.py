@@ -448,7 +448,35 @@ class BatchTests(unittest.TestCase):
         writer.fail = 1
         self.assertEqual({"retry": 8}, gi.drain_once(spool, actor="t", writer=writer, now=1))
         self.assertIsNone(spool.repo_asserted("github.R_kgDOTvaTnA"))
+        # The failed 8-delivery write halved the persisted write size.
+        self.assertEqual(4, spool.get_state(gi.BATCH_SIZE_STATE))
         self.assertEqual({"written": 8}, gi.drain_once(spool, actor="t", writer=writer, now=1000))
+        self.assertEqual([4, 4], [sum(n["type"] == "GitHubActivity" for n in b["nodes"])
+                                  for b in writer.bodies])
+        self.assertEqual(8, spool.get_state(gi.BATCH_SIZE_STATE))
+
+    def test_store_slower_than_timeout_for_large_bodies_does_not_stall(self):
+        # A store that times out on any write of more than two deliveries. With
+        # a fixed write size every pass retried the same oversized batch forever.
+        spool, accepted = self.spool(), []
+        def writer(body):
+            if sum(n["type"] == "GitHubActivity" for n in body["nodes"]) > 2:
+                raise TimeoutError("read timed out")
+            accepted.append(body)
+        writer.batch = True
+        now, passes = 1, 0
+        while spool.counts().get("pending") and passes < 10:
+            gi.drain_once(spool, actor="t", writer=writer, now=now)
+            now, passes = now + 1000, passes + 1
+        self.assertEqual({"written": 8}, spool.counts())
+        self.assertEqual(8, sum(n["type"] == "GitHubActivity" for b in accepted for n in b["nodes"]))
+        self.assertLessEqual(passes, 3)
+
+    def test_write_size_never_exceeds_a_lowered_batch_limit(self):
+        spool, writer = self.spool(), self.writer()
+        spool.set_state(gi.BATCH_SIZE_STATE, 50)
+        self.assertEqual({"written": 3}, gi.drain_once(
+            spool, actor="t", writer=writer, now=1, batch_limit=3))
         self.assertEqual(1, len(writer.bodies))
 
     def test_duplicate_within_batch_is_settled_after_acknowledgement(self):

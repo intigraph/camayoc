@@ -611,6 +611,15 @@ indeterminate failure retries every delivery in the batch. Deliveries with
 conflicting node representations, or with the same activity key, go in
 separate writes.
 
+The deliveries per write adapt to the store. The Quipu client gives up
+reading after 15 s, and that timeout is indeterminate, so a merged body slower
+than 15 s used to retry the same oversized batch on every pass and the drain
+made no progress. Now an indeterminate failure of a multi-delivery write
+halves the write size, persisted as `drain_batch_size` in spool state. Each
+pass without an indeterminate failure doubles it back toward `--batch-limit`.
+Rows per pass stay bounded by `--batch-limit`; only the size of each write
+shrinks.
+
 Lab measurement (2026-12-07; `tests/benchmark_github_ingress.py`, 200
 deliveries, quipu-server 0.19.14, SHACL validation on, embedding off,
 read-back confirms 200 activities each run):
