@@ -1008,6 +1008,9 @@ def merge_episodes(bodies: list[dict]) -> dict:
                 nodes=list(nodes.values()), edges=list(edges.values()))
 
 
+BATCH_SIZE_STATE = "drain_batch_size"
+
+
 def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = None,
                now: float | None = None, mapping: tuple[dict, str] | None = None,
                batch_limit: int = 50) -> dict:
@@ -1016,10 +1019,23 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
     Writers advertising ``batch = True`` receive compatible merged episodes;
     other callables retain the single-delivery interface. ``batch_limit`` bounds
     both due rows per pass and deliveries per write.
+
+    The deliveries per write adapt: an indeterminate failure of a multi-delivery
+    write (typically a read timeout on a slow store) halves the persisted write
+    size, and a pass with no indeterminate failure doubles it back toward
+    ``batch_limit``. Without this, a merged body slower than the client timeout
+    retries the same oversized batch on every pass and the drain stalls.
     """
     now = time.time() if now is None else now
     mapping, sha = mapping or load_mapping()
     out: dict[str, int] = {}
+    batching = bool(getattr(writer, "batch", False))
+    if not 1 <= batch_limit <= MAX_PENDING:
+        raise ValueError(f"batch_limit must be between 1 and {MAX_PENDING}")
+    stored = int(spool.get_state(BATCH_SIZE_STATE, batch_limit)) if batching else 1
+    size = max(1, min(batch_limit, stored))
+    shrunk: list[int] = []
+    landed = [0]
 
     def tally(outcome: str) -> None:
         out[outcome] = out.get(outcome, 0) + 1
@@ -1068,14 +1084,15 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
             else:
                 settle(entries[0], exc)
         except Exception as exc:  # noqa: BLE001 - indeterminate writes stay retryable
+            if len(entries) > 1:
+                shrunk.append(max(1, len(entries) // 2))
             for entry in entries:
                 settle(entry, exc)
         else:
+            landed[0] += 1
             for entry in entries:
                 settle(entry)
 
-    if not 1 <= batch_limit <= MAX_PENDING:
-        raise ValueError(f"batch_limit must be between 1 and {MAX_PENDING}")
     rows = spool.due(now, batch_limit)
     superseded = spool.coalesce_pending(rows, actor=actor, repos=repos, mapping=mapping, mapping_sha=sha)
     if superseded:
@@ -1121,10 +1138,15 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
                 tally("duplicate")
                 continue
         pending.append((delivery, key, body, repo, elided, attempts))
-        if not getattr(writer, "batch", False):
+        if not batching or len(pending) >= size:
             flush(pending)
             pending = []
     flush(pending)
+    if batching:
+        if shrunk:
+            spool.set_state(BATCH_SIZE_STATE, min(shrunk))
+        elif landed[0] and size < batch_limit:
+            spool.set_state(BATCH_SIZE_STATE, min(batch_limit, size * 2))
     return out
 
 
