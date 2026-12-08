@@ -4438,6 +4438,30 @@ multiple drain processes. Settlement is transactional and rechecks pending
 state/attempts. A failed terminal write remains retryable across restart.
 Normal investigation retention still applies; coalescing itself deletes no
 rows and does not rewrite the independent recruitment inbox.</p>
+<h3 id="batched-writes-measured-throughput"><a class="header" href="#batched-writes-measured-throughput">Batched writes: measured throughput</a></h3>
+<p>Since #349 the <code>Writer</code> advertises <code>batch = True</code>, so one drain pass merges
+up to <code>--batch-limit</code> compatible deliveries into one <code>/episode</code> write.
+Settlement stays per delivery. A refused batch is split in half until the
+refused delivery is isolated, and only that delivery is quarantined. An
+indeterminate failure retries every delivery in the batch. Deliveries with
+conflicting node representations, or with the same activity key, go in
+separate writes.</p>
+<p>Lab measurement (2026-12-07; <code>tests/benchmark_github_ingress.py</code>, 200
+deliveries, quipu-server 0.19.14, SHACL validation on, embedding off,
+read-back confirms 200 activities each run):</p>
+<div class="table-wrapper"><table><thead><tr><th>batch limit</th><th>writes</th><th>seconds</th><th>writes/s</th><th>deliveries/h</th></tr></thead><tbody>
+<tr><td>1</td><td>200</td><td>7.13</td><td>28.1</td><td>101,003</td></tr>
+<tr><td>50</td><td>4</td><td>2.60</td><td>1.5</td><td>276,581</td></tr>
+</tbody></table>
+</div>
+<p>The lab store answers a write in about 35 ms. Production was measured at
+about 5 s per write, which caps an unbatched drain near 700 deliveries/h,
+below the 1,736/h peak inflow. In production the per-write cost dominates, so
+a batch of 50 should cut writes by 50× and raise the ceiling to about 35,000
+deliveries/h if each write stays near 5 s. That is a projection, not a
+measurement; a larger body can make each write slower. These gains apply only
+to a drain running source that includes #349. A drain pinned to an earlier
+revision still writes one delivery per write.</p>
 <div style="break-before: page; page-break-before: always;"></div><h1 id="design-jev--typed-decisions-in-the-ingress-path-exploration"><a class="header" href="#design-jev--typed-decisions-in-the-ingress-path-exploration">Design: Jev — typed decisions in the ingress path (exploration)</a></h1>
 <blockquote>
 <p><strong>Status: EXPLORATION, FIRST ARM BUILT (2026-09-21).</strong> Stiwi has a TypeSafe
