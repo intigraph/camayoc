@@ -2,7 +2,7 @@
 #
 # camayoc's core shapes govern WorkItem and Decision but not Directive, whose
 # full shape lives with the deployment's own ontology. This is the smallest
-# shape that makes the class SANCTIONED on a receiver (a qpack whose data or
+# shape that makes the class SANCTIONED on a receiver (a pendant whose data or
 # queries target an unsanctioned class is quarantined) while holding the two
 # properties the directive examples read: what a directive is about, and what
 # superseded it. Reuses existing terms only (aegis:about, aegis:supersededBy,
