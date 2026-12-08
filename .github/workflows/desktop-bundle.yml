@@ -23,7 +23,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-14
+          - runner: macos-15
             arch: arm64
             target: aarch64-apple-darwin
             sha256: 1951c1bb1637b91806ea90db142e6363da9465e3c638e711fad661981b4c5cda
