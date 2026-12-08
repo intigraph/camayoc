@@ -77,12 +77,16 @@ competency-list:
 query-coverage *args:
     @python3 scripts/query_coverage.py {{args}}
 
-# Ship the example query library (examples/) in a qpack, import it into a fresh
-# store and ask every case back (quipu aegis-fxpbys.2). Needs quipu + quipu-server
+# Ship the example query library (examples/) in a quipu pendant, import it into a
+# fresh store and ask every case back. Needs quipu + quipu-server
 # on PATH or QUIPU_BIN / QUIPU_SERVER_BIN; exits 3 on a quipu that predates
 # queries.ttl, which is a dependency state, not a pass.
+examples-pendant *args:
+    @python3 scripts/examples_pendant.py {{args}}
+
+# Former name of examples-pendant, kept as an alias for existing callers.
 examples-qpack *args:
-    @python3 scripts/examples_qpack.py {{args}}
+    @python3 scripts/examples_pendant.py {{args}}
 
 # Verify the standalone installer using private release fixtures.
 installer-check:

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Ship the example query library in a qpack, receive it, and ask it back.
+"""Ship the example query library in a quipu pendant, receive it, and ask it back.
 
 The examples in `examples/` are stored queries, and the point of a stored query
 is that it TRAVELS: quipu's share carries the queries it answers as a sealed
-`queries.ttl` member (quipu aegis-fxpbys.2). This script is the dogfood — it
+`queries.ttl` member. This script is the dogfood — it
 does exactly what a consumer of the library would do, with real binaries:
 
 1. PRODUCER: load every setup's shapes and the fixture, register the example
@@ -22,7 +22,7 @@ Exit codes: 0 all cases identical and expected; 1 a mismatch or a quipu error;
 3 this quipu predates `queries.ttl` (the share carried no queries member), which
 is a DEPENDENCY state, reported as itself rather than as a pass or a failure.
 
-    scripts/examples_qpack.py --quipu PATH --quipu-server PATH [--json]
+    scripts/examples_pendant.py --quipu PATH --quipu-server PATH [--json]
 """
 
 from __future__ import annotations
@@ -204,7 +204,7 @@ def run(quipu: str, server_bin: str, work: Path) -> dict:
         raise Failure(f"import was {staged['outcome']}: {staged['promotion']['blockers']}")
     expected = sorted(f"{NAMESPACE}/{n}" for n in names)
     # A staged import installs NOTHING: its queries wait behind the same promote gate
-    # as its data (quipu >= 0.10.0, aegis-9ofqqs). Installing at import is the bug.
+    # as its data (quipu >= 0.10.0). Installing at import is the bug.
     early = sorted(staged["queries"].get("installed", []))
     if early:
         raise Failure(f"staged import already installed {early}; queries must wait for promote")
@@ -239,20 +239,20 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--json", action="store_true", help="print the full report as JSON")
     args = ap.parse_args(argv)
     if not all(b and Path(b).is_file() for b in (args.quipu, args.quipu_server)):
-        print("examples_qpack: needs --quipu and --quipu-server (or QUIPU_BIN / QUIPU_SERVER_BIN)", file=sys.stderr)
+        print("examples_pendant: needs --quipu and --quipu-server (or QUIPU_BIN / QUIPU_SERVER_BIN)", file=sys.stderr)
         return 1
     with tempfile.TemporaryDirectory() as tmp:
         try:
             result = run(args.quipu, args.quipu_server, Path(tmp))
         except MissingFeature:
             print(
-                "examples_qpack: this quipu wrote no queries.ttl — it predates qpack "
-                "stored queries (quipu aegis-fxpbys.2). Not a pass, not a failure.",
+                "examples_pendant: this quipu wrote no queries.ttl — it predates pendant "
+                "stored queries. Not a pass, not a failure.",
                 file=sys.stderr,
             )
             return EXIT_MISSING_FEATURE
         except Failure as exc:
-            print(f"examples_qpack: FAIL: {exc}", file=sys.stderr)
+            print(f"examples_pendant: FAIL: {exc}", file=sys.stderr)
             return 1
     if args.json:
         print(json.dumps(result, indent=2))
