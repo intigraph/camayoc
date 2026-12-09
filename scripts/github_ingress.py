@@ -610,7 +610,12 @@ def _secure_spool_file(path: str, mode: int, group_shared: bool) -> None:
 class Spool:
     """The one durable queue every transport feeds. Thread-safe by a lock."""
 
-    def __init__(self, path: str, *, group_shared: bool = False):
+    def __init__(self, path: str, *, group_shared: bool = False, read_only: bool = False):
+        if read_only:
+            self.conn = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True,
+                                        check_same_thread=False, isolation_level=None, timeout=10)
+            self.lock = threading.Lock()
+            return
         # The db and its -wal/-shm are owner-only (0600). group_shared (0660)
         # lets a credential-free receiver and a separate drain user share it;
         # the directory's group decides who that is. Never world-readable.
@@ -836,6 +841,43 @@ class Spool:
         with self.lock:
             self.conn.execute("UPDATE deliveries SET attempts=?, next_at=?, reason=? WHERE id=?",
                               (attempts + 1, now + delay, reason[:500], delivery))
+
+    def requeue(self, reason_like: str, limit: int, *, apply: bool = False) -> dict:
+        """Preview or release one oldest-first batch of matching quarantines.
+
+        BEGIN IMMEDIATE serializes selection and update with other connections;
+        the spool lock also protects a shared connection from drain threads.
+        Receipt timestamps describe the selected batch; an empty batch uses null.
+        """
+        if not reason_like.strip():
+            raise ValueError("--reason-like must not be empty or whitespace")
+        if not 1 <= limit <= 5000:
+            raise ValueError("--limit must be between 1 and 5000")
+        where = "state='quarantined' AND instr(reason, ?) > 0"
+        with self.lock:
+            self.conn.execute("BEGIN IMMEDIATE" if apply else "BEGIN")
+            try:
+                matched = self.conn.execute(
+                    "SELECT COUNT(*) FROM deliveries WHERE " + where, (reason_like,)).fetchone()[0]
+                rows = self.conn.execute(
+                    "SELECT id, received_at FROM deliveries WHERE " + where +
+                    " ORDER BY received_at, id LIMIT ?", (reason_like, limit)).fetchall()
+                if apply:
+                    # There is no reason-history table; retain the original reason
+                    # until the drain records its next outcome.
+                    self.conn.executemany(
+                        "UPDATE deliveries SET state='pending', attempts=0, next_at=0 WHERE id=?",
+                        [(row[0],) for row in rows])
+                moved = len(rows) if apply else 0
+                result = dict(matched=matched, selected=len(rows), moved=moved,
+                              remaining_matched=matched - moved,
+                              oldest=rows[0][1] if rows else None,
+                              newest=rows[-1][1] if rows else None)
+                self.conn.execute("COMMIT")
+                return result
+            except BaseException:
+                self.conn.execute("ROLLBACK")
+                raise
 
     def counts(self) -> dict:
         with self.lock:
@@ -1966,7 +2008,26 @@ def main(argv: list[str] | None = None) -> int:
                          help="spool files 0660, for a receiver and a drain that run as different users")
     st = sub.add_parser("status", help="spool counts by state")
     st.add_argument("--spool", required=True)
+    rq = sub.add_parser("requeue", help="preview or release matching quarantines in bounded batches")
+    rq.add_argument("--spool", required=True)
+    rq.add_argument("--reason-like", required=True, help="literal, case-sensitive reason substring")
+    rq.add_argument("--limit", type=int, required=True, help="oldest deliveries to select (1..5000)")
+    rq.add_argument("--spool-group-shared", action="store_true")
+    mode = rq.add_mutually_exclusive_group()
+    mode.add_argument("--apply", action="store_true", help="write the selected batch (default: preview)")
+    mode.add_argument("--dry-run", action="store_true", help="explicit preview; writes nothing")
     args = ap.parse_args(argv)
+    if args.cmd == "requeue":
+        if not args.reason_like.strip():
+            ap.error("--reason-like must not be empty or whitespace")
+        if not 1 <= args.limit <= 5000:
+            ap.error("--limit must be between 1 and 5000")
+        spool = Spool(args.spool, group_shared=args.spool_group_shared, read_only=not args.apply)
+        try:
+            print(json.dumps(spool.requeue(args.reason_like, args.limit, apply=args.apply), sort_keys=True))
+        finally:
+            spool.conn.close()
+        return 0
     if hasattr(args, "batch_limit") and not 1 <= args.batch_limit <= MAX_PENDING:
         ap.error(f"--batch-limit must be between 1 and {MAX_PENDING}")
 
