@@ -355,7 +355,13 @@ def main(kind, describe=False):
         # At most eight reads/second, including catalogue reconciliation.
         time.sleep(max(0, last_read + 0.125 - time.monotonic()))
         last_read = time.monotonic()
-        return planes._post(endpoint, body, client=bb.CLIENT)
+        # Label the protocol operation, not an entity, cursor or free-form cause.
+        # Discovery/full reads reconcile; routed changes follow the feed;
+        # an items-only call rechecks tracked work without a supplied change.
+        operation = ("reconcile" if request.get("discover") or request.get("full")
+                     else "change-follow" if "route" in request or request.get("changes")
+                     else "poll")
+        return planes._post(endpoint, body, client=bb.CLIENT, operation=operation)
     # chaski keeps only the HEAD of a failed adapter's stderr (~150 bytes;
     # aegis-ztja: 134 exits whose only trace was the traceback's first frame).
     # Parse, run AND serialize sit inside one guard, because the crash depends

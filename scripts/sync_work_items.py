@@ -587,7 +587,7 @@ def native_main(args):
                 print(json.dumps({'status':'BUSY','busy_reason':'interval-not-due',
                                   'admission_reason':admission_reason,'requests':0,'writes':0}));return 0
             def post(endpoint,body,**kwargs):
-                return planes._post(endpoint,body,client='camayoc-ingress',**kwargs)
+                return planes._post(endpoint,body,client='camayoc-ingress',operation='reconcile',**kwargs)
             def changes(**params):
                 # /changes is GET, with an explicit graph and whole-tx cursor.
                 request=urllib.request.Request(planes.SERVER+'/changes?'+urllib.parse.urlencode(params),
@@ -719,7 +719,7 @@ def main():
             max_items, policy = batch_policy(args.state.with_suffix('.batch.json'), time.time())
             receipt = tick(records, state, args.state, actor=args.actor,
                            source=args.source, now=started,
-                           post=lambda endpoint, body: planes._post(endpoint, body, client='camayoc-ingress'),
+                           post=lambda endpoint, body: planes._post(endpoint, body, client='camayoc-ingress',operation='reconcile'),
                            max_items=max_items)
             if policy:
                 receipt['batch_expires_at'] = policy['expires_at']
