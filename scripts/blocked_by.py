@@ -717,7 +717,9 @@ def main(argv=None) -> int:
     if args.changes or args.describe:
         import change_adapter
         return change_adapter.main("blocked", describe=args.describe)
-    post = lambda endpoint, body: planes._post(endpoint, body, client=CLIENT)  # noqa: E731
+    operation = "show" if args.item else "reconcile"
+    def post(endpoint, body):
+        return planes._post(endpoint, body, client=CLIENT, operation=operation)
     print(json.dumps(evaluate(post, item=args.item), indent=2))
     return 0
 

@@ -233,7 +233,7 @@ def body(record: dict, actor: str) -> dict:
 
 def query(sparql: str) -> list:
     response = planes._post("/query", {"query": sparql, "graph": planes.plane_for("observed")},
-                            client=CLIENT)
+                            client=CLIENT, operation="reconcile")
     if response.get("truncated") or "error" in response:
         raise ValueError("INDETERMINATE: incomplete query projection")
     rows = response.get("rows")

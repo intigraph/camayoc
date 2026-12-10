@@ -391,7 +391,8 @@ def main(argv=None) -> int:
     if args.changes or args.describe:
         import change_adapter
         return change_adapter.main("review", describe=args.describe)
-    post = lambda endpoint, body: planes._post(endpoint, body, client=CLIENT)  # noqa: E731
+    def post(endpoint, body):
+        return planes._post(endpoint, body, client=CLIENT, operation="reconcile")
     rows = evaluate(post)
     if args.due_only:
         rows = [r for r in rows if r["verdict"] == DUE]

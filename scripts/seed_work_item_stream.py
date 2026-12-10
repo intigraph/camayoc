@@ -78,7 +78,7 @@ def run(args):
                 # aegis-moy: a quipu restart forgets in-flight write_ids.
                 return sync.receiving_process_start(get)
             def post(endpoint, body, **kwargs):
-                return planes._post(endpoint, body, client='camayoc-ingress', **kwargs)
+                return planes._post(endpoint, body, client='camayoc-ingress', operation='reconcile', **kwargs)
             while True:
                 # Commit candidates without waiting for the next effect tick.
                 # Backpressure remains one complete transaction and MAX_PENDING:

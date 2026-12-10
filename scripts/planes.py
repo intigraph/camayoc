@@ -189,7 +189,8 @@ def _charge(path: str) -> None:
 
 
 def _post(path: str, body: dict, *, client: str, form: bool = False,
-          response_limit: int | None = None, write_id: str | None = None) -> dict:
+          response_limit: int | None = None, write_id: str | None = None,
+          operation: str | None = None) -> dict:
     if write_id is not None:
         import re
         if path != '/knot' or not isinstance(write_id, str) or not re.fullmatch('[0-9a-f]{64}', write_id):
@@ -206,6 +207,8 @@ def _post(path: str, body: dict, *, client: str, form: bool = False,
     )
     if write_id is not None:
         req.add_header('X-Quipu-Write-Id', write_id)
+    if operation is not None:
+        req.add_header('X-Quipu-Operation', operation)
     is_write = path not in ("/query", "/search", "/search/nodes", "/search_nodes")
     if is_write:
         try:
