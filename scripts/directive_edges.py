@@ -160,6 +160,17 @@ def _tracked(post, entity: str) -> bool:
     return any(_work_item(post, t) for t in _targets(post, entity, "trackedBy"))
 
 
+def tracked_owner(post, entity: str) -> str | None:
+    """Use the sole governed work item's current assignee, otherwise abstain."""
+    targets = {target for target in _targets(post, entity, "trackedBy")
+               if _work_item(post, target)}
+    # The ontology alias and board IRI identify the same tracker record.
+    items = {_seed_iri(target) or target for target in targets}
+    if len(items) != 1:
+        return None
+    return bb.current_assignee(post, items.pop())
+
+
 def _fated(post, entity: str) -> bool:
     """A recorded fate: superseded by another entity. A done Directive is
     trackedBy its closed seed, which _tracked already accepts in any state."""
@@ -249,7 +260,7 @@ def judge(post, entity: str, now: dt.datetime | None = None, *,
             "explicit_deadline": explicit_due is not None,
             "evidence": (f"{verdict}; traceability deadline UNKNOWN: {unreadable}"
                          if unreadable else verdict),
-            "owner": None}
+            "owner": tracked_owner(post, entity)}
 
 
 def is_directive(post, entity: str) -> bool:

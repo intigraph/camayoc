@@ -132,6 +132,36 @@ def board():
 
 
 class Judge(unittest.TestCase):
+    def test_tracked_owner_uses_current_board_assignee(self):
+        graph = [g for g in bb.graphs() if g and g != de.DECLARED][-1]
+        for predicate in (A + "trackedBy", de.ABOUT_WORK_ITEM):
+            with self.subTest(predicate=predicate):
+                q = board()
+                item = bb.SEED_ITEM + "example-work"
+                q.g[graph] = set()
+                q.add(item, "a", A + "WorkItem", graph)
+                q.add(item, bb.SCHEMA + "agent", "https://seeds.local/principal/alex", graph)
+                q.add(A + "new", predicate, item, de.DECLARED)
+                self.assertEqual(de.judge(q, "new", NOW)["owner"], "alex")
+                q.add(A + "new", A + "trackedBy", A + "example-work")
+                self.assertEqual(de.judge(q, "new", NOW)["owner"], "alex")
+
+    def test_owner_abstains_without_unique_assigned_work_item(self):
+        q = board()
+        self.assertIsNone(de.judge(q, "new", NOW)["owner"])
+        q.add(A + "new", A + "trackedBy", TRACKER, de.INFERRED)
+        self.assertIsNone(de.judge(q, "new", NOW)["owner"])
+        q.add(A + "new", A + "trackedBy", TRACKER)
+        self.assertIsNone(de.judge(q, "new", NOW)["owner"])
+        from unittest.mock import patch
+        with patch.object(bb, "current_assignee", return_value="alex") as assignee:
+            self.assertEqual(de.judge(q, "new", NOW)["owner"], "alex")
+            q.add(A + "second-work", "a", A + "WorkItem")
+            q.add(A + "new", A + "trackedBy", A + "second-work")
+            assignee.reset_mock()
+            self.assertIsNone(de.judge(q, "new", NOW)["owner"])
+            assignee.assert_not_called()
+
     def test_adapters_subscribe_to_public_tracking_changes(self):
         import change_adapter
         for kind in ("directive", "directive-lapse"):
