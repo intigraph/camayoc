@@ -1,3 +1,12 @@
+<urn:camayoc:command:home.christmas-sync> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://scbrown.github.io/quechua/ns#Command> .
+<urn:camayoc:command:home.christmas-sync> <https://scbrown.github.io/quechua/ns#commandName> "home.christmas-sync" .
+<urn:camayoc:command:home.christmas-sync> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does christmas-sync invoke the declared argv and leave an asserted receipt?" .
+<urn:camayoc:command:home.christmas-sync> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does christmas-sync refuse missing confirm and leave a rejected receipt?" .
+<urn:camayoc:command:home.christmas-sync> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Update our Christmas movie collections with the newly added films" .
+<urn:camayoc:command:home.christmas-sync> <https://scbrown.github.io/quechua/ns#governedAt> "tool_layer" .
+<urn:camayoc:command:home.christmas-sync> <https://scbrown.github.io/quechua/ns#irreversible> "true"^^<http://www.w3.org/2001/XMLSchema#boolean> .
+<urn:camayoc:command:home.christmas-sync> <https://scbrown.github.io/quechua/ns#reach> "act" .
+<urn:camayoc:command:home.christmas-sync> <https://scbrown.github.io/quechua/ns#runsVia> "external-cli" .
 <urn:camayoc:command:home.pause> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://scbrown.github.io/quechua/ns#Command> .
 <urn:camayoc:command:home.pause> <https://scbrown.github.io/quechua/ns#commandName> "home.pause" .
 <urn:camayoc:command:home.pause> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does pause invoke the declared argv and leave an asserted receipt?" .

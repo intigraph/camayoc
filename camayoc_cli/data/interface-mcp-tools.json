@@ -280,6 +280,33 @@
     },
     {
       "_meta": {
+        "irreversible": true,
+        "reach": "act",
+        "records": "digest-only host-local CommandCall and Receipt",
+        "runsVia": "external-cli",
+        "tested": true
+      },
+      "annotations": {
+        "destructiveHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Fetch the curated Christmas titles and bring the Christmas collections in the media library up to date.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm": {
+            "description": "Mark an explicit request from a person; v0 duty marker, not a warrant.",
+            "type": "boolean"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "name": "home_christmas_sync"
+    },
+    {
+      "_meta": {
         "irreversible": false,
         "reach": "write",
         "records": "local job entity facts",

@@ -247,3 +247,25 @@ kind = "refusal"
 question = "Does speak refuse missing confirm and leave a rejected receipt?"
 case = "missing confirm"
 
+[[commands]]
+name = "home.christmas-sync"
+reach = "act"
+runsVia = "external-cli"
+summary = "Fetch the curated Christmas titles and bring the Christmas collections in the media library up to date."
+records = "digest-only host-local CommandCall and Receipt"
+tested = true
+irreversible = true
+[commands.parameters.confirm]
+type = "boolean"
+help = "Mark an explicit request from a person; v0 duty marker, not a warrant."
+[[commands.questions]]
+kind = "discovery"
+question = "Update our Christmas movie collections with the newly added films"
+routes = "home.christmas-sync"
+[[commands.questions]]
+kind = "answer"
+question = "Does christmas-sync invoke the declared argv and leave an asserted receipt?"
+[[commands.questions]]
+kind = "refusal"
+question = "Does christmas-sync refuse missing confirm and leave a rejected receipt?"
+case = "missing confirm"

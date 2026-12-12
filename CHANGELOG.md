@@ -9,6 +9,8 @@
   metadata is still sent on first sight, change, or retry after a failed write.
 
 - Add private local memory provisioning, free-text recall and explicit truncation.
+- Add `home christmas-sync`, the first home command with no device parameter;
+  device policy now applies only to commands that name a device.
 - Package native Claude Desktop bundles for macOS and Windows.
 - Add governed Directive tracking links and signed gate attribution vocabulary.
 - Batch ingress and verdict reads; preserve adoption custody and verify moved

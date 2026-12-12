@@ -1,14 +1,14 @@
 # Home entertainment interface v0
 
-**Implementation status:** seven generated CLI/MCP commands and the external-cli
+**Implementation status:** eight generated CLI/MCP commands and the external-cli
 adapter implemented with offline fixtures. No device was contacted, no release
 was made, and host installation and device acceptance remain outstanding.
 Fin and print remain required for the parent interface item.
 
 `interfaces/home.toml` is the public declaration. It generates CLI commands,
 MCP tools, annotations and capability nodes through the existing generator.
-`home play`, `tv-input`, `status`, `pause`, `resume`, `stop` and `speak` use
-host-local argv recipes. No shell is involved. Placeholders must occupy a whole
+`home play`, `tv-input`, `status`, `pause`, `resume`, `stop`, `speak` and
+`christmas-sync` use host-local argv recipes. No shell is involved. Placeholders must occupy a whole
 argv element; braces in argument values are refused. All steps are validated
 before any executes, and their combined execution has a 180-second maximum.
 
@@ -22,6 +22,13 @@ The missing-confirm refusal says:
 ```text
 needs an explicit request from a person; see the device rules
 ```
+
+A command that declares no device parameter has no device to check, so the
+allow and deny lists do not apply to it; `--confirm` is still required when its
+reach is beyond `read`. `home christmas-sync` is the one such command: it runs a
+host script that fetches a curated list of Christmas titles and updates the
+Christmas collections in the media library. It is marked irreversible because
+it can start downloads and no command undoes them.
 
 This is a v0 duty marker: an agent can still set it. Warrant binding is deferred
 to the planned February work and is what will make that duty enforceable.
@@ -78,7 +85,14 @@ argv = ["/path/to/catt", "-d", "{device}", "stop"]
 
 [commands.speak]
 argv = ["/path/to/python", "-m", "camayoc_cli.home_device", "speak", "{text}", "{device}", "controller.example.invalid", "/path/to/catt", "/usr/bin/say", "/usr/bin/afconvert"]
+
+[commands.christmas-sync]
+argv = ["/path/to/python", "/path/to/christmas-sync.py"]
 ```
+
+The `christmas-sync` script is host-owned and not vendored. It reads its
+credentials from environment variables, so list each one under `[secret_files]`.
+Its whole run must fit the 180-second maximum.
 
 Recipes select the real device, so the host configuration is trusted policy:
 a recipe must address the same device alias that the adapter checks. For

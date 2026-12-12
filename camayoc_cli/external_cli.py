@@ -151,11 +151,14 @@ def call(declaration, command, arguments, config_path):
                 raise Refused('invalid parameter '+key)
             values[key] = value
         if declaration['name'] == 'home':
-            device = values.get('device', values.get('tv'))
-            if device in cfg.get('deny_devices', []):
-                raise Refused('device is denied', 'authorisation')
-            if device not in cfg.get('allow_devices', []):
-                raise Refused('device is not allowed', 'precondition')
+            # Device policy binds every command that names a device. A command
+            # that declares none (a library job) has no device to check.
+            if 'device' in specs or 'tv' in specs:
+                device = values.get('device', values.get('tv'))
+                if device in cfg.get('deny_devices', []):
+                    raise Refused('device is denied', 'authorisation')
+                if device not in cfg.get('allow_devices', []):
+                    raise Refused('device is not allowed', 'precondition')
             if command['reach'] != 'read' and values.get('confirm') is not True:
                 raise Refused('needs an explicit request from a person; see the device rules', 'authorisation')
         timeout = cfg.get('timeout', 120)

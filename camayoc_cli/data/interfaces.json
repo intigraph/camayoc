@@ -382,6 +382,37 @@
             "case": "missing confirm"
           }
         ]
+      },
+      {
+        "name": "home.christmas-sync",
+        "reach": "act",
+        "runsVia": "external-cli",
+        "summary": "Fetch the curated Christmas titles and bring the Christmas collections in the media library up to date.",
+        "records": "digest-only host-local CommandCall and Receipt",
+        "tested": true,
+        "irreversible": true,
+        "parameters": {
+          "confirm": {
+            "type": "boolean",
+            "help": "Mark an explicit request from a person; v0 duty marker, not a warrant."
+          }
+        },
+        "questions": [
+          {
+            "kind": "discovery",
+            "question": "Update our Christmas movie collections with the newly added films",
+            "routes": "home.christmas-sync"
+          },
+          {
+            "kind": "answer",
+            "question": "Does christmas-sync invoke the declared argv and leave an asserted receipt?"
+          },
+          {
+            "kind": "refusal",
+            "question": "Does christmas-sync refuse missing confirm and leave a rejected receipt?",
+            "case": "missing confirm"
+          }
+        ]
       }
     ]
   },
