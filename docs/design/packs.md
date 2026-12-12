@@ -1,7 +1,9 @@
 # Design: packs and one front door
 
-**Status: S2 pack built (2026-12-03); other phases remain as stated below.**
-The offline [jobs source pack](../../packs/jobs/README.md) contains AgentTypes,
+**Status: phase 0 shipped (checked 2026-12-12); S2 pack built (2026-12-03);
+phases 1 to 5 remain as proposed below.** See
+[Phase 0, checked](#phase-0-checked) for what was measured. The offline
+[jobs source pack](../../packs/jobs/README.md) contains AgentTypes,
 capability and verdict contracts, competency queries and pinned recruitment validation.
 Run/verdict ingress, certification, installation and runtime activation remain
 separate work; no live rollout is claimed.
@@ -36,7 +38,8 @@ that design stands on, and how both meet the
 | 9 | Camayoc fits the rest of the stack | See [Fit with the stack](#fit-with-the-stack). |
 
 Rows 1 and 2 were measured on 2026-11-28: the first on a fresh local store,
-the second on the live one.
+the second on the live one. Phase 0 closed both; the table keeps the 2026-11-28
+measurements as the baseline the plan was written against.
 
 ## The model
 
@@ -332,6 +335,23 @@ Each phase ships on its own.
 | **4. Commands** | Commands declared in packs and generated as CLI and MCP, receipts, grants in observe mode, and Desire Path as the feedback path. | aegis-ssx5 and its five children |
 | **5. Workflows in packs** | Shuttle definitions ship in packs, and pack commands perform code steps. | aegis-77y |
 | **6. Jobs in packs** | Ephemeral job definitions and the reactions that recruit them ship in a `jobs` pack. See [Job definitions as shared data](#job-definitions-as-shared-data). | aegis-8pg, aegis-vpr |
+
+### Phase 0, checked
+
+Each phase 0 deliverable was checked on 2026-12-12 against `main` at
+`db26ae0d`. The left column is the 2026-11-28 measurement.
+
+| was broken | now | evidence |
+|---|---|---|
+| No `cy` command set up memory on a fresh store, and `cy record` refused unknown people and systems with no way to add them | `cy init` loads the memory shapes and queries and adds the first person and agent; `cy entity add NAME --type Person\|System\|Agent` adds more and refuses near-duplicates | #307; `cy entity add --help`; `camayoc_cli/data/init-resources.json` carries all seven `mem_*` queries |
+| The live store answered `unknown named query 'mem_handoff'`, and `mem_directives_for` was absent | Both are registered on the live store | A read of each by name now asks for its `declared` parameter instead of refusing the name |
+| `cy` installed from the head of `main` | `cy` ships as a wheel on tagged releases, from v0.1.12 on | [v0.1.12](../releases.md#v0112--published-2026-11-29) wheel, source receipt and `SHA256SUMS` |
+| Tests that run `cy` against a real Quipu did not block a merge | The CI `test` job fails unless the live-store `integration` job and the macOS job both succeed | `.github/workflows/ci.yml`, step "Require live-store and macOS gates" |
+| The book had 7 broken internal links, and the release notes stopped at v0.1.8 | No broken relative link under `docs/`; release notes run to v0.1.13 | A relative-link scan of `docs/**/*.md`; [releases](../releases.md) |
+
+What phase 0 does not do: record which pack version a store holds, or raise
+an alarm when a store drifts. Those are phase 1 (`cy pack status` and the
+drift alarm).
 
 ## Decisions (ruled 2026-11-28)
 
