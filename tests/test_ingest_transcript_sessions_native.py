@@ -38,14 +38,19 @@ class NativeWireRecovery(unittest.TestCase):
                                         "--bind", f"127.0.0.1:{port}"], cwd=tmp, env=env,
                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
-                for _ in range(80):
+                # Startup is slow under a loaded full-suite run; wait on a time
+                # deadline, and fail at once if the server has already exited.
+                deadline = time.monotonic() + 30
+                while True:
                     try:
                         with urllib.request.urlopen(url+"/health",timeout=1):
                             break
                     except OSError:
+                        if process.poll() is not None:
+                            self.fail(f"private Quipu exited before ready: {process.returncode}")
+                        if time.monotonic() >= deadline:
+                            self.fail("private Quipu health never became ready within 30s")
                         time.sleep(.05)
-                else:
-                    self.fail("private Quipu health never became ready")
                 def post(path, body, **kwargs):
                     req = urllib.request.Request(url+path, data=json.dumps(body,sort_keys=True).encode(),
                         headers={"Content-Type":"application/json", "X-Quipu-Client":"camayoc-transcript-fixture",
