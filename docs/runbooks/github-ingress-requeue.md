@@ -18,7 +18,8 @@ python scripts/github_ingress.py requeue --spool /path/to/spool.sqlite \
   --reason-like 'post-state SHACL context exceeds' --limit 500 --apply
 ```
 
-Without `--apply`, the command always previews. `matched` counts all matching
+The command defaults to preview. Spell out `--apply` to write.
+Abbreviated options are rejected. `matched` counts all matching
 quarantines; `selected` counts the bounded batch; `moved` counts writes;
 `remaining_matched` counts matches left after this command. `oldest` and `newest`
 are receipt timestamps (Unix seconds) for the selected batch, or null if empty.

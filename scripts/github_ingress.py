@@ -2008,7 +2008,8 @@ def main(argv: list[str] | None = None) -> int:
                          help="spool files 0660, for a receiver and a drain that run as different users")
     st = sub.add_parser("status", help="spool counts by state")
     st.add_argument("--spool", required=True)
-    rq = sub.add_parser("requeue", help="preview or release matching quarantines in bounded batches")
+    rq = sub.add_parser("requeue", allow_abbrev=False,
+                        help="preview or release matching quarantines in bounded batches")
     rq.add_argument("--spool", required=True)
     rq.add_argument("--reason-like", required=True, help="literal, case-sensitive reason substring")
     rq.add_argument("--limit", type=int, required=True, help="oldest deliveries to select (1..5000)")
