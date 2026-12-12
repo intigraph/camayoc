@@ -64,7 +64,13 @@ Without either binary locally, the integration case is explicitly skipped.
 
 The public release `quipu-ai-v0.19.11` was inspected on 2026-12-05. Its asset list
 contains archive checksums and repository-pack provenance receipts, but no
-CycloneDX SBOM. A provenance receipt is not a substitute SBOM. Real-release
+CycloneDX SBOM. Re-inspected on 2026-12-12 against `quipu-ai-v0.19.23`: still
+no SBOM among the release assets, and none inside the verified
+`x86_64-unknown-linux-gnu` archive (binaries, completions, man pages, README,
+FEATURES and LICENSE only). A provenance receipt is not a substitute SBOM, and
+an SBOM generated here from the tagged source would not be release-produced
+either. The next step belongs to the quipu release workflow: emit a CycloneDX
+asset with per-component SHA-256 checksums. Real-release
 acceptance needs a release-produced CycloneDX file carrying dependency SHA-256
 checksums, plus the corresponding artifact identity. This requirement remains
 open; the synthetic integration fixture does not establish it.
