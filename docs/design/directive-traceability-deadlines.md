@@ -40,7 +40,7 @@ arises:
 What carries both cases is the adapter isolating the conflicting Directive per
 item (camayoc#299), so the rest of the batch is still evaluated.
 
-## Per-item deadline quarantine (aegis-b9k)
+## Per-item deadline quarantine
 
 Source candidate; not installed or a release of the Chaski hold. Following the
 retention contract, an unreadable deadline produces an `UNKNOWN` record naming

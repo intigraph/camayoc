@@ -302,7 +302,7 @@ def _directive(kind, post, request, instant, now):
             continue
         # An ambiguous deadline is not a lapse or a reason to clear prior
         # state. UNKNOWN keeps this key present while the consumer retains its
-        # verdict and outbox unchanged (aegis-b9k c37). Only item-data errors
+        # verdict and outbox unchanged. Only item-data errors
         # are isolated; transport and request-budget failures still propagate.
         try:
             r = de.judge(post, name, instant)
