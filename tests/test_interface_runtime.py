@@ -5,21 +5,23 @@ from unittest.mock import patch
 
 from camayoc_cli import cli, interfaces, mcp
 from camayoc_cli import local_graph as adapter
-import tempfile
-from pathlib import Path
-import interface_fixture
 
 
 class InterfaceRuntime(unittest.TestCase):
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        data = patch.object(interfaces, 'DATA', interface_fixture.generate(Path(tmp.name)) / 'camayoc_cli/data')
-        data.start()
-        self.addCleanup(data.stop)
-
     def test_python310_refuses_interface_without_breaking_memory_cli(self):
-        with patch.object(interfaces, 'tomllib', None), patch.object(adapter, 'run') as run, patch.object(interfaces, 'enabled', return_value={'sample'}):
+        # The fixture generator itself needs tomllib, unavailable on Python 3.10.
+        command = {
+            'name': 'sample.list',
+            'runsVia': 'local-graph',
+            'summary': 'List entities.',
+            'parameters': {'kind': {'positional': True, 'help': 'Entity kind'}},
+        }
+        with (
+            patch.object(interfaces, 'definitions', return_value={'sample': {'commands': [command]}}),
+            patch.object(interfaces, 'tomllib', None),
+            patch.object(adapter, 'run') as run,
+            patch.object(interfaces, 'enabled', return_value={'sample'}),
+        ):
             with patch('sys.stderr', new_callable=io.StringIO) as out:
                 code = cli.main(['sample', 'list', 'contact'])
             self.assertEqual(2, code)
