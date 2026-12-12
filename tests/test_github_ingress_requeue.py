@@ -66,6 +66,12 @@ class RequeueTests(unittest.TestCase):
                          dict(matched=0, selected=0, moved=0, remaining_matched=0,
                               oldest=None, newest=None))
 
+    def test_abbreviated_apply_cannot_release_deliveries(self):
+        before = self.rows()
+        result = self.cli("--reason-like", "budget", "--limit", "1", "--app")
+        self.assertEqual(self.rows(), before)
+        self.assertEqual(result.returncode, 2)
+
     def test_invalid_arguments(self):
         for reason in ('', '  \t'):
             self.assertNotEqual(self.cli('--reason-like', reason, '--limit', '1').returncode, 0)
