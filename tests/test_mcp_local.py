@@ -23,15 +23,14 @@ def request(mid, name, arguments):
 class LocalControls(unittest.TestCase):
     def test_plain_install_hides_and_refuses_interfaces_existing_config_opts_in(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'HOME': temp}, clear=True):
-            self.assertFalse(any(t['name'].startswith(('home_', 'job_')) for t in mcp.tools()))
+            self.assertFalse(any(t['name'].startswith('brief_') for t in mcp.tools()))
             with patch.object(interfaces, 'call') as call:
-                self.assertEqual(2, mcp.call('home_play', {}).code)
+                self.assertEqual(2, mcp.call('brief_rikuy_pin', {}).code)
                 call.assert_not_called()
             config = Path(temp) / '.config/camayoc/interfaces'
             config.mkdir(parents=True)
-            (config / 'job.toml').write_text('')
-            self.assertIn('job_list', {t['name'] for t in mcp.tools()})
-            self.assertNotIn('home_play', {t['name'] for t in mcp.tools()})
+            (config / 'brief.toml').write_text('')
+            self.assertIn('brief_rikuy_pin', {t['name'] for t in mcp.tools()})
 
     def test_explicit_endpoint_never_initializes(self):
         with patch.dict(os.environ, {'QUIPU_SERVER': 'https://example.org'}, clear=True):
@@ -97,7 +96,7 @@ class LocalAcceptance(unittest.TestCase):
             results = session(calls)
             self.assertTrue((store / '.quipu/store.db').is_file())
             self.assertFalse((store / '.mcp-lock').exists())
-            self.assertFalse(any(t['name'].startswith(('home_', 'job_')) for t in results[2]['tools']))
+            self.assertFalse(any(t['name'].startswith('brief_') for t in results[2]['tools']))
             for mid in (3, 4, 5, 6):
                 self.assertFalse(results[mid]['isError'], results[mid])
             self.assertEqual('recorded', results[3]['structuredContent']['status'])

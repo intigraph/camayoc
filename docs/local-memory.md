@@ -157,7 +157,7 @@ are errors, not successful initialization. After a crash, verify no client or
 server still owns the directory before removing a stale `.mcp-lock` directory.
 
 Memory tools are the default MCP surface. Existing
-`~/.config/camayoc/interfaces/home.toml` and `job.toml` files each opt that
+`~/.config/camayoc/interfaces/<domain>.toml` files each opt that
 interface back in automatically, preserving configured installations. Without
 its configuration, the corresponding interface is neither listed nor callable.
 Removing the client entry disconnects it; uninstalling `cy` does not erase your

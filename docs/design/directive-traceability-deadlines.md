@@ -39,3 +39,20 @@ arises:
 
 What carries both cases is the adapter isolating the conflicting Directive per
 item (camayoc#299), so the rest of the batch is still evaluated.
+
+## Directive tracking compatibility
+
+`cy record directive --tracked-by` resolves a typed WorkItem in ROOT or
+the declared plane. It writes the same `quechua:aboutWorkItem` link as
+operator capture and mirrors that target to `aegis:trackedBy` for the pinned
+compatibility shape. Both links come from one argument. The overdue query
+accepts either spelling and still requires a typed Policy and WorkItem.
+When several policies exist, specify `--governed-by` or defer the decision
+with an explicit `--traceability-due-at`.
+
+For historical records, `scripts/backfill_directive_tracking.ru` is a
+SPARQL Update template for governed migration. Substitute the vocabulary
+IRI for `{namespace}` and the trusted declared graph IRI for `{declared}`.
+Review the WHERE bindings before applying. The update copies unambiguous
+legacy links into their original graph, skips existing public links and
+leaves inferred proposals untouched. Repeating it adds no further links.

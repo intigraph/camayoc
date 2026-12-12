@@ -110,20 +110,20 @@ Definitions become a governed type. One whose command reaches outside the graph 
 
 A command has two halves in two places.
 
-- **The declaration is public and in the repository.** `interfaces/home.toml` gives each command a name, a reach, `runsVia`, parameters with help text, an undo, and its competency questions. `just interface-tools` generates the CLI, the MCP tools and the Command Turtle from it and refuses drift.
-- **What runs is private and on the host.** `~/.config/camayoc/interfaces/home.toml` holds an argument list per command, secret file paths and the device allow and deny lists. No shell is involved, a placeholder must fill a whole argument, and all steps are validated before any runs.
+- **The declaration is public and in the repository.** `interfaces/brief.toml` gives each command a name, a reach, `runsVia`, parameters with help text, an undo, and its competency questions. `just interface-tools` generates the CLI, the MCP tools and the Command Turtle from it and refuses drift.
+- **What runs is private and on the host.** `~/.config/camayoc/interfaces/brief.toml` holds an argument list per command and secret file paths. No shell is involved, a placeholder must fill a whole argument, and all steps are validated before any runs.
 
 ```toml
-# public: interfaces/home.toml
+# public: interfaces/brief.toml
 [[commands]]
-name = "home.play"
+name = "brief.rikuy-pin"
 reach = "act"
 runsVia = "external-cli"
-undoneBy = "home.stop"
+undoCommand = "brief.revert-pin"
 
-# private: ~/.config/camayoc/interfaces/home.toml
-[commands.play]
-argv = ["/path/to/python", "/path/to/plex-cast.py", "{what}", "--device", "{device}"]
+# private: ~/.config/camayoc/interfaces/brief.toml
+[commands.rikuy-pin]
+argv = ["/path/to/pin-release", "{tag}"]
 ```
 
 Two adapters exist: `local-graph` for commands that read and write a local store, and `external-cli` for ones that run a program. The gap is that the private half is not in the graph, so a pendant that carries a command cannot carry what it does, and a receipt cannot say which recipe ran.
@@ -145,7 +145,7 @@ Stiwi asked whether these could be scripts, a justfile or Python. The recommenda
 | Argument list or steps | **first** | It is what Camayoc runs today, so this is a move, not a new feature. With no shell, a shape can check every argument. |
 | Query | **first** | For graph-only commands. Policies and stored queries already work this way, and it runs wherever Quipu does, the browser included. |
 | Python function | **spike** | Camayoc is Python, so it can run one today with no new engine. It has to be a pure function with an import allow list, or it is an arbitrary script. The browser target is Pyodide beside the Quipu store; I have not measured its size or start time, so that is the spike's job. |
-| Shell script or justfile | **refuse in v0** | A justfile is a file of shell recipes. Shell interpolation is what the home interface's no-shell rule exists to prevent, and a shape cannot check it. Keep `just` as a developer convenience that calls `cy`. |
+| Shell script or justfile | **refuse in v0** | A justfile is a file of shell recipes. Shell interpolation is what the external-cli adapter's no-shell rule exists to prevent, and a shape cannot check it. Keep `just` as a developer convenience that calls `cy`. |
 | WebAssembly module | **later** | The right portable form, and what Audley's packages carry. Not needed until a body must run inside Quipu with no host around it. |
 
 Every receipt then names the recipe hash and, where the recipe names a program, that program's version or file hash. That is the versioned code identity Audley's lambda has and a Camayoc command lacks today.
@@ -255,7 +255,7 @@ All are assigned to sattler to rank against the three milestones. Due dates are 
 ### The stack
 
 - Capability Layer Design, 2026-11-25 (epic aegis-ssx5; kept in the private operations repository)
-- Camayoc `docs/design/interfaces-v0.md`, `home-interface-v0.md`, `packs.md`; `interfaces/job.toml`, `home.toml`; origin/main 2096b26
+- Camayoc `docs/design/interfaces-v0.md`, `packs.md`; origin/main 2096b26 (the job and home interfaces it also cited have since been removed as personal usage)
 - Chaski `docs/installation-reference.md`, `fixed-outcome-executor.md`, `scheduled-receiver.md`, `command_sink.py`, `github-routing.example.yaml`; local checkout 83384e3
 - Quipu paper source, `docs/paper/sections` 03 to 05 and 08; `docs/book/src/concepts/governance.md`; `docs/design/wasm-support.md`
 - Seeds aegis-ssx5, aegis-8pg, aegis-6vf and aegis-6vf.11, read 2026-12-02
