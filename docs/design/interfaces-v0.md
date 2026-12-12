@@ -74,7 +74,9 @@ without `--require-run`, missing credentials retain explicit `not_run` results.
 Both integration and namespace-reports CI supply a checksum-pinned
 Quipu CLI and runs the generator drift gate and all local fixture checks.
 
-## Home entertainment
+## External programs
 
-See [the home interface](home-interface-v0.md) for host-local recipes, device
-policy, receipt limitations and the offline competency gate.
+The `external-cli` adapter runs host-local argv recipes with digest-only
+receipts; `interfaces/brief.toml` is the shipped example. Personal and
+household domains are not declared in this repository; see
+[the public scope review](../public-scope-review.md).

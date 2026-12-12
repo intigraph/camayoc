@@ -123,7 +123,7 @@ class DiscoveryControls(unittest.TestCase):
     def test_require_run_refuses_missing_evidence(self):
         with patch.object(jev, 'resolve_key', return_value=''), \
                 contextlib.redirect_stdout(io.StringIO()) as output:
-            code = discovery.main(['--domain', 'home', '--json', '--require-run'])
+            code = discovery.main(['--domain', 'job', '--json', '--require-run'])
         self.assertEqual(2, code)
         self.assertTrue(all(r['state'] == 'not_run' for r in json.loads(output.getvalue())))
 

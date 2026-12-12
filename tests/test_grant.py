@@ -20,17 +20,17 @@ class GrantTests(unittest.TestCase):
         self.path = Path(self.tmp.name) / 'grant.json'
         folder = Path(self.tmp.name) / '.config/camayoc/interfaces'
         folder.mkdir(parents=True)
-        for name in ('home', 'job'):
+        for name in ('brief', 'job'):
             (folder / (name + '.toml')).write_text('')
         self.record = dict(schema='st-grant/v0', mode='observe', signed=False,
                            item='fixture', job='worker', principal='worker',
                            resolved_at=datetime.now(timezone.utc).isoformat(),
                            expires=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
                            rule=2, rule_name='template', template='fixture', assigned_by=None,
-                           commands=[dict(name='home.play', bound={'device': 'private-device'}, limits={}),
+                           commands=[dict(name='brief.rikuy-pin', bound={'tag': 'private-tag'}, limits={}),
                                      dict(name='job.show', bound={'id': 'recruiter-fixture'}, limits={}),
-                                     dict(name='home.volume', bound={}, limits={'level': {'max': '50'}})],
-                           removed=[dict(name='home.stop', reason='ambiguous-bind')], knowledge=[])
+                                     dict(name='brief.level', bound={}, limits={'level': {'max': '50'}})],
+                           removed=[dict(name='brief.stop', reason='ambiguous-bind')], knowledge=[])
         self.env = patch.dict(os.environ, {'CAMAYOC_GRANT': str(self.path), 'HOME': self.tmp.name})
         self.env.start()
         self.addCleanup(self.env.stop)
@@ -48,9 +48,9 @@ class GrantTests(unittest.TestCase):
         return values
 
     def test_binding_fill_and_explicit_mismatch(self):
-        self.assertEqual({'device': 'private-device'}, self.verdict('home.play', {}, None))
-        self.assertEqual({'device': 'other'}, self.verdict('home.play', {'device': 'other'}, 'bound-mismatch:device'))
-        self.verdict('home.play', {'device': 'private-device'}, None)
+        self.assertEqual({'tag': 'private-tag'}, self.verdict('brief.rikuy-pin', {}, None))
+        self.assertEqual({'tag': 'other'}, self.verdict('brief.rikuy-pin', {'tag': 'other'}, 'bound-mismatch:tag'))
+        self.verdict('brief.rikuy-pin', {'tag': 'private-tag'}, None)
 
     def test_bound_parameter_leaves_mcp_schema_without_changing_disk(self):
         before = (interfaces.DATA / 'interface-mcp-tools.json').read_bytes()
@@ -65,27 +65,27 @@ class GrantTests(unittest.TestCase):
         self.assertIn('id', tool['inputSchema']['required'])
 
     def test_removed_not_granted_and_limits(self):
-        self.verdict('home.stop', {}, 'removed:ambiguous-bind')
-        self.verdict('home.unknown', {}, 'not-granted')
+        self.verdict('brief.stop', {}, 'removed:ambiguous-bind')
+        self.verdict('brief.unknown', {}, 'not-granted')
         for value in ('51', 'NaN', 'Infinity', 'bad'):
-            self.verdict('home.volume', {'level': value}, 'limit:level')
-        self.verdict('home.volume', {}, 'limit:level')
-        self.verdict('home.volume', {'level': '50'}, None)
+            self.verdict('brief.level', {'level': value}, 'limit:level')
+        self.verdict('brief.level', {}, 'limit:level')
+        self.verdict('brief.level', {'level': '50'}, None)
 
     def test_invalid_and_expired_do_not_fill(self):
         for payload in ('bad', '[]', '{}'):
             self.path.write_text(payload)
-            self.assertEqual({}, self.verdict('home.play', {}, 'grant-invalid'))
+            self.assertEqual({}, self.verdict('brief.rikuy-pin', {}, 'grant-invalid'))
         self.write()
         self.record['digest'] = 'wrong'
         self.path.write_text(json.dumps(self.record))
-        self.verdict('home.play', {}, 'grant-invalid')
+        self.verdict('brief.rikuy-pin', {}, 'grant-invalid')
         self.record['expires'] = '2000-01-01T00:00:00Z'
         self.write()
-        self.assertEqual({}, self.verdict('home.play', {}, 'expired'))
+        self.assertEqual({}, self.verdict('brief.rikuy-pin', {}, 'expired'))
         self.record['expires'] = 'tomorrow'
         self.write()
-        self.verdict('home.play', {}, 'grant-invalid')
+        self.verdict('brief.rikuy-pin', {}, 'grant-invalid')
 
     def test_schema_validation(self):
         original = copy.deepcopy(self.record)
@@ -93,30 +93,30 @@ class GrantTests(unittest.TestCase):
                            ('removed', [None]), ('rule', 7), ('expires', '2099-01-01')]:
             self.record = dict(original, **{key: value})
             self.write()
-            self.verdict('home.play', {}, 'grant-invalid')
+            self.verdict('brief.rikuy-pin', {}, 'grant-invalid')
 
     def test_log_private_digest_only_and_both_clocks(self):
-        grant.observe('home.play', {})
+        grant.observe('brief.rikuy-pin', {})
         log = Path(str(self.path) + '.observe.jsonl')
         self.assertEqual(0o600, log.stat().st_mode & 0o777)
         event = json.loads(log.read_text())
-        self.assertNotIn('private-device', log.read_text())
-        self.assertEqual(grant.digest({'device': 'private-device'}), event['arguments_digest'])
+        self.assertNotIn('private-tag', log.read_text())
+        self.assertEqual(grant.digest({'tag': 'private-tag'}), event['arguments_digest'])
         self.assertEqual(self.record['digest'], event['grant_digest'])
         self.assertIsInstance(event['monotonic_ns'], int)
         self.assertIsNotNone(datetime.fromisoformat(event['wall_time']).utcoffset())
         log.chmod(0o644)
-        grant.observe('home.play', {})
+        grant.observe('brief.rikuy-pin', {})
         self.assertEqual(2, len(log.read_text().splitlines()))
         self.assertEqual(0o600, log.stat().st_mode & 0o777)
 
     def test_cli_and_mcp_external_dispatch_continue_on_mismatch(self):
         outcome = memory.Outcome(0, ['adapter ran'])
         with patch('camayoc_cli.external_cli.call', return_value=outcome) as adapter:
-            self.assertEqual(outcome, interfaces.call('home.play', {'device': 'other'}))
-            self.assertEqual('other', adapter.call_args.args[2]['device'])
-            self.assertEqual(outcome, mcp.call('home_play', {}))
-            self.assertEqual('private-device', adapter.call_args.args[2]['device'])
+            self.assertEqual(outcome, interfaces.call('brief.rikuy-pin', {'tag': 'other'}))
+            self.assertEqual('other', adapter.call_args.args[2]['tag'])
+            self.assertEqual(outcome, mcp.call('brief_rikuy_pin', {}))
+            self.assertEqual('private-tag', adapter.call_args.args[2]['tag'])
         events = [json.loads(line) for line in Path(str(self.path) + '.observe.jsonl').read_text().splitlines()]
         self.assertEqual(['would-refuse', 'allowed'], [e['verdict'] for e in events])
 
@@ -129,12 +129,12 @@ class GrantTests(unittest.TestCase):
 
     def test_unset_is_identical_and_does_no_io(self):
         os.environ.pop('CAMAYOC_GRANT')
-        arguments = {'device': 'same'}
+        arguments = {'tag': 'same'}
         with patch('camayoc_cli.grant.load', side_effect=AssertionError('unexpected read')):
-            self.assertIs(arguments, grant.observe('home.play', arguments))
+            self.assertIs(arguments, grant.observe('brief.rikuy-pin', arguments))
             outcome = memory.Outcome(0, ['unchanged output'])
             with patch('camayoc_cli.external_cli.call', return_value=outcome) as adapter:
-                self.assertIs(outcome, interfaces.call('home.play', arguments))
+                self.assertIs(outcome, interfaces.call('brief.rikuy-pin', arguments))
                 self.assertEqual(arguments, adapter.call_args.args[2])
         self.assertFalse(Path(str(self.path) + '.observe.jsonl').exists())
 
@@ -142,17 +142,17 @@ class GrantTests(unittest.TestCase):
         self.path.write_text('bad')
         outcome = memory.Outcome(0, ['ran'])
         with patch('camayoc_cli.external_cli.call', return_value=outcome):
-            self.assertIs(outcome, interfaces.call('home.play', {'device': 'other'}))
+            self.assertIs(outcome, interfaces.call('brief.rikuy-pin', {'tag': 'other'}))
             with patch('camayoc_cli.grant.os.open', side_effect=OSError), contextlib.redirect_stderr(io.StringIO()):
-                self.assertIs(outcome, interfaces.call('home.play', {'device': 'other'}))
+                self.assertIs(outcome, interfaces.call('brief.rikuy-pin', {'tag': 'other'}))
         event = json.loads(Path(str(self.path) + '.observe.jsonl').read_text())
         self.assertEqual('grant-invalid', event['reason'])
 
     def test_dry_check_runs_nothing_and_writes_nothing(self):
         stdout = io.StringIO()
         with patch('camayoc_cli.external_cli.call', side_effect=AssertionError), contextlib.redirect_stdout(stdout):
-            self.assertEqual(0, cli.main(['grant', 'check', 'home.play', '--arg', 'device=other']))
-        self.assertEqual('bound-mismatch:device', json.loads(stdout.getvalue())['reason'])
+            self.assertEqual(0, cli.main(['grant', 'check', 'brief.rikuy-pin', '--arg', 'tag=other']))
+        self.assertEqual('bound-mismatch:tag', json.loads(stdout.getvalue())['reason'])
         self.assertFalse(Path(str(self.path) + '.observe.jsonl').exists())
 
 
