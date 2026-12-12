@@ -1,0 +1,20 @@
+<urn:local:sample#contact-fixture> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <urn:local:sample#Contact> .
+<urn:local:sample#contact-fixture> <http://www.w3.org/2000/01/rdf-schema#label> "Synthetic Contact" .
+<urn:local:sample#contact-fixture> <urn:local:sample#owedReply> "Follow up" .
+<urn:local:sample#task-active> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <urn:local:sample#Task> .
+<urn:local:sample#task-active> <http://www.w3.org/2000/01/rdf-schema#label> "Synthetic Active Task" .
+<urn:local:sample#task-active> <urn:local:sample#org> "Synthetic Org" .
+<urn:local:sample#task-active> <urn:local:sample#openedOn> "2026-01-01"^^<http://www.w3.org/2001/XMLSchema#date> .
+<urn:local:sample#task-active> <urn:local:sample#status> "started" .
+<urn:local:sample#task-active> <urn:local:sample#nextStep> "Follow up" .
+<urn:local:sample#task-closed> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <urn:local:sample#Task> .
+<urn:local:sample#task-closed> <http://www.w3.org/2000/01/rdf-schema#label> "Synthetic Closed Task" .
+<urn:local:sample#task-closed> <urn:local:sample#org> "Synthetic Org" .
+<urn:local:sample#task-closed> <urn:local:sample#openedOn> "2026-01-01"^^<http://www.w3.org/2001/XMLSchema#date> .
+<urn:local:sample#task-closed> <urn:local:sample#status> "done" .
+<urn:local:sample#rule-fixture> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <urn:local:sample#Rule> .
+<urn:local:sample#rule-fixture> <http://www.w3.org/2000/01/rdf-schema#label> "Synthetic Rule" .
+<urn:local:sample#rule-fixture> <urn:local:sample#ruleText> "Synthetic constraint" .
+<urn:local:sample#rule-fixture> <urn:local:sample#topic> "scope" .
+<urn:local:sample#rule-fixture> <urn:local:sample#decidedOn> "2026-01-01"^^<http://www.w3.org/2001/XMLSchema#date> .
+<urn:local:sample#rule-fixture> <urn:local:sample#decidedBy> "Synthetic Operator" .
