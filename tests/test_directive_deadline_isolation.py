@@ -1,4 +1,4 @@
-"""One Directive's unreadable deadline is a per-item UNKNOWN, not a failed batch (aegis-b9k)."""
+"""One Directive's unreadable deadline is a per-item UNKNOWN, not a failed batch."""
 import datetime as dt
 import io
 import json
@@ -18,6 +18,8 @@ def row(when):
 def post_with(deadlines):
     """deadlines: {entity: (root_rows, declared_rows)}; others have none."""
     base = board()
+    for entity in deadlines:
+        base.add(A + entity, "a", A + "Directive")
     def post(endpoint, body):
         q = body.get('query', '')
         if 'traceabilityDueAt' in q:
@@ -70,6 +72,21 @@ class Isolation(unittest.TestCase):
         self.assertTrue(out['records'][0]['event_id'])
         self.assertEqual(out['quarantined_count'], 0)
 
+    def test_conflict_does_not_suppress_another_directives_lapse(self):
+        post = post_with({
+            'new': ([row(NOW)], [row(NOW + dt.timedelta(days=1))]),
+            'overdue': ([row(NOW - dt.timedelta(days=1))], []),
+        })
+        out = ca._directive('directive-lapse', post, {'items': ['new', 'overdue']},
+                            NOW, NOW.timestamp())
+        by = {r['entity']: r for r in out['records']}
+        self.assertEqual(out['quarantined_count'], 1)
+        self.assertEqual(by['new']['verdict'], 'UNKNOWN')
+        self.assertIsNone(by['new']['due_at'])
+        self.assertIsNone(by['new']['event_id'])
+        self.assertEqual(by['overdue']['verdict'], de.LAPSED)
+        self.assertTrue(by['overdue']['event_id'])
+
     def test_unreadable_lapse_event_is_stable_and_distinct(self):
         post = post_with({'new': ([row(NOW)], [row(NOW + dt.timedelta(days=1))])})
         a = de.judge(post, 'new', NOW, isolate_deadline=True)
@@ -100,9 +117,8 @@ class Isolation(unittest.TestCase):
             de.judge(post, 'new', NOW)
 
     def test_proposer_does_not_raise_on_the_isolated_item(self):
-        # Review of #297 finding 1: the adapter now emits the conflicting item
-        # as UNTRACED with an event_id, so it reaches propose(). Raising there
-        # made the emitter retry that one event forever.
+        # A proposal queued before the conflict surfaced can still reach
+        # propose(). It must finish without retrying the event forever.
         post = post_with({'new': ([row(NOW)], [row(NOW + dt.timedelta(days=1))])})
         self.assertEqual(de.judge(post, 'new', NOW, isolate_deadline=True)['verdict'], de.UNTRACED)
         client, calls = jev_answering('policy_measurement-needs-a-control', 0.9)

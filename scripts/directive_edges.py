@@ -202,13 +202,11 @@ def judge(post, entity: str, now: dt.datetime | None = None, *,
     drives the alert. A TRACED Directive never lapses.
 
     A stored deadline that cannot be read as one instant (conflicting values,
-    malformed cell, bound reached) raises DeadlineUnknown. With
-    `isolate_deadline` (the batch adapter, aegis-b9k) it is a fact about this
-    item only: the verdict does not depend on it and is kept, and the lapse
-    view treats the deadline like an unanchored one, LAPSED now with the reason
-    in evidence, so it reaches a person instead of failing the batch or
-    waiting forever. There is no grace fallback either way. A failed read is
-    not DeadlineUnknown and always propagates."""
+    malformed cell, bound reached) raises DeadlineUnknown. The batch adapter catches it
+    and quarantines the item without emitting an event. Proposer paths use
+    `isolate_deadline=True` to recover the traceability verdict. In that mode
+    the lapse view reports LAPSED with the reason in evidence. Neither mode
+    grants grace. A failed read always propagates."""
     now = now or dt.datetime.now(dt.timezone.utc)
     traced = _tracked(post, entity) or _fated(post, entity)
     proposed = not traced and _has(post, entity, "trackedBy", (INFERRED,))
@@ -239,9 +237,8 @@ def judge(post, entity: str, now: dt.datetime | None = None, *,
             "lapse": lapse,
             # A lapse is a NEW event each time the anchor moves: a proposal that
             # lapses, is withdrawn and re-proposed is a second lapse, not a replay.
-            # KNOWN LIMIT (aegis-b9k): an unreadable deadline's lapse event is
-            # constant per Directive and verdict, so if its conflicting values
-            # change but stay unreadable, no new alert fires. The first one did.
+            # In isolation mode the unreadable deadline ID is stable per
+            # Directive and verdict. The batch adapter never emits this ID.
             "lapse_event_id": (event_id(f"{entity}\0{verdict}\0"
                                         f"{(explicit_due or start).isoformat() if (explicit_due or start) else 'unreadable-deadline' if unreadable else 'unanchored'}")
                                if lapse == LAPSED else None),
