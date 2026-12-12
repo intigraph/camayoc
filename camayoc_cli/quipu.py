@@ -218,13 +218,33 @@ class Client:
         out = self._request("/knot", body)
         if out.get("conforms") is False:
             issues = out.get("issues") or []
-            messages = []
-            for issue in issues:
-                msg = issue.get("message") or f"{issue.get('path')} violates {issue.get('component')}"
-                if msg not in messages:
-                    messages.append(msg)
-            raise Refused(messages or ["Not recorded: the store refused the write."], issues)
+            raise Refused(refusal_lines(issues) or ["Not recorded: the store refused the write."], issues)
         return out
+
+
+def refusal_lines(issues: list[dict]) -> list[str]:
+    """One line per refusing constraint, naming its property; warnings last.
+
+    A store answers a refused write with every result, violations and warnings
+    alike. Only violations refuse. Two violations often share one generic
+    message ("MinCount(1) not satisfied"), so each line names the property it
+    is about, and a warning is labelled so it is not read as the cause.
+    """
+    refusing = [i for i in issues if str(i.get("severity", "Violation")) != "Warning"]
+    lines: list[str] = []
+    for issue in refusing or issues:
+        path = issue.get("path")
+        msg = issue.get("message") or f"violates {issue.get('component')}"
+        line = f"{msg} ({path})" if path and str(path) not in msg else msg
+        if line not in lines:
+            lines.append(line)
+    if refusing:
+        for issue in issues:
+            if issue not in refusing and issue.get("message"):
+                line = f"warning, not the cause of the refusal: {issue['message']}"
+                if line not in lines:
+                    lines.append(line)
+    return lines
 
 
 def value(cell):
