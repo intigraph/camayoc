@@ -9,7 +9,7 @@
 
 ex:d1 a bobbin:Decision ;
     rdfs:label "Carry stored queries as queries.ttl" ;
-    bobbin:about ex:qpack-format ;
+    bobbin:about ex:pendant-format ;
     bobbin:chose "queries.ttl" ;
     bobbin:decidedBy ex:alice ;
     bobbin:decidedIn ex:w1 ;
@@ -17,7 +17,7 @@ ex:d1 a bobbin:Decision ;
 
 ex:dir0 a bobbin:Directive ;
     rdfs:label "Stored queries travel only in SQLite packs" ;
-    bobbin:about ex:qpack-format ;
+    bobbin:about ex:pendant-format ;
     bobbin:reviewAfter "2026-08-01" ;
     bobbin:sourceKind "declared" ;
     bobbin:supersededBy ex:dir1 .
@@ -62,22 +62,22 @@ ex:sym-share a bobbin:CodeSymbol ;
     bobbin:symbolKind "function" .
 
 ex:w4 a schema:Action ;
-    rdfs:label "Publish the qpack" ;
+    rdfs:label "Publish the pendant" ;
     quechua:blockedOn ex:w3 ;
     quechua:sourceKind "declared" ;
     schema:actionStatus schema:PotentialActionStatus ;
     schema:agent ex:alice ;
     schema:dateCreated "2026-09-01T00:00:00+00:00"^^xsd:dateTime ;
     schema:identifier "w4" ;
-    schema:name "Publish the qpack" ;
+    schema:name "Publish the pendant" ;
     schema:version 1 ;
     seeds:issueType "task" ;
     seeds:priority 2 ;
     seeds:status "open" .
 
 ex:dir1 a bobbin:Directive ;
-    rdfs:label "qpacks carry their stored queries" ;
-    bobbin:about ex:qpack-format ;
+    rdfs:label "pendants carry their stored queries" ;
+    bobbin:about ex:pendant-format ;
     bobbin:reviewAfter "2027-01-01" ;
     bobbin:sourceKind "declared" .
 
@@ -154,6 +154,6 @@ ex:w2 a schema:Action ;
     seeds:priority 2 ;
     seeds:status "open" .
 
-ex:qpack-format rdfs:label "qpack format" .
+ex:pendant-format rdfs:label "pendant format" .
 
 ex:alice rdfs:label "alice" .

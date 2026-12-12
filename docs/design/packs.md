@@ -1,8 +1,10 @@
 # Design: packs and one front door
 
-**Status: accepted, not built (2026-11-28).** Nothing on this page is built
-unless a "today" column says so. The section on job definitions
-is proposed (2026-11-30) and is not yet accepted.
+**Status: S2 pack built (2026-12-03); other phases remain as stated below.**
+The offline [jobs source pack](../../packs/jobs/README.md) contains AgentTypes,
+capability and verdict contracts, competency queries and pinned recruitment validation.
+Run/verdict ingress, certification, installation and runtime activation remain
+separate work; no live rollout is claimed.
 
 Camayoc promises a memory that is checked on the way in. That holds on a store
 someone has prepared by hand, and it does not hold for a person starting
@@ -130,7 +132,10 @@ vocabulary as one reviewed bundle.
 
 ## Job definitions as shared data
 
-**Status: proposed (2026-11-30), aegis-8pg S0. Not built.**
+**Status: S2 pack built (2026-12-03); broader runtime design remains proposed.**
+The [jobs source pack](../../packs/jobs/README.md) uses canonical Shantytown
+AgentTypes, effective bootstrap bounds and published workflow name/version
+references. The historical proposal below does not describe runtime activation.
 
 Stiwi, 2026-11-30 (verbatim): "we need to be thoughtful about where these
 boundaries are, especially I feel like these specific job definitions, like
@@ -221,6 +226,19 @@ recruited it), `iq:trackedBy` (the work item), `iq:repoRef`, `iq:prRef`,
 observed launch/end envelope and cost through Camayoc ingress. Camayoc owns validation and persistence semantics. Missing or failed
 run delivery stays durable for retry and UNKNOWN; it never manufactures a
 completed verdict.
+
+**Vocabulary update (2026-12-03):** The accepted Quechua recruitment profile
+(quechua #64/#66, v0.17.x) supersedes the `iq:` proposals in this historical
+section. The jobs pack uses `aegis:AgentType` (a `prov:Plan`), `harness`,
+`turnBudget`, `lifetimeSeconds`, `capabilityProfile` and `verdictShape`,
+with no Reaction, WorkflowDefinition or Step records in this slice.
+Reason-to-kind bindings are deferred: they need a Quechua term naming the
+recruited AgentType on a Reaction and load through the Chaski config release.
+Lifecycle references live in documentation only, by published Shuttle name and
+version: task, merge and triage use `st-ephemeral-task-v1` version `1`; review
+uses `st-ephemeral-review-v1` version `1`.
+No Camayoc vocabulary is minted. The following proposal tables remain design
+history, not instructions to introduce properties.
 
 ### What Quechua needs
 

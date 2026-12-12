@@ -1,4 +1,58 @@
 {
+  "brief": {
+    "name": "brief",
+    "namespace": "urn:local:brief#",
+    "private": true,
+    "commands": [
+      {
+        "name": "brief.rikuy-pin",
+        "reach": "act",
+        "runsVia": "external-cli",
+        "summary": "Pin a brief release and record its artifact and rehearsal evidence.",
+        "records": "host-local CommandCall and Receipt with pin evidence",
+        "tested": true,
+        "irreversible": false,
+        "undoneBy": "revert the pin commit named in the receipt",
+        "undoCommand": "brief.revert-pin",
+        "idempotent": true,
+        "receiptFields": {
+          "pinSha": "^[0-9a-f]{40}$",
+          "artifactSha256": "^[0-9a-f]{64}$",
+          "stagingPath": "^/[^\\r\\n]+$",
+          "rehearsalRun": "^[^\\s]+$"
+        },
+        "parameters": {
+          "tag": {
+            "positional": true,
+            "pattern": "^rikuy-v\\d+\\.\\d+\\.\\d+$",
+            "help": "Release tag in rikuy-vMAJOR.MINOR.PATCH form."
+          }
+        },
+        "questions": [
+          {
+            "kind": "answer",
+            "question": "Does a valid tag pin once and assert all four evidence fields?",
+            "case": "answer"
+          },
+          {
+            "kind": "refusal",
+            "question": "Does an invalid tag refuse before the recipe executes?",
+            "case": "bad-tag"
+          },
+          {
+            "kind": "answer",
+            "question": "Does an already pinned tag return a no-op receipt without executing again?",
+            "case": "already-pinned"
+          },
+          {
+            "kind": "refusal",
+            "question": "Does malformed recipe JSON produce a typed failure receipt?",
+            "case": "malformed-output"
+          }
+        ]
+      }
+    ]
+  },
   "home": {
     "name": "home",
     "private": true,

@@ -1,0 +1,19 @@
+@prefix q: <https://w3id.org/intigraph/quechua/ns#> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+# An ingress profile over retained Quechua terms; no new vocabulary terms.
+<urn:camayoc:build-provenance:identity> a sh:NodeShape ;
+    sh:targetClass q:Artifact, q:SoftwareVersion ;
+    sh:property [ sh:path q:name ; sh:minCount 1 ; sh:maxCount 1 ;
+                  sh:datatype xsd:string ; sh:minLength 1 ] ;
+    sh:property [ sh:path q:version ; sh:minCount 1 ; sh:maxCount 1 ;
+                  sh:datatype xsd:string ; sh:minLength 1 ] ;
+    sh:property [ sh:path q:contentSha256 ; sh:minCount 1 ; sh:maxCount 1 ;
+                  sh:datatype xsd:string ; sh:pattern "^[0-9a-f]{64}$" ] .
+
+<urn:camayoc:build-provenance:artifact> a sh:NodeShape ;
+    sh:targetClass q:Artifact ;
+    sh:property [ sh:path prov:wasDerivedFrom ; sh:minCount 1 ;
+                  sh:nodeKind sh:IRI ; sh:class q:SoftwareVersion ] .

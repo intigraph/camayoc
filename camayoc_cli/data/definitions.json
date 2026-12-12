@@ -352,6 +352,34 @@
           "pattern": null,
           "repeatable": false,
           "required": false
+        },
+        {
+          "datatype": null,
+          "description": "Existing typed WorkItem tracking this directive (IRI or local name).",
+          "enum": null,
+          "flag": "--tracked-by",
+          "kind": "iri",
+          "maxCount": 1,
+          "message": "Not recorded: give one existing WorkItem with --tracked-by.",
+          "name": "trackedBy",
+          "path": "aegis:trackedBy",
+          "pattern": null,
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "datatype": null,
+          "description": "Existing Policy IRI; omitted only when exactly one trusted Policy is available or traceability is deferred.",
+          "enum": null,
+          "flag": "--governed-by",
+          "kind": "iri",
+          "maxCount": 1,
+          "message": "Not recorded: give one existing Policy with --governed-by.",
+          "name": "governedBy",
+          "path": "aegis:governedBy",
+          "pattern": null,
+          "repeatable": false,
+          "required": false
         }
       ],
       "issuer": "issuedBy",

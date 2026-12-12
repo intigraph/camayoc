@@ -76,7 +76,11 @@ def _post(path: str, body: dict, token: str = "") -> dict:
                **provenance_headers(CLIENT)}
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    req = urllib.request.Request(SERVER + path, json.dumps(body).encode(), headers)
+    from planes import quipu_auth
+    endpoint, reference = quipu_auth.routing_module().destination(SERVER, path, body)
+    if reference:
+        headers['Authorization'] = 'Bearer ' + quipu_auth.routing_module().credential(reference)
+    req = urllib.request.Request(endpoint + path, json.dumps(body).encode(), headers)
     with urllib.request.urlopen(req, timeout=60) as resp:
         return json.load(resp)
 

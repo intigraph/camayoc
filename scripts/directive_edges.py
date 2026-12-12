@@ -10,14 +10,15 @@ Two halves, deliberately separate:
 
 * `judge` / `discover` READ ONLY. They are the verdict adapter a change-driven
   chaski emitter runs:
-    TRACED    trackedBy (ROOT or crew/declared) to a work item in ANY state:
+    TRACED    trackedBy or quechua:aboutWorkItem (ROOT or crew/declared)
+              to a work item in ANY state:
               an ontology-typed WorkItem, or a seeds board item (schema:Action
               on the board), addressed by its seeds IRI or its a:<id> alias;
               or a recorded fate: supersededBy another entity. governedBy is
               optional enrichment, not required (sattler ruling on aegis-2hj
               c74, 2026-12-02: requiring a Policy link on every Directive is
               process, and failed 207/231);
-    PROPOSED  trackedBy only in crew/inferred, awaiting promotion;
+    PROPOSED  either tracking predicate only in crew/inferred, awaiting promotion;
     UNTRACED  neither.
 * `propose` WRITES, and only to crew/inferred. It asks Jev which Policy governs
   the Directive (the backfill's instrument, floor 0.75) and takes the tracker
@@ -58,6 +59,7 @@ TRACED, PROPOSED, UNTRACED = "TRACED", "PROPOSED", "UNTRACED"
 LAPSED, NOT_LAPSED = "LAPSED", "NOT_LAPSED"
 GRACE = dt.timedelta(days=2)
 EDGES = ("governedBy", "trackedBy")
+ABOUT_WORK_ITEM = "https://w3id.org/intigraph/quechua/ns#aboutWorkItem"
 PROV = "http://www.w3.org/ns/prov#"
 #: The aegis-4c3ppi v4 floor. Below it a pick is a guess, not a proposal.
 FLOOR = 0.75
@@ -96,18 +98,25 @@ WELL_FORMED = f"FILTER(isIRI(?o) && {_ABSOLUTE})"
 MALFORMED = f"FILTER(isIRI(?o) && !{_ABSOLUTE})"
 
 
+def _predicates(prop: str) -> tuple[str, ...]:
+    """Read both tracking vocabularies; proposal and repair writes stay legacy."""
+    return (bb.A + prop, ABOUT_WORK_ITEM) if prop == "trackedBy" else (bb.A + prop,)
+
+
 def _has(post, entity: str, prop: str, graphs) -> bool:
     """A malformed object is no edge: such a Directive reads UNTRACED, never a
     PROPOSED that promote_plane can only refuse (aegis-1e5)."""
-    q = f"SELECT ?o WHERE {{ <{bb.A}{entity}> <{bb.A}{prop}> ?o . {WELL_FORMED} }}"
-    return any(_rows(post, q, g) for g in graphs)
+    return any(_rows(post, f"SELECT ?o WHERE {{ <{bb.A}{entity}> <{predicate}> ?o . "
+                           f"{WELL_FORMED} }}", g)
+               for predicate in _predicates(prop) for g in graphs)
 
 
 def _targets(post, entity: str, prop: str) -> set[str]:
     """Well-formed objects of one traceability edge in ROOT or crew/declared."""
-    targets = {_iri(row["o"]) for graph in (ROOT_GRAPH, DECLARED) for row in _rows(
-        post, f"SELECT ?o WHERE {{ <{bb.A}{entity}> <{bb.A}{prop}> ?o . {WELL_FORMED} }}",
-        graph)}
+    targets = {_iri(row["o"]) for predicate in _predicates(prop)
+               for graph in (ROOT_GRAPH, DECLARED) for row in _rows(
+                   post, f"SELECT ?o WHERE {{ <{bb.A}{entity}> <{predicate}> ?o . {WELL_FORMED} }}",
+                   graph)}
     for target in targets:
         if (not target.startswith(("http://", "https://", "urn:")) or
                 any(c.isspace() or c in '<>"{}|\\^`' for c in target)):
@@ -289,10 +298,11 @@ def trackers(post) -> dict[str, str]:
     from the edges themselves (most common wins), never a second copy."""
     pairs: dict[str, dict[str, set]] = {p: collections.defaultdict(set) for p in EDGES}
     for prop in EDGES:
-        q = f"SELECT ?s ?o WHERE {{ ?s <{bb.A}{prop}> ?o }}"
-        for graph in (None, DECLARED):
-            for r in _rows(post, q, graph):
-                pairs[prop][r["s"]].add(_iri(r["o"]))
+        for predicate in _predicates(prop):
+            q = f"SELECT ?s ?o WHERE {{ ?s <{predicate}> ?o }}"
+            for graph in (None, DECLARED):
+                for r in _rows(post, q, graph):
+                    pairs[prop][r["s"]].add(_iri(r["o"]))
     votes: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
     for s, governed in pairs["governedBy"].items():
         for policy in governed:

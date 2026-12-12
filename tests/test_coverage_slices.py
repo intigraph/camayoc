@@ -184,15 +184,18 @@ class SuiteTotalTests(unittest.TestCase):
         # aegis:DeploymentEvent class (Quipu proposal 31).
         # GitHub activity (aegis-c01c.3) adds six gaps, all waiting on the
         # GitHub classes passing Quipu's schema path.
+        # Jobs adds one offline query awaiting installation and one run-ingress gap.
+        # Build provenance adds two offline query templates awaiting installation.
         figures = coverage.totals()
         # Infrastructure adds four unwritten questions and one admission gap.
         # Discussion participation adds one profile/query activation gap.
-        self.assertEqual(11, figures["slices"])
+        self.assertEqual(14, figures["slices"])
         # Finished workflow-run metadata adds one expressible, unwritten query.
-        self.assertEqual(125, figures["total"])
+        self.assertEqual(133, figures["total"])
         self.assertEqual(44, figures["covered"])
-        self.assertEqual(34, figures["unwritten"])
-        self.assertEqual(47, figures["gaps"])
+        # Brief adds four offline command questions, without installed receipt queries.
+        self.assertEqual(41, figures["unwritten"])
+        self.assertEqual(48, figures["gaps"])
 
     def test_the_three_states_account_for_every_question(self):
         """No question falls between the states. If one ever does it is

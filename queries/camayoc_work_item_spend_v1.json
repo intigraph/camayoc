@@ -1,0 +1,34 @@
+{
+  "action": "load",
+  "name": "camayoc_work_item_spend_v1",
+  "description": "Q16 v1 observed per-item tokens, source attribution coverage and window. No rows means unavailable, never zero. Measured describes selected source snapshots, not lifetime completeness. No prices are returned.",
+  "template": "PREFIX a: <http://aegis.gastown.local/ontology/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> SELECT ?row_kind ?harness ?model (IF(SUM(?known_input_tokens) = SUM(?requests), SUM(?sum_input_tokens), 1/0) AS ?input_tokens) (IF(SUM(?known_output_tokens) = SUM(?requests), SUM(?sum_output_tokens), 1/0) AS ?output_tokens) (IF(SUM(?known_cache_read_tokens) = SUM(?requests), SUM(?sum_cache_read_tokens), 1/0) AS ?cache_read_tokens) (IF(SUM(?known_cache_write_tokens) = SUM(?requests), SUM(?sum_cache_write_tokens), 1/0) AS ?cache_write_tokens) (SUM(?requests) AS ?attributed_requests) (SUM(COALESCE(?unattributed, 0)) AS ?unattributed_requests_in_same_sources) (IF(\"{from}\" = \"\", MIN(?first), xsd:dateTime(\"{from}\")) AS ?window_start) (IF(\"{to}\" = \"\", MAX(?last), xsd:dateTime(\"{to}\")) AS ?window_end) (IF(SUM(COALESCE(?unattributed, 0)) > 0 || MIN(?complete) = 0, \"partial\", \"measured\") AS ?status) FROM <{records}> FROM <urn:quipu:graph:root> WHERE { { SELECT ?row_kind ?harness ?model ?session (COUNT(?record) AS ?requests) (SUM(?input_tokens) AS ?sum_input_tokens) (COUNT(?input_tokens) AS ?known_input_tokens) (SUM(?output_tokens) AS ?sum_output_tokens) (COUNT(?output_tokens) AS ?known_output_tokens) (SUM(?cache_read_tokens) AS ?sum_cache_read_tokens) (COUNT(?cache_read_tokens) AS ?known_cache_read_tokens) (SUM(?cache_write_tokens) AS ?sum_cache_write_tokens) (COUNT(?cache_write_tokens) AS ?known_cache_write_tokens) (MIN(?at) AS ?first) (MAX(?at) AS ?last) (MIN(?source_complete) AS ?complete) WHERE { ?record a a:UsageRecord ; a:attributedTo <{workitem}> ; a:inSession ?session . OPTIONAL { ?record a:usageHarness ?raw_harness } OPTIONAL { ?record a:usageModel ?raw_model } OPTIONAL { ?record a:observedAt ?stamp } BIND(xsd:dateTime(?stamp) AS ?at) FILTER((\"{from}\" = \"\" || ?at >= xsd:dateTime(\"{from}\")) && (\"{to}\" = \"\" || ?at < xsd:dateTime(\"{to}\"))) OPTIONAL { ?record a:inputTokensUncached ?input_tokens } OPTIONAL { ?record a:outputTokens ?output_tokens } OPTIONAL { ?record a:cacheReadInputTokens ?cache_read_tokens } OPTIONAL { ?record a:cacheWriteInputTokens ?cache_write_tokens } BIND(IF(EXISTS { ?session a:usageSourceComplete true } && NOT EXISTS { ?session a:usageSourceComplete false } && BOUND(?at), 1, 0) AS ?source_complete) VALUES ?row_kind { \"detail\" \"summary\" } BIND(IF(?row_kind = \"detail\", COALESCE(?raw_harness, \"\"), \"\") AS ?harness) BIND(IF(?row_kind = \"detail\", COALESCE(?raw_model, \"\"), \"\") AS ?model) } GROUP BY ?row_kind ?harness ?model ?session } OPTIONAL { SELECT ?session (COUNT(DISTINCT ?unassigned) AS ?unattributed) WHERE { ?unassigned a a:UsageRecord ; a:inSession ?session . FILTER EXISTS { ?anchor a a:UsageRecord ; a:attributedTo <{workitem}> ; a:inSession ?session } FILTER NOT EXISTS { ?unassigned a:attributedTo ?any_item } OPTIONAL { ?unassigned a:observedAt ?unassigned_stamp } BIND(xsd:dateTime(?unassigned_stamp) AS ?at) FILTER(!BOUND(?at) || ((\"{from}\" = \"\" || ?at >= xsd:dateTime(\"{from}\")) && (\"{to}\" = \"\" || ?at < xsd:dateTime(\"{to}\")))) } GROUP BY ?session } } GROUP BY ?row_kind ?harness ?model HAVING(SUM(?requests) > 0) ORDER BY ?row_kind ?harness ?model",
+  "params": [
+    {
+      "name": "workitem",
+      "type": "iri",
+      "required": true,
+      "description": "Canonical WorkItem IRI."
+    },
+    {
+      "name": "from",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "description": "Optional ISO-8601 timestamp with timezone; empty means unbounded. Window is half-open [from, to)."
+    },
+    {
+      "name": "to",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "description": "Optional ISO-8601 timestamp with timezone; empty means unbounded. Window is half-open [from, to)."
+    },
+    {
+      "name": "records",
+      "type": "iri",
+      "required": true,
+      "description": "Observed records plane IRI; bootstrap resolves the configured observed plane."
+    }
+  ]
+}

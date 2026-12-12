@@ -28,6 +28,7 @@ import importlib.util
 import json
 import sys
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -68,11 +69,20 @@ def run(graph, name: str, **params):
     poor thing for the test harness to introduce.
     """
     template = stored(name)["template"]
+    if "{records}" in template:
+        params.setdefault("records", "urn:test:observed")
+        if not isinstance(graph, rdflib.Dataset):
+            dataset = rdflib.Dataset()
+            for triple in graph:
+                dataset.graph(rdflib.URIRef(params["records"])).add(triple)
+            dataset.graph(rdflib.URIRef("urn:quipu:graph:root"))
+            graph = dataset
     for key, value in params.items():
         template = template.replace("{" + key + "}", value)
     if "{" in template.split("WHERE")[0]:
         raise AssertionError(f"unsubstituted parameter in {name}")
-    return [tuple("" if v is None else str(v) for v in row) for row in graph.query(template)]
+    with patch("rdflib.plugins.sparql.SPARQL_LOAD_GRAPHS", False):
+        return [tuple("" if v is None else str(v) for v in row) for row in graph.query(template)]
 
 
 @requires_rdflib

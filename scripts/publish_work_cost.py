@@ -63,6 +63,7 @@ def snapshots(result, actor):
         out = ['@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .']
         emit(session_id, principal, READERS[fmt][1], fmt, records, out)
         session_iri = f'{BASE}session/{quote(session_id, safe="")}'
+        out.append(f'<{session_iri}> <{ONTOLOGY}usageSourceComplete> true .')
         items = set()
         for record in records:
             iri = f'{session_iri}/usage/{quote(record["id"], safe="")}'

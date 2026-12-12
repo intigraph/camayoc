@@ -600,3 +600,40 @@ multiple drain processes. Settlement is transactional and rechecks pending
 state/attempts. A failed terminal write remains retryable across restart.
 Normal investigation retention still applies; coalescing itself deletes no
 rows and does not rewrite the independent recruitment inbox.
+
+### Batched writes: measured throughput
+
+Since #349 the `Writer` advertises `batch = True`, so one drain pass merges
+up to `--batch-limit` compatible deliveries into one `/episode` write.
+Settlement stays per delivery. A refused batch is split in half until the
+refused delivery is isolated, and only that delivery is quarantined. An
+indeterminate failure retries every delivery in the batch. Deliveries with
+conflicting node representations, or with the same activity key, go in
+separate writes.
+
+The deliveries per write adapt to the store. The Quipu client gives up
+reading after 15 s, and that timeout is indeterminate, so a merged body slower
+than 15 s used to retry the same oversized batch on every pass and the drain
+made no progress. Now an indeterminate failure of a multi-delivery write
+halves the write size, persisted as `drain_batch_size` in spool state. Each
+pass without an indeterminate failure doubles it back toward `--batch-limit`.
+Rows per pass stay bounded by `--batch-limit`; only the size of each write
+shrinks.
+
+Lab measurement (2026-12-07; `tests/benchmark_github_ingress.py`, 200
+deliveries, quipu-server 0.19.14, SHACL validation on, embedding off,
+read-back confirms 200 activities each run):
+
+| batch limit | writes | seconds | writes/s | deliveries/h |
+|---|---|---|---|---|
+| 1 | 200 | 7.13 | 28.1 | 101,003 |
+| 50 | 4 | 2.60 | 1.5 | 276,581 |
+
+The lab store answers a write in about 35 ms. Production was measured at
+about 5 s per write, which caps an unbatched drain near 700 deliveries/h,
+below the 1,736/h peak inflow. In production the per-write cost dominates, so
+a batch of 50 should cut writes by 50× and raise the ceiling to about 35,000
+deliveries/h if each write stays near 5 s. That is a projection, not a
+measurement; a larger body can make each write slower. These gains apply only
+to a drain running source that includes #349. A drain pinned to an earlier
+revision still writes one delivery per write.

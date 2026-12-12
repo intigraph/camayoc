@@ -278,7 +278,7 @@ A public example uses `https://example.org/entity/widget-service`, a synthetic
 principal and a synthetic topic. Do not publish source filenames, tenant IDs,
 private task links, hostnames, personal preferences or stable pseudonyms derived
 from private values. Secret-pattern checks are necessary but cannot prove that
-an example is not reversible. Raw captures never enter public qpacks by default.
+an example is not reversible. Raw captures never enter public quipu pendants by default.
 
 ## 8. Staged breakdown and acceptance gates
 

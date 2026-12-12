@@ -13,7 +13,7 @@ import subprocess
 import time
 from urllib.parse import urlsplit
 
-from . import memory, planes, quipu
+from . import memory, planes, quipu, query_manifest
 
 
 def ensure_server(client, project):
@@ -77,9 +77,12 @@ def ensure_server(client, project):
             break
         try:
             client.health(timeout=0.5)
-            return
+            return proc
         except quipu.Unreachable:
             time.sleep(0.1)
+    if proc.poll() is None:
+        proc.terminate()
+        proc.wait(timeout=5)
     raise quipu.QuipuError('Local store did not start; inspect .quipu/server.log. State was preserved.')
 
 
@@ -137,7 +140,7 @@ def run(person, agent, project=None):
             'chain': planes.plane_ns() + 'chain/provenance', 'rank': rank}})
     for path, text in resources.items():
         if path.startswith('queries/'):
-            checked(client, '/queries', json.loads(text))
+            checked(client, '/queries', query_manifest.resolve(json.loads(text)))
     for iri, kind, label in identities:
         client.knot(f'{memory.iri_ref(iri)} a <{a}{kind}> ; '
                     f'<http://www.w3.org/2000/01/rdf-schema#label> {memory.lit(label)} ; '

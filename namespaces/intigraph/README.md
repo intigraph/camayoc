@@ -80,3 +80,11 @@ delivery terms. It preserves both frozen mapping snapshots and marks all four
 unpublished. The builder checks collisions, roles and declared source terms;
 the manifest records its hash. This is a source proposal, not publication,
 schema admission or permission to arm an emitter.
+
+## Usage source coverage candidate
+
+`usage-coverage.json` separately pins the `usageSourceComplete` property and
+`UsageSourceCoverageShape` in the usage-breakdown pack. Both remain unpublished;
+the frozen mapping snapshots stay unchanged. The builder checks their source
+declarations, semantic roles and collisions and records the ledger hash. This
+adds source candidates and aliases without loading or activating them.

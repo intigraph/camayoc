@@ -3,6 +3,8 @@
   "_format": "principal -> [plane keys] for promotion; consumer script -> [read:<plane key>] for observed-plane reads. Read grants do not authorize promotion.",
   "_read_grant_source": "Administrator ruling on aegis-trgavj, 2026-09-16: authorize the cost publisher to read observed tracker WorkItems in crew:records; retain source plane and existing scoped preflight.",
   "publish_work_cost.py": ["read:crew:records"],
+  "_cost_reader_grant_source": "Administrator ruling 2026-12-04: admit the shared Seeds/Rikuy observed-cost reader with the same read-only scope as the publisher. Activation remains opt-in.",
+  "read_work_cost.py": ["read:crew:records"],
   "_promotion_grant_source": "Owner decision 2026-10-03 (Decision Desk: Go) on aegis-12nbkg: principal sattler may promote crew:inferred -> crew:declared. Reversible: remove the sattler line. Self-promotion stays refused, so sattler cannot promote its own output.",
   "sattler": ["crew:declared"]
 }

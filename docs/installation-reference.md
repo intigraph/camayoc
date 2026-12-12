@@ -1,3 +1,5 @@
+[Private local MCP setup for Claude Desktop and Claude Code](local-memory.md)
+
 <p align="center">
   <img src="https://raw.githubusercontent.com/intigraph/camayoc/main/assets/logo.svg" width="200" alt="Camayoc logo — loose gray strands enter from the left, the keeper's yupana counting board hangs from the main cord at center, and ordered, colored, knotted quipu pendants emerge on the right"/>
 </p>

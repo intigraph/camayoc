@@ -4,7 +4,7 @@ A starter library of stored queries for the questions most graphs get asked
 first, and three setup recipes that say which shapes and queries to install
 for a given kind of graph. Every example is a quipu stored query: load it with
 `quipu_queries`, ask it with `quipu_ask`, and ship it to someone else inside a
-qpack, where it travels as the share's sealed `queries.ttl` member.
+quipu pendant, where it travels as the share's sealed `queries.ttl` member.
 
 | Query | Asks | Parameters |
 |---|---|---|
@@ -34,7 +34,7 @@ the repository root.
 | **code graph** | none | `shapes/code-entities.ttl` | symbols in module, orphaned entities |
 | **directive / policy graph** | `ontology/core.ttl` | `shapes/core.shapes.ttl`, `examples/shapes/directives.shapes.ttl` | active directives, directives about, who said this, stale facts, orphaned entities |
 
-Load the shapes before anything else. On the receiving side of a qpack the
+Load the shapes before anything else. On the receiving side of a pendant the
 order matters more: a receiver that has not loaded shapes sanctioning a class
 quarantines the pack, and a pack whose queries target a class the receiver
 does not sanction is quarantined for that reason alone.
@@ -51,10 +51,10 @@ curl -s localhost:3030/ask -H 'Content-Type: application/json' \
 
 `examples/shapes/directives.shapes.ttl` is the one shape set this library adds.
 camayoc's core shapes govern work items and decisions but not directives, and a
-directive class that no loaded shape targets cannot travel in a qpack without
+directive class that no loaded shape targets cannot travel in a pendant without
 quarantining it. The shape mints no terms.
 
-## Shipping the library in a qpack
+## Shipping the library in a quipu pendant
 
 ```bash
 quipu share --output my-pack --queries camayoc_ex_ready_work \
@@ -76,7 +76,7 @@ reported as a collision and left in place unless the import says
   `fixtures/examples.ttl` with rdflib and requires the exact rows named there,
   in order. Every case names a strict subset of its query's candidates, so a
   query that returned everything would fail.
-- `scripts/examples_qpack.py` (`just examples-qpack`) is the dogfood. It loads
+- `scripts/examples_pendant.py` (`just examples-pendant`) is the dogfood. It loads
   the setups into a producer store, registers the library, and shares it with
   `quipu share --queries`. It then imports the share into a fresh store under a
   pack namespace, promotes it, and asks every case again. It passes only if

@@ -5,6 +5,29 @@ on:
   pull_request:
   merge_group:
 jobs:
+  knowledge-witnesses:
+    name: Regenerate knowledge witnesses
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Regenerate source hashes and flag summaries for review
+        run: python3 scripts/build-repository-knowledge.py --refresh
+      # Regenerate for the synthetic merge commit as well as the PR checkout.
+      # Release rendering repeats this against its source snapshot; generated
+      # hashes need no branch commit or additional write credential.
+      - name: Prove source edits regenerate and integrity controls still refuse
+        run: python3 scripts/test-repository-knowledge.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: repository-knowledge-witnesses
+          path: docs/knowledge/repository-knowledge.json
+          if-no-files-found: error
+
   # aegis-3j0d: the pendant connector prototype has its own dependency set (mcp<2, whose
   # FastMCP the front imports), so it runs in its own job rather than inside `just check`.
   pendant-connector:
@@ -44,6 +67,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      - uses: astral-sh/setup-uv@v6
       # The stored-query suites execute against rdflib rather than a live
       # quipu, and `@requires_rdflib` skips them when it is absent. Without
       # this line CI skipped all three files — the competency questions are
@@ -108,6 +132,7 @@ jobs:
         with:
           python-version: "3.11"
       - run: pip install boto3 cryptography rdflib pyyaml pyshacl==0.40.1
+      - uses: astral-sh/setup-uv@v6
       # PINNED, not releases/latest. The tag used to be resolved at run time, so
       # the binary this job executed was whatever was published last, unreviewed
       # here. It is now a named release checked against a pinned sha256 (equal to
@@ -168,6 +193,20 @@ jobs:
           echo "${QUIPU_SHA256}  memory-server/$asset" | sha256sum -c -
           tar -xzf "memory-server/$asset" -C memory-server
           echo "QUIPU_MEMORY_SERVER_BIN=$PWD/memory-server/quipu-${tag}-x86_64-unknown-linux-gnu/quipu-server" >> "$GITHUB_ENV"
+      - name: Fetch native mini provenance CLI
+        env:
+          QUIPU_TAG: quipu-ai-v0.19.11
+          QUIPU_SHA256: 9a41302efd46ad47abf81d51ab5173dbd9ef9d1b6e0b2893ff5238bd7c5e9b65
+        run: |
+          set -euo pipefail
+          tag="$QUIPU_TAG"
+          asset="quipu-${tag}-x86_64-unknown-linux-gnu.tar.gz"
+          mkdir -p provenance-cli
+          curl -fsSL --retry 3 -o "provenance-cli/$asset" \
+            "https://github.com/intigraph/quipu/releases/download/${tag}/${asset}"
+          echo "${QUIPU_SHA256}  provenance-cli/$asset" | sha256sum -c -
+          tar -xzf "provenance-cli/$asset" -C provenance-cli
+          echo "QUIPU_PROVENANCE_BIN=$PWD/provenance-cli/quipu-${tag}-x86_64-unknown-linux-gnu/quipu" >> "$GITHUB_ENV"
       - name: Install just
         uses: ./.github/actions/install-just
       # Captured rather than merely printed. `unittest` exits 0 when every test

@@ -1,7 +1,8 @@
 # Contributing
 
 Run `just check` and `just test` before submitting a change. `just check` lints
-the Markdown and `just test` runs the unit suite. [AGENTS.md](AGENTS.md) has
+the Markdown and `just test` runs the unit suite in the frozen Python 3.11
+review environment, including a dependency preflight. [AGENTS.md](AGENTS.md) has
 the conventions.
 
 ## RDF review environment
@@ -30,9 +31,9 @@ uv run --frozen --python 3.11 --group review python -c \
 
 For a script outside the repository, add `--project /path/to/camayoc` to `uv run`
 and pass the script's path after `python`. Do not bootstrap an unrelated global
-Python or interpret skipped query suites as review success. The existing
-`just test` and CI's missing-RDFLib refusal remain available and unchanged;
-this environment is for review, not for deployed adapters.
+Python or interpret skipped query suites as review success. `just test` uses
+this same environment; CI's missing-RDFLib refusal still guards direct test
+invocations. Deployed adapters keep their existing runtime dependencies.
 
 ## Repository pendant provider
 

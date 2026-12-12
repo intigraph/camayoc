@@ -189,7 +189,8 @@ def _charge(path: str) -> None:
 
 
 def _post(path: str, body: dict, *, client: str, form: bool = False,
-          response_limit: int | None = None, write_id: str | None = None) -> dict:
+          response_limit: int | None = None, write_id: str | None = None,
+          operation: str | None = None) -> dict:
     if write_id is not None:
         import re
         if path != '/knot' or not isinstance(write_id, str) or not re.fullmatch('[0-9a-f]{64}', write_id):
@@ -206,10 +207,13 @@ def _post(path: str, body: dict, *, client: str, form: bool = False,
     )
     if write_id is not None:
         req.add_header('X-Quipu-Write-Id', write_id)
+    if operation is not None:
+        req.add_header('X-Quipu-Operation', operation)
     is_write = path not in ("/query", "/search", "/search/nodes", "/search_nodes")
     if is_write:
         try:
-            headers = quipu_auth.write_headers(SERVER, AUTH)
+            endpoint, headers = quipu_auth.write_destination(SERVER, path, body, AUTH)
+            req.full_url = endpoint + path
         except quipu_auth.CredentialRefused as exc:
             raise PlaneError(str(exc)) from None
         req.add_header("Authorization", headers["Authorization"])
@@ -230,7 +234,7 @@ def _post(path: str, body: dict, *, client: str, form: bool = False,
     except urllib.error.HTTPError as e:
         if e.code == 401 and is_write:
             e.close()
-            raise PlaneError(str(quipu_auth.refuse(SERVER, "rejected (HTTP 401)"))) from None
+            raise PlaneError(str(quipu_auth.refuse(endpoint, "rejected (HTTP 401)"))) from None
         if e.code == 404:
             raise PlaneError(
                 f"{path} returned 404 — this quipu has no plane routing. "

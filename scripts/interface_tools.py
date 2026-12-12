@@ -41,7 +41,17 @@ def generate(root=ROOT):
             if 'irreversible' in c:
                 g.add((node, q.irreversible, Literal(c['irreversible'])))
             if c.get('undoneBy'):
-                g.add((node, q.undoneBy, URIRef('urn:camayoc:command:' + c['undoneBy'])))
+                undo = URIRef('urn:camayoc:command:' + c.get('undoCommand', c['undoneBy']))
+                g.add((node, q.undoneBy, undo))
+                if c.get('undoCommand'):
+                    # Manual recovery is described, never exposed as an executable tool.
+                    for predicate, value in ((RDF.type, q.Command),
+                            (q.commandName, Literal(c['undoCommand'])),
+                            (q.reach, Literal('act')), (q.runsVia, Literal('manual')),
+                            (q.governedAt, Literal('tool_layer')),
+                            (q.competencyQuestion, Literal('How is the pin undone?')),
+                            (RDFS.comment, Literal(c['undoneBy'])), (q.undoneBy, node)):
+                        g.add((undo, predicate, value))
             if c['reach'] != 'read':
                 g.add((node, q.governedAt, Literal('tool_layer')))
             props, required = {}, []
@@ -49,6 +59,8 @@ def generate(root=ROOT):
                 typ = spec.get('type', 'string')
                 props[p] = {'type': 'array', 'items': {'type': 'string'}} if spec.get('many') or spec.get('repeat') else {'type': typ}
                 props[p]['description'] = spec['help']
+                if 'pattern' in spec:
+                    props[p]['pattern'] = spec['pattern']
                 if spec.get('positional') and not spec.get('optional') and not spec.get('many'):
                     required.append(p)
             tools.append({'name': c['name'].replace('.', '_').replace('-', '_'), 'description': c['summary'] + (' (not yet tested on this device)' if c.get('tested') is False else ''),

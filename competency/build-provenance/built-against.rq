@@ -1,0 +1,8 @@
+PREFIX q: <https://w3id.org/intigraph/quechua/ns#>
+PREFIX prov: <http://www.w3.org/ns/prov#>
+SELECT ?dependency ?name ?version ?checksum WHERE {
+  GRAPH <https://example.org/build/graph/ingress/build-provenance> {
+    ?artifact a q:Artifact ; q:contentSha256 "ARTIFACT_SHA256" ; prov:wasDerivedFrom ?dependency .
+    ?dependency q:name ?name ; q:version ?version ; q:contentSha256 ?checksum .
+  }
+}

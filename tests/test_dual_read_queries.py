@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import re
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from rdflib_guard import HAVE_RDFLIB, requires_rdflib
@@ -66,11 +67,18 @@ def template(name: str, params: dict) -> str:
     text = json.loads((QUERIES / f"{name}.json").read_text())["template"]
     for key, value in params.items():
         text = text.replace("{" + key + "}", value)
-    return text
+    return text.replace("{records}", "urn:test:observed")
 
 
 def rows(graph, query: str) -> list[tuple]:
-    return sorted(tuple("" if v is None else str(v) for v in row) for row in graph.query(query))
+    if "FROM <urn:test:observed>" in query:
+        dataset = rdflib.Dataset()
+        for triple in graph:
+            dataset.graph(URIRef("urn:test:observed")).add(triple)
+        dataset.graph(URIRef("urn:quipu:graph:root"))
+        graph = dataset
+    with patch("rdflib.plugins.sparql.SPARQL_LOAD_GRAPHS", False):
+        return sorted(tuple("" if v is None else str(v) for v in row) for row in graph.query(query))
 
 
 def rewrite(graph, shape: str, keep_legacy: bool, which) -> "rdflib.Graph":

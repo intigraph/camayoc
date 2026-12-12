@@ -1,0 +1,7 @@
+PREFIX aegis: <http://aegis.gastown.local/ontology/>
+PREFIX schema: <https://schema.org/>
+# Bind ?kind (task, review, merge or triage); auto-merge resolves to merge.
+SELECT ?kind ?agentType ?harness ?turns ?seconds ?verdict WHERE {
+  ?agentType a aegis:AgentType ; schema:identifier ?kind ; aegis:harness ?harness ;
+    aegis:turnBudget ?turns ; aegis:lifetimeSeconds ?seconds ; aegis:verdictShape ?verdict .
+}

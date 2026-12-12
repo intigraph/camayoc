@@ -1,0 +1,39 @@
+{
+  "name": "jobs",
+  "version": "0.1.0",
+  "status": "source-only",
+  "data": [
+    "jobs.ttl"
+  ],
+  "shapes": [
+    "vendor/recruitment-shapes.ttl"
+  ],
+  "queries": [
+    "queries/by-kind.rq",
+    "queries/run-conclusion.rq"
+  ],
+  "competency": "../../competency/jobs.md",
+  "sources": {
+    "shantytown": {
+      "commit": "3da971304f8aa3c3ab4eb0820a3b64f4a69e8e00",
+      "paths": [
+        "shantytown/job_definitions.py",
+        "shantytown/job_run_compat.py",
+        "shantytown/pr_events.py",
+        "shantytown/config.py",
+        "shantytown/ephemeral.py",
+        "shantytown/agent_types.py"
+      ],
+      "effective_bounds_source": "https://github.com/intigraph/camayoc/pull/331#issuecomment-7379451921"
+    },
+    "quechua": {
+      "commit": "d3e7e969edf92bc69fd0bd72ba8e9d2b7074b778",
+      "path": "profiles/recruitment/shapes.ttl",
+      "sha256": "726d261f43142ed9db709c62d7cd29f9837460c6b94782ab36fd106b451f8bca"
+    },
+    "chaski": {
+      "commit": "626c5136d4a5c7b654825da45eaf7a0724a3418d",
+      "path": "main_red.py"
+    }
+  }
+}

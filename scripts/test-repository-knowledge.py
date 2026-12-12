@@ -4,6 +4,9 @@
 # arming: ci; release contract invokes this script.
 """
 
+import contextlib
+import hashlib
+import io
 import importlib.util
 import json
 import os
@@ -131,11 +134,46 @@ class Knowledge(unittest.TestCase):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, "absent or ambiguous"):
                 self.render(lambda _: value)
 
-    def test_changed_source_refuses(self):
-        path = self.root / self.registry["records"][0]["source"]
-        path.write_text(path.read_text() + "\nchanged\n")
-        with self.assertRaisesRegex(ValueError, "witness changed"):
-            self.render()
+    def test_readme_edit_regenerates_without_manual_refresh(self):
+        path = self.root / "README.md"
+        # Add a README pointer to the fixture without changing curated production text.
+        path.write_text("Introduction.\n")
+        self.registry["records"][0].update(
+            source="README.md",
+            subject=module.A + "doc/camayoc/README.md",
+            source_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+        )
+        self.save()
+        path.write_text(path.read_text() + "\nUpdated introduction.\n")
+        before = (self.root / "docs/knowledge/repository-knowledge.json").read_bytes()
+        warning = io.StringIO()
+        with contextlib.redirect_stderr(warning):
+            rendered = self.render()
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        self.assertIn('sourceHash> "' + digest + '"', rendered)
+        self.assertIn("review curated summary: README.md", warning.getvalue())
+        self.assertEqual((self.root / "docs/knowledge/repository-knowledge.json").read_bytes(), before)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertTrue(module.refresh(self.root))
+        refreshed = json.loads((self.root / "docs/knowledge/repository-knowledge.json").read_text())
+        for old, new in zip(self.registry["records"], refreshed["records"]):
+            self.assertEqual({k: v for k, v in old.items() if k != "source_sha256"},
+                             {k: v for k, v in new.items() if k != "source_sha256"})
+        self.assertEqual(refreshed["reviewed_at"], self.registry["reviewed_at"])
+        self.assertEqual(refreshed["source_revision"], self.registry["source_revision"])
+        self.assertFalse(module.refresh(self.root))
+        self.assertEqual(self.render(), rendered)
+
+    def test_escaping_and_missing_source_still_refuse(self):
+        for path in ("../outside.md", "/outside.md"):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "escapes snapshot"):
+                module.source_digest(self.root, path)
+        outside = self.root.parent / "outside.md"
+        (self.root / "link.md").symlink_to(outside)
+        with self.assertRaisesRegex(ValueError, "escapes snapshot"):
+            module.source_digest(self.root, "link.md")
+        with self.assertRaises(FileNotFoundError):
+            module.source_digest(self.root, "missing.md")
 
     def test_guessed_identity_refuses(self):
         self.registry["records"][0]["subject"] = "https://example.org/guessed"

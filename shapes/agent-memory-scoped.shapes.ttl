@@ -1,4 +1,4 @@
-# Generated from shapes/agent-memory.shapes.ttl sha256:356db1c9c33c8e806b1fda6669fab3f80ab9d6b818f1aee967686145b17e9737
+# Generated from shapes/agent-memory.shapes.ttl sha256:27d83cfe7542df36d3956d22106ac46ca3dbdbc383dfa45796d39fcaf83b0a80
 # by scripts/memory_schema_proposal.py (aegis-gshu.12). Do not hand-edit.
 @prefix aegis: <http://aegis.gastown.local/ontology/> .
 @prefix sh:    <http://www.w3.org/ns/shacl#> .
@@ -160,7 +160,7 @@ aegis:MemoryReferenceShape a sh:NodeShape ;
         sh:message "Not recorded: give one --access sentence." ] .
 
 
-# Generated from shapes/agent-memory.shapes.ttl sha256:356db1c9c33c8e806b1fda6669fab3f80ab9d6b818f1aee967686145b17e9737
+# Generated from shapes/agent-memory.shapes.ttl sha256:27d83cfe7542df36d3956d22106ac46ca3dbdbc383dfa45796d39fcaf83b0a80
 # by scripts/memory_schema_proposal.py (aegis-gshu.12). Do not hand-edit.
 @prefix aegis: <http://aegis.gastown.local/ontology/> .
 @prefix sh:    <http://www.w3.org/ns/shacl#> .
@@ -204,7 +204,23 @@ aegis:MemoryDirectiveBodyShape a sh:NodeShape ;
         sh:path aegis:verbatim ; sh:maxCount 1 ; sh:datatype xsd:string ;
         sh:order 7 ; sh:name "verbatim" ;
         sh:description "The rule in the issuer's own words." ;
-        sh:message "Not recorded: give one --verbatim quote." ] .
+        sh:message "Not recorded: give one --verbatim quote." ] ;
+    sh:property [
+        sh:path <https://w3id.org/intigraph/quechua/ns#traceabilityDueAt> ;
+        sh:maxCount 1 ; sh:datatype xsd:dateTime ;
+        sh:order 8 ; sh:name "traceabilityDueAt" ;
+        sh:description "Explicit timezone-bearing evaluation deadline when policy/work-item traceability is deferred; no automatic date is chosen." ;
+        sh:message "Not recorded: --traceability-due-at needs one valid timezone-bearing dateTime." ] ;
+    sh:property [
+        sh:path aegis:trackedBy ; sh:maxCount 1 ; sh:nodeKind sh:IRI ;
+        sh:order 9 ; sh:name "trackedBy" ;
+        sh:description "Existing typed WorkItem tracking this directive (IRI or local name)." ;
+        sh:message "Not recorded: give one existing WorkItem with --tracked-by." ] ;
+    sh:property [
+        sh:path aegis:governedBy ; sh:maxCount 1 ; sh:nodeKind sh:IRI ;
+        sh:order 10 ; sh:name "governedBy" ;
+        sh:description "Existing Policy IRI; omitted only when exactly one trusted Policy is available or traceability is deferred." ;
+        sh:message "Not recorded: give one existing Policy with --governed-by." ] .
 
 
 # Scoped: only memory records (subjects of aegis:naturalKey) typed aegis:Directive are

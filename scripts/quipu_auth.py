@@ -78,3 +78,24 @@ def write_headers(server: str, override: str | None = None) -> dict[str, str]:
     if not value:
         raise refuse(server, 'missing')
     return {'Content-Type': 'application/json', 'Authorization': f'Bearer {value}'}
+
+
+def routing_module():
+    # Source scripts also work without an installed CLI package.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        'camayoc_graph_routing', Path(__file__).resolve().parents[1] / 'camayoc_cli/routing.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def write_destination(server, path, body, override=None):
+    routing = routing_module()
+    try:
+        endpoint, reference = routing.destination(server, path, body)
+        if reference:
+            return endpoint, write_headers(endpoint, routing.credential(reference))
+    except routing.RoutingError as exc:
+        raise CredentialRefused(str(exc)) from None
+    return endpoint, write_headers(server, override)
