@@ -59,7 +59,7 @@
   {
     "query": "camayoc_ex_who_said_this",
     "params": {
-      "subject": "http://camayoc.test/examples/qpack-format"
+      "subject": "http://camayoc.test/examples/pendant-format"
     },
     "expect": [
       "http://camayoc.test/examples/d1",
@@ -104,7 +104,7 @@
   {
     "query": "camayoc_ex_directives_about",
     "params": {
-      "subject": "http://camayoc.test/examples/qpack-format"
+      "subject": "http://camayoc.test/examples/pendant-format"
     },
     "expect": [
       "http://camayoc.test/examples/dir0",

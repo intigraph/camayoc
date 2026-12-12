@@ -1,4 +1,4 @@
-"""The example query library runs green, and ships in a qpack (quipu aegis-fxpbys.2).
+"""The example query library runs green, and ships in a quipu pendant.
 
 Three layers, each able to fail on its own:
 
@@ -9,7 +9,7 @@ Three layers, each able to fail on its own:
   returns exactly the rows `examples/cases.json` names, in order. A "find the
   bad ones" query that returned every row would fail here, because each case
   names a strict subset of its query's candidate rows;
-* the DOGFOOD — `scripts/examples_qpack.py` — ships the library in a real
+* the DOGFOOD — `scripts/examples_pendant.py` — ships the library in a real
   `quipu share`, imports it into a fresh store and asks every case back. It
   needs a quipu CLI and server, and a quipu that writes `queries.ttl`; one that
   predates it is SKIPPED BY NAME, never passed.
@@ -129,17 +129,17 @@ class ExampleCaseTests(unittest.TestCase):
 
 @requires_quipu
 @requires_quipu_server
-class ExamplesShipInAQpackTests(unittest.TestCase):
+class ExamplesShipInAPendantTests(unittest.TestCase):
     def test_share_import_ask_returns_the_producers_answers(self):
         done = subprocess.run(
-            [sys.executable, str(ROOT / "scripts" / "examples_qpack.py"),
+            [sys.executable, str(ROOT / "scripts" / "examples_pendant.py"),
              "--quipu", QUIPU, "--quipu-server", QUIPU_SERVER, "--json"],
             capture_output=True, text=True, timeout=600,
         )
         if done.returncode == 3:
             self.skipTest(
-                "this quipu predates qpack stored queries (queries.ttl, quipu "
-                "aegis-fxpbys.2); the dogfood runs once the pinned quipu carries it"
+                "this quipu predates pendant stored queries (queries.ttl); "
+                "the dogfood runs once the pinned quipu carries it"
             )
         self.assertEqual(0, done.returncode, done.stderr + done.stdout)
         report = json.loads(done.stdout)

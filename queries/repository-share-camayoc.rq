@@ -68,6 +68,12 @@ WHERE {
       GRAPH <urn:quipu:private-release-policy> { ?s ?privatePredicate ?privateValue }
     }
   }
+  UNION
+  {
+    # Only the reviewed jobs source is loaded into this private producer graph.
+    # Carry its profiles and complete verdict RDF lists as well as AgentTypes.
+    GRAPH <urn:camayoc:jobs-source> { ?s ?p ?o }
+  }
   # Versioned crew memory is internal source, including references attached to
   # otherwise public context nodes. Internal backups use a separate explicit scope.
   FILTER(!STRSTARTS(STR(?s), "urn:quipu:memory:"))

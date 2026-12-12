@@ -25,11 +25,12 @@ R = 'http://www.w3.org/2000/01/rdf-schema#'
 
 
 @contextmanager
-def lab():
+def lab(*, base_ns=None):
     with tempfile.TemporaryDirectory(prefix='memory-write-plan-') as directory:
         root = Path(directory)
         (root / '.bobbin').mkdir()
         (root / '.bobbin/config.toml').write_text(
+            (f'[quipu]\nbase_ns = {json.dumps(base_ns)}\n' if base_ns else '') +
             '[quipu.shacl]\nvalidate_on_write = true\n'
             '[quipu.embedding]\nauto_embed = false\n')
         with socket.socket() as sock:
@@ -63,6 +64,7 @@ def lab():
                         time.sleep(.05)
                 else:
                     raise AssertionError('isolated server did not start')
+                post.db_path = root / "store.db"
                 yield post
             finally:
                 proc.terminate()

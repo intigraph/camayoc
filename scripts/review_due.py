@@ -378,7 +378,8 @@ def judge(post, entity: str, now: dt.datetime, *, native_reader=None) -> dict:
 
 def evaluate(post, *, now: dt.datetime | None = None) -> list[dict]:
     now = now or dt.datetime.now(dt.timezone.utc)
-    return [judge(post, e, now) for e in discover(post)]
+    from blocked_by import batched
+    return batched(post, [lambda reads, e=e: judge(reads, e, now) for e in discover(post)])
 
 
 def main(argv=None) -> int:
@@ -390,7 +391,8 @@ def main(argv=None) -> int:
     if args.changes or args.describe:
         import change_adapter
         return change_adapter.main("review", describe=args.describe)
-    post = lambda endpoint, body: planes._post(endpoint, body, client=CLIENT)  # noqa: E731
+    def post(endpoint, body):
+        return planes._post(endpoint, body, client=CLIENT, operation="reconcile")
     rows = evaluate(post)
     if args.due_only:
         rows = [r for r in rows if r["verdict"] == DUE]

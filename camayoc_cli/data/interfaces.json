@@ -1,4 +1,58 @@
 {
+  "brief": {
+    "name": "brief",
+    "namespace": "urn:local:brief#",
+    "private": true,
+    "commands": [
+      {
+        "name": "brief.rikuy-pin",
+        "reach": "act",
+        "runsVia": "external-cli",
+        "summary": "Pin a brief release and record its artifact and rehearsal evidence.",
+        "records": "host-local CommandCall and Receipt with pin evidence",
+        "tested": true,
+        "irreversible": false,
+        "undoneBy": "revert the pin commit named in the receipt",
+        "undoCommand": "brief.revert-pin",
+        "idempotent": true,
+        "receiptFields": {
+          "pinSha": "^[0-9a-f]{40}$",
+          "artifactSha256": "^[0-9a-f]{64}$",
+          "stagingPath": "^/[^\\r\\n]+$",
+          "rehearsalRun": "^[^\\s]+$"
+        },
+        "parameters": {
+          "tag": {
+            "positional": true,
+            "pattern": "^rikuy-v\\d+\\.\\d+\\.\\d+$",
+            "help": "Release tag in rikuy-vMAJOR.MINOR.PATCH form."
+          }
+        },
+        "questions": [
+          {
+            "kind": "answer",
+            "question": "Does a valid tag pin once and assert all four evidence fields?",
+            "case": "answer"
+          },
+          {
+            "kind": "refusal",
+            "question": "Does an invalid tag refuse before the recipe executes?",
+            "case": "bad-tag"
+          },
+          {
+            "kind": "answer",
+            "question": "Does an already pinned tag return a no-op receipt without executing again?",
+            "case": "already-pinned"
+          },
+          {
+            "kind": "refusal",
+            "question": "Does malformed recipe JSON produce a typed failure receipt?",
+            "case": "malformed-output"
+          }
+        ]
+      }
+    ]
+  },
   "home": {
     "name": "home",
     "private": true,
@@ -634,7 +688,7 @@
         "reach": "write",
         "runsVia": "local-graph",
         "irreversible": false,
-        "summary": "Remove all facts about one job entity from the local record; use to retract an entry, with recovery through git history.",
+        "summary": "Remove a recorded role, recruiter, rule or market band by its ID; retract all its facts from the local record, with recovery through git history.",
         "records": "local job entity facts",
         "parameters": {
           "id": {
@@ -673,7 +727,7 @@
         "reach": "read",
         "runsVia": "local-graph",
         "irreversible": false,
-        "summary": "List local job entities of one kind with optional field filters and columns; records nothing.",
+        "summary": "List recorded roles, recruiters, rules or market bands with optional field filters, selected columns and JSON output; records nothing.",
         "records": "none",
         "parameters": {
           "kind": {
@@ -695,7 +749,7 @@
         "questions": [
           {
             "kind": "discovery",
-            "question": "Show recruiters whose reply is still owed, as JSON",
+            "question": "List recruiters matching a field filter, with selected columns in JSON",
             "routes": "job.list"
           },
           {
@@ -716,7 +770,7 @@
         "reach": "read",
         "runsVia": "local-graph",
         "irreversible": false,
-        "summary": "Show every recorded field of one local job entity by ID; use to inspect its details, records nothing.",
+        "summary": "Show all recorded details of one role, recruiter, rule or market band by its ID; records nothing.",
         "records": "none",
         "parameters": {
           "id": {

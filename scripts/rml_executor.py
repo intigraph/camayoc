@@ -486,7 +486,8 @@ def governed_write(
         method="POST",
     )
     try:
-        headers = quipu_auth.write_headers(server, bearer)
+        endpoint, headers = quipu_auth.write_destination(server, "/knot", json.loads(body), bearer)
+        req.full_url = endpoint + "/knot"
     except quipu_auth.CredentialRefused as exc:
         raise RmlExecutionError(str(exc)) from None
     req.add_header("Authorization", headers["Authorization"])
@@ -496,7 +497,7 @@ def governed_write(
     except error.HTTPError as exc:
         if exc.code == 401:
             exc.close()
-            raise RmlExecutionError(str(quipu_auth.refuse(server, "rejected (HTTP 401)"))) from None
+            raise RmlExecutionError(str(quipu_auth.refuse(endpoint, "rejected (HTTP 401)"))) from None
         detail = exc.read().decode("utf-8", "replace")[:500]
         raise RmlExecutionError(f"write_refused: HTTP {exc.code} {detail}") from exc
     except (error.URLError, TimeoutError, json.JSONDecodeError) as exc:

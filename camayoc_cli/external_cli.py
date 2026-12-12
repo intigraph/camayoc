@@ -1,4 +1,4 @@
-"""Host-local argv recipes with device policy and private, digest-only receipts."""
+"""Host-local argv recipes with private receipts and optional device policy."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -54,8 +54,8 @@ def argv(template, values):
     return result
 
 
-def receipt(path, name, arguments, started, outcome, reason=None):
-    """No argument values or credentials enter the RDF envelope."""
+def receipt(path, name, arguments, started, outcome, reason=None, evidence=None, namespace=None):
+    """Arguments remain digested; only declared structured evidence is retained."""
     call = 'urn:uuid:' + str(uuid.uuid4())
     rec = 'urn:uuid:' + str(uuid.uuid4())
     payload = 'urn:sha256:' + hashlib.sha256(json.dumps(arguments, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
@@ -74,6 +74,8 @@ def receipt(path, name, arguments, started, outcome, reason=None):
         (rec, Q+'receivedAt', json.dumps(now)+f'^^<{XSD}>'),
         (rec, Q+'callOutcome', json.dumps(outcome)),
     ]
+    for key, value in (evidence or {}).items():
+        triples.append((rec, namespace+key, json.dumps(value)))
     if reason:
         triples.append((rec, Q+'callRejectionReason', json.dumps(reason)))
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -84,10 +86,43 @@ def receipt(path, name, arguments, started, outcome, reason=None):
         stream.write(''.join(f'<{s}> <{p}> {o} .\n' for s, p, o in triples))
 
 
+def validate_evidence(command, parsed):
+    if not isinstance(parsed, dict):
+        raise ValueError('expected object')
+    fields = command['receiptFields']
+    if any(not isinstance(parsed.get(k), str) or not re.fullmatch(pattern, parsed[k])
+           for k, pattern in fields.items()):
+        raise ValueError('invalid evidence')
+    return {k: parsed[k] for k in fields}
+
+
+def previous_evidence(path, command, arguments, namespace):
+    if not path.exists():
+        return None
+    nodes = {}
+    for line in path.read_text().splitlines():
+        match = re.fullmatch(r'<([^>]+)> <([^>]+)> (.+) \.', line)
+        if not match:
+            raise Refused('malformed receipt history', 'precondition')
+        subject, predicate, value = match.groups()
+        nodes.setdefault(subject, {})[predicate] = value
+    payload = '<urn:sha256:' + hashlib.sha256(json.dumps(arguments, sort_keys=True, separators=(',', ':')).encode()).hexdigest() + '>'
+    calls = {s for s, n in nodes.items() if n.get(Q+'callPayload') == payload
+             and n.get(Q+'callsCommand') == '<urn:camayoc:command:'+command['name']+'>'}
+    for node in reversed(list(nodes.values())):
+        if node.get(Q+'receiptFor', '')[1:-1] in calls and node.get(Q+'callOutcome') == '"asserted"':
+            try:
+                return validate_evidence(command, {k: json.loads(node[namespace+k]) for k in command['receiptFields']})
+            except (KeyError, ValueError, TypeError):
+                raise Refused('malformed receipt history', 'precondition')
+    return None
+
+
 def call(declaration, command, arguments, config_path):
     started = datetime.now(timezone.utc).isoformat()
     # Even missing/broken config gets a local rejected receipt.
-    receipt_path = config_path.parent / 'home.receipts.nt'
+    receipt_path = config_path.parent / (declaration['name'] + '.receipts.nt')
+    evidence = {}
     reason, lines, code = None, [], 0
     try:
         from .interfaces import tomllib
@@ -112,14 +147,17 @@ def call(declaration, command, arguments, config_path):
                 raise Refused('missing or invalid parameter '+key)
             if isinstance(value, str) and any(c in value for c in '{}'):
                 raise Refused('template braces in parameter')
+            if spec.get('pattern') and not re.fullmatch(spec['pattern'], value):
+                raise Refused('invalid parameter '+key)
             values[key] = value
-        device = values.get('device', values.get('tv'))
-        if device in cfg.get('deny_devices', []):
-            raise Refused('device is denied', 'authorisation')
-        if device not in cfg.get('allow_devices', []):
-            raise Refused('device is not allowed', 'precondition')
-        if command['reach'] != 'read' and values.get('confirm') is not True:
-            raise Refused('needs an explicit request from a person; see the device rules', 'authorisation')
+        if declaration['name'] == 'home':
+            device = values.get('device', values.get('tv'))
+            if device in cfg.get('deny_devices', []):
+                raise Refused('device is denied', 'authorisation')
+            if device not in cfg.get('allow_devices', []):
+                raise Refused('device is not allowed', 'precondition')
+            if command['reach'] != 'read' and values.get('confirm') is not True:
+                raise Refused('needs an explicit request from a person; see the device rules', 'authorisation')
         timeout = cfg.get('timeout', 120)
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout <= 180:
             raise Refused('timeout must be in (0, 180] seconds')
@@ -160,6 +198,13 @@ def call(declaration, command, arguments, config_path):
         vectors = [argv(step, values) for step in templates]
         if any(secret in arg for vector in vectors for arg in vector for secret in secrets):
             raise Refused('secret values must not appear in argv')
+        cached = previous_evidence(receipt_path, command, arguments, declaration.get('namespace')) if command.get('idempotent') else None
+        if cached is not None:
+            evidence = dict(cached, noOp='true')
+            vectors = []
+            lines = [json.dumps(dict(cached, noOp=True), sort_keys=True)]
+        if command.get('receiptFields') and len(vectors) > 1:
+            raise Refused('structured receipt recipe needs exactly one argv')
         import time
         deadline = time.monotonic() + timeout
         for vector in vectors:
@@ -172,13 +217,25 @@ def call(declaration, command, arguments, config_path):
             lines.extend(output.splitlines())
             if result.returncode:
                 raise Refused('external command failed', 'precondition')
+            if command.get('receiptFields'):
+                try:
+                    parsed = json.loads(result.stdout)
+                    evidence = validate_evidence(command, parsed)
+                    if any(secret in value for value in evidence.values() for secret in secrets):
+                        raise ValueError()
+                    if 'noOp' in parsed and not isinstance(parsed['noOp'], bool):
+                        raise ValueError()
+                    evidence['noOp'] = str(parsed.get('noOp', False)).lower()
+                except (ValueError, TypeError):
+                    raise Refused('malformed recipe evidence', 'precondition')
+                lines = [json.dumps(dict(evidence, noOp=evidence['noOp'] == 'true'), sort_keys=True)]
     except (Refused, ValueError, KeyError, TypeError, AttributeError, OSError, subprocess.TimeoutExpired) as exc:
         reason = exc.reason if isinstance(exc, Refused) else 'precondition'
         # Exceptions can contain argv or private file contents; do not echo them.
         lines = ['REFUSED: '+(str(exc) if isinstance(exc, Refused) else 'host-local recipe unavailable or failed')]
         code = 2
     try:
-        receipt(receipt_path, command['name'], arguments, started, 'rejected' if code else 'asserted', reason)
+        receipt(receipt_path, command['name'], arguments, started, 'rejected' if code else 'asserted', reason, evidence if not code else None, declaration.get('namespace'))
     except (OSError, ValueError):
         return Outcome(2, ['REFUSED: local receipt could not be recorded; external outcome may be uncertain'])
     return Outcome(code, lines)

@@ -24,12 +24,12 @@ PREFIX = ("@prefix aegis: <http://aegis.gastown.local/ontology/> . "
           "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n")
 
 CONTEXT = """
-aegis:repo a aegis:GitHubRepository ; rdfs:label "repo" ;
+aegis:github.R_repo a aegis:GitHubRepository ; rdfs:label "repo" ;
   aegis:githubNodeId "R_kgDOExample1" ; aegis:githubFullName "example/widget" .
 aegis:pr a aegis:GitHubPullRequest ; rdfs:label "pr" ; aegis:githubNodeId "PR_x" ;
-  aegis:githubNumber 42 ; aegis:inGitHubRepository aegis:repo .
+  aegis:githubNumber 42 ; aegis:inGitHubRepository aegis:github.R_repo .
 aegis:issue a aegis:GitHubIssue ; rdfs:label "issue" ; aegis:githubNodeId "I_x" ;
-  aegis:githubNumber 9 ; aegis:inGitHubRepository aegis:repo .
+  aegis:githubNumber 9 ; aegis:inGitHubRepository aegis:github.R_repo .
 """
 
 ACTIVITY = {
@@ -40,7 +40,7 @@ ACTIVITY = {
     "aegis:githubActivityKey": '"' + "ab" * 32 + '"',
     "aegis:occurredAt": '"2026-10-20T14:00:00Z"',
     "aegis:aboutGitHubEntity": "aegis:pr",
-    "aegis:inGitHubRepository": "aegis:repo",
+    "aegis:inGitHubRepository": "aegis:github.R_repo",
     "aegis:githubActorLogin": '"alice"',
     "aegis:commitSha": '"' + "1" * 40 + '"',
     "aegis:githubState": '"open"',
@@ -94,7 +94,7 @@ class GitHubShapes(unittest.TestCase):
 
     def test_check_suite_has_its_own_type_and_requires_head_and_status(self):
         suite = (CONTEXT + 'aegis:suite a aegis:GitHubCheckSuite ; rdfs:label "suite" ; '
-                 'aegis:githubNodeId "CS_example" ; aegis:inGitHubRepository aegis:repo ; '
+                 'aegis:githubNodeId "CS_example" ; aegis:inGitHubRepository aegis:github.R_repo ; '
                  'aegis:commitSha "' + 'a' * 40 + '" .\n')
         self.assertTrue(self.valid(suite))
         self.assert_one_violation(suite.replace('a' * 40, 'short'), 'Pattern', 'commitSha')
@@ -122,6 +122,13 @@ class GitHubShapes(unittest.TestCase):
             aegis__githubMergeCommitSha='"' + "2" * 40 + '"')))
         self.assertTrue(self.valid(activity(aegis__githubMentions='"bob", "carol-x"')))
 
+    def test_repository_edge_accepts_every_producer_iri_form(self):
+        # aegis-xxoa.5.1 (A): sh:pattern replaces sh:class; each node_name() form passes.
+        for target in ("aegis:github.R_kgDOR5YQYQ", "aegis:github.MDEwOlJlcG9zaXRvcnkxMjM0NTY3",
+                       "aegis:github.b" + "0" * 32):
+            with self.subTest(target=target):
+                self.assertTrue(self.valid(activity(aegis__inGitHubRepository=target)), target)
+
     def test_activity_negative_controls(self):
         cases = {
             "unknown kind": (activity(aegis__githubEventKind='"star.created"'), "In constraint", "githubEventKind"),
@@ -131,7 +138,9 @@ class GitHubShapes(unittest.TestCase):
             "time not RFC 3339": (activity(aegis__occurredAt='"2026-10-20 14:00"'), "Pattern(", "occurredAt"),
             "no subject": (activity(aegis__aboutGitHubEntity=None), "MinCount(1)", "aboutGitHubEntity"),
             "subject a literal": (activity(aegis__aboutGitHubEntity='"pr"'), "NodeKind", "aboutGitHubEntity"),
-            "repo not a repository": (activity(aegis__inGitHubRepository="aegis:pr"), "Class", "inGitHubRepository"),
+            "repo a literal": (activity(aegis__inGitHubRepository='"http://aegis.gastown.local/ontology/github.R_repo"'), "NodeKind", "inGitHubRepository"),
+            "repo not a repository IRI": (activity(aegis__inGitHubRepository="aegis:somethingElse"), "Pattern(", "inGitHubRepository"),
+            "repo under another prefix": (activity(aegis__inGitHubRepository="aegis:github.PR_x"), "Pattern(", "inGitHubRepository"),
             "short sha": (activity(aegis__commitSha='"1111"'), "Pattern(", "commitSha"),
             "merged is not a state": (activity(aegis__githubState='"merged"'), "In constraint", "githubState"),
             "unknown conclusion": (activity(aegis__githubConclusion='"green"'), "In constraint", "githubConclusion"),
@@ -167,25 +176,25 @@ class GitHubShapes(unittest.TestCase):
         repo = {"a": "aegis:GitHubRepository", "rdfs:label": '"r"', "aegis:githubNodeId": '"R_1"',
                 "aegis:githubFullName": '"example/widget"'}
         pr = {"a": "aegis:GitHubPullRequest", "rdfs:label": '"p"', "aegis:githubNodeId": '"PR_1"',
-              "aegis:githubNumber": "42", "aegis:inGitHubRepository": "aegis:r"}
+              "aegis:githubNumber": "42", "aegis:inGitHubRepository": "aegis:github.R_r"}
         review = {"a": "aegis:GitHubReview", "rdfs:label": '"v"', "aegis:githubNodeId": '"PRR_1"',
-                  "aegis:inGitHubRepository": "aegis:r", "aegis:onGitHubThread": "aegis:p"}
+                  "aegis:inGitHubRepository": "aegis:github.R_r", "aegis:onGitHubThread": "aegis:p"}
         run = {"a": "aegis:GitHubWorkflowRun", "rdfs:label": '"w"', "aegis:githubNodeId": '"WFR_1"',
-               "aegis:inGitHubRepository": "aegis:r", "aegis:githubName": '"CI"',
+               "aegis:inGitHubRepository": "aegis:github.R_r", "aegis:githubName": '"CI"',
                "aegis:commitSha": '"' + "1" * 40 + '"'}
-        push = {"a": "aegis:GitHubPush", "rdfs:label": '"push"', "aegis:inGitHubRepository": "aegis:r",
+        push = {"a": "aegis:GitHubPush", "rdfs:label": '"push"', "aegis:inGitHubRepository": "aegis:github.R_r",
                 "aegis:githubRef": '"refs/heads/main"', "aegis:githubBeforeSha": '"' + "0" * 40 + '"',
                 "aegis:githubAfterSha": '"' + "2" * 40 + '"'}
         issue = ('aegis:i a aegis:GitHubIssue ; rdfs:label "i" ; aegis:githubNodeId "I_1" ; '
-                 'aegis:githubNumber 9 ; aegis:inGitHubRepository aegis:r .\n')
+                 'aegis:githubNumber 9 ; aegis:inGitHubRepository aegis:github.R_r .\n')
 
         def body(**changes):
-            parts = {"repo": turtle("aegis:r", repo), "pr": turtle("aegis:p", pr),
+            parts = {"repo": turtle("aegis:github.R_r", repo), "pr": turtle("aegis:p", pr),
                      "review": turtle("aegis:v", review), "run": turtle("aegis:w", run),
                      "push": turtle("aegis:push", push)}
             for name, fields_changes in changes.items():
                 source = {"repo": repo, "pr": pr, "review": review, "run": run, "push": push}[name]
-                subject = {"repo": "aegis:r", "pr": "aegis:p", "review": "aegis:v", "run": "aegis:w",
+                subject = {"repo": "aegis:github.R_r", "pr": "aegis:p", "review": "aegis:v", "run": "aegis:w",
                            "push": "aegis:push"}[name]
                 parts[name] = turtle(subject, source, **fields_changes)
             return issue + "".join(parts.values())
@@ -196,7 +205,7 @@ class GitHubShapes(unittest.TestCase):
             "repo name not owner/name": (body(repo={"aegis:githubFullName": '"widget"'}), "Pattern(", "githubFullName"),
             "pr without number": (body(pr={"aegis:githubNumber": None}), "MinCount(1)", "githubNumber"),
             "pr number zero": (body(pr={"aegis:githubNumber": "0"}), "MinInclusive", "githubNumber"),
-            "pr in two repos": (body(pr={"aegis:inGitHubRepository": "aegis:r, aegis:r2"}) + turtle("aegis:r2", repo),
+            "pr in two repos": (body(pr={"aegis:inGitHubRepository": "aegis:github.R_r, aegis:github.R_r2"}) + turtle("aegis:github.R_r2", repo),
                                 "MaxCount(1)", "inGitHubRepository"),
             "review on an issue": (body(review={"aegis:onGitHubThread": "aegis:i"}), "Class", "onGitHubThread"),
             "run without head": (body(run={"aegis:commitSha": None}), "MinCount(1)", "commitSha"),

@@ -111,6 +111,10 @@
             "description": "Return the record without writing it.",
             "type": "boolean"
           },
+          "governedBy": {
+            "description": "Existing Policy IRI; omitted only when exactly one trusted Policy is available or traceability is deferred.",
+            "type": "string"
+          },
           "issuedBy": {
             "description": "Who issued the rule: a Person or agent entity (IRI or local name).",
             "type": "string"
@@ -133,6 +137,10 @@
           },
           "traceabilityDueAt": {
             "description": "Explicit timezone-bearing evaluation deadline when policy/work-item traceability is deferred; no automatic date is chosen.",
+            "type": "string"
+          },
+          "trackedBy": {
+            "description": "Existing typed WorkItem tracking this directive (IRI or local name).",
             "type": "string"
           },
           "verbatim": {

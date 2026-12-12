@@ -74,6 +74,8 @@ class HomeTests(unittest.TestCase):
         for command in self.commands:
             for question in command['questions']:
                 if question['kind']=='discovery':
+                    # Named results for every domain are required by
+                    # test_interface_discovery; never silently omit these.
                     continue
                 with self.subTest(command=command['name'], question=question['question']):
                     self.receipts.unlink(missing_ok=True)

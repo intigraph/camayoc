@@ -27,7 +27,7 @@
 <urn:camayoc:command:job.list> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://scbrown.github.io/quechua/ns#Command> .
 <urn:camayoc:command:job.list> <https://scbrown.github.io/quechua/ns#commandName> "job.list" .
 <urn:camayoc:command:job.list> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does the recruiter listing include the fixture label and owed reply?" .
-<urn:camayoc:command:job.list> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Show recruiters whose reply is still owed, as JSON" .
+<urn:camayoc:command:job.list> <https://scbrown.github.io/quechua/ns#competencyQuestion> "List recruiters matching a field filter, with selected columns in JSON" .
 <urn:camayoc:command:job.list> <https://scbrown.github.io/quechua/ns#irreversible> "false"^^<http://www.w3.org/2001/XMLSchema#boolean> .
 <urn:camayoc:command:job.list> <https://scbrown.github.io/quechua/ns#reach> "read" .
 <urn:camayoc:command:job.list> <https://scbrown.github.io/quechua/ns#runsVia> "local-graph" .

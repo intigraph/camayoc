@@ -159,13 +159,25 @@ class ShippedAuthorityTests(unittest.TestCase):
     def test_the_shipped_grants_are_exactly_the_decided_ones(self):
         promote_plane.AUTHORITY_PATH = ROOT / "config" / "plane-authority.json"
         self.assertEqual(
-            {"publish_work_cost.py": ["read:crew:records"], "sattler": ["crew:declared"]},
+            {
+                "publish_work_cost.py": ["read:crew:records"],
+                "read_work_cost.py": ["read:crew:records"],
+                "sattler": ["crew:declared"],
+            },
             promote_plane.load_authority(),
         )
 
     def test_the_grantee_still_cannot_promote_its_own_output(self):
         with self.assertRaises(promote_plane.PromotionRefused):
             promote_plane.check_not_self_promotion("sattler", "sattler")
+
+    def test_the_cost_reader_cannot_promote_into_any_plane(self):
+        promote_plane.AUTHORITY_PATH = ROOT / "config" / "plane-authority.json"
+        grants = promote_plane.load_authority()
+        for plane in promote_plane.planes.PLANES:
+            with self.subTest(plane=plane):
+                with self.assertRaises(promote_plane.PromotionRefused):
+                    promote_plane.check_authority("read_work_cost.py", plane, grants)
 
 
 class PromotionRecordTests(unittest.TestCase):
@@ -328,8 +340,12 @@ class PromotionAgainstARealStoreTests(unittest.TestCase):
         crew:declared without the edge, and the script must say so (exit 5)."""
         self.assertTrue(self.ask("crew:inferred"))
         self.assertFalse(self.ask("crew:declared"))
-        mutant_dir = Path(self.temp.name) / "mutant"
-        mutant_dir.mkdir()
+        mutant_root = Path(self.temp.name) / "mutant"
+        mutant_dir = mutant_root / "scripts"
+        mutant_dir.mkdir(parents=True)
+        routing_dir = mutant_root / "camayoc_cli"
+        routing_dir.mkdir()
+        (routing_dir / "routing.py").write_text((ROOT / "camayoc_cli" / "routing.py").read_text())
         (mutant_dir / "planes.py").write_text((ROOT / "scripts" / "planes.py").read_text())
         (mutant_dir / "quipu_auth.py").write_text((ROOT / "scripts" / "quipu_auth.py").read_text())
         source = (ROOT / "scripts" / "promote_plane.py").read_text()

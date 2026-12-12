@@ -7,6 +7,21 @@ summary to its defining tracked file. The native index must resolve every
 curated pointer before the build can proceed. Stored queries and validating
 shapes travel with the share.
 
+Source hashes are generated, never manually refreshed as part of a source edit.
+CI runs `python3 scripts/build-repository-knowledge.py --refresh` on PR, merge-queue
+and main checkouts and retains the registry as a CI artifact. Regeneration at the
+merge-queue boundary uses the existing `merge_group` workflow without branch
+writes or additional credentials. Fork PRs use the same read-only workflow.
+Generated hashes need no source commit.
+
+The release renderer also hashes the source snapshot directly, so the emitted
+`sourceHash` always describes the content being packaged. A changed source emits
+a warning to review its curated summary; regeneration changes neither summary
+text nor review dates. The registry hashes are comparison baselines, not proof
+that a summary has been reviewed again. Missing sources, escaping paths and
+unresolved indexed pointers still refuse publication. The alignment carrier seal
+is a separate approval boundary and remains checked rather than regenerated.
+
 `alignments.ttl` is currently a valid empty SSSOM/RDF carrier. Its accompanying
 status file explicitly records zero approved mappings and seals those bytes.
 This is not evidence of global absence. Missing, changed or malformed input

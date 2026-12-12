@@ -390,7 +390,8 @@ def _event_id(item: str) -> str:
 
 
 def _is_capture(iri) -> bool:
-    return isinstance(iri, str) and iri.startswith(memory.ns() + "mem/capture/") and memory._IRI.match(iri)
+    return (isinstance(iri, str) and memory._IRI.match(iri) is not None
+            and any(iri.startswith(base + "mem/capture/") for base in memory.instance_bases()))
 
 
 def adapter(describe: bool, request: dict | None, client: quipu.Client | None = None) -> dict:

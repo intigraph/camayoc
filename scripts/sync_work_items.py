@@ -587,7 +587,7 @@ def native_main(args):
                 print(json.dumps({'status':'BUSY','busy_reason':'interval-not-due',
                                   'admission_reason':admission_reason,'requests':0,'writes':0}));return 0
             def post(endpoint,body,**kwargs):
-                return planes._post(endpoint,body,client='camayoc-ingress',**kwargs)
+                return planes._post(endpoint,body,client='camayoc-ingress',operation='reconcile',**kwargs)
             def changes(**params):
                 # /changes is GET, with an explicit graph and whole-tx cursor.
                 request=urllib.request.Request(planes.SERVER+'/changes?'+urllib.parse.urlencode(params),
@@ -626,10 +626,14 @@ def publish_native_receipt(args,receipt,started,last_success,graph):
     print(json.dumps(receipt,sort_keys=True))
     code=0 if receipt['status']=='OK' else 2
     if args.publish_status:
+        indeterminate=receipt.get('indeterminate')
+        if type(indeterminate) is not int or indeterminate<0:indeterminate=-1
         samples=[('camayoc_workitem_ingress_timestamp_seconds',{},started),
                  ('camayoc_workitem_ingress_exit_status',{},code),
                  ('camayoc_workitem_ingress_backlog',{},receipt.get('backlog',-1)),
-                 ('camayoc_workitem_ingress_indeterminate',{},int(code!=0)),
+                 ('camayoc_workitem_ingress_indeterminate',{},indeterminate),
+                 ('camayoc_workitem_ingress_indeterminate_known',{},int(indeterminate>=0)),
+                 ('camayoc_workitem_ingress_moved_verified',{},receipt.get('moved_verified',0)),
                  ('camayoc_workitem_ingress_retired_effects',{},receipt.get('retired_effects',-1)),
                  ('camayoc_workitem_ingress_requests',{},receipt.get('requests',0)),
                  ('camayoc_workitem_ingress_writes',{},receipt.get('writes',0)),
@@ -715,7 +719,7 @@ def main():
             max_items, policy = batch_policy(args.state.with_suffix('.batch.json'), time.time())
             receipt = tick(records, state, args.state, actor=args.actor,
                            source=args.source, now=started,
-                           post=lambda endpoint, body: planes._post(endpoint, body, client='camayoc-ingress'),
+                           post=lambda endpoint, body: planes._post(endpoint, body, client='camayoc-ingress',operation='reconcile'),
                            max_items=max_items)
             if policy:
                 receipt['batch_expires_at'] = policy['expires_at']

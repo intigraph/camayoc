@@ -51,7 +51,7 @@ def published(triples):
 
 class RepositoryQuery(unittest.TestCase):
     def test_pointer_corpus_and_private_boundaries(self):
-        source = Graph()
+        source = Dataset(default_union=True)
         doc, chunk = DOC["README.md"], CHUNK["README.md#C1"]
         expected = {
             (doc, RDF.type, A.Document),
@@ -80,7 +80,7 @@ class RepositoryQuery(unittest.TestCase):
         self.assertEqual(result, published(expected))
 
     def test_repeated_private_values_exclude_node_and_incoming_edges(self):
-        source = Graph()
+        source = Dataset(default_union=True)
         clean, blocked = DOC["public.md"], DOC["blocked.md"]
         expected = {(clean, RDF.type, A.Document),
                     (clean, A.filePath, Literal("public.md"))}
@@ -94,7 +94,7 @@ class RepositoryQuery(unittest.TestCase):
         self.assertEqual(set(source.query(QUERY).graph), published(expected))
 
     def test_ideas_and_sssom_records_survive_without_identity_knots(self):
-        source = Graph()
+        source = Dataset(default_union=True)
         S = Namespace("https://w3id.org/sssom/")
         OWL = Namespace("http://www.w3.org/2002/07/owl#")
         record = URIRef("https://example.org/fixture/mapping")
@@ -116,8 +116,8 @@ class RepositoryQuery(unittest.TestCase):
         self.assertEqual(set(source.query(QUERY).graph), published(expected))
 
     def test_empty_is_empty_with_populated_positive(self):
-        self.assertEqual(len(Graph().query(QUERY).graph), 0)
-        source = Graph()
+        self.assertEqual(len(Dataset(default_union=True).query(QUERY).graph), 0)
+        source = Dataset(default_union=True)
         triple = (DOC["README.md"], A.filePath, Literal("README.md"))
         source.add(triple)
         self.assertEqual(set(source.query(QUERY).graph), published({triple}))
@@ -158,7 +158,7 @@ class RepositoryQuery(unittest.TestCase):
     def test_public_names_are_the_same_in_every_repository(self):
         # Internal entity names never ship; a reference into another
         # repository lands on the name that repository's pendant publishes.
-        source = Graph()
+        source = Dataset(default_union=True)
         foreign = URIRef(str(A) + "doc/quipu/README.md")
         own = URIRef(str(A) + "doc/camayoc/README.md")
         literal = Literal(str(A) + "doc/camayoc/not-an-identity")
@@ -182,7 +182,7 @@ class RepositoryQuery(unittest.TestCase):
         builder = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(builder)
         own = URIRef(str(A) + "doc/camayoc/README.md")
-        source = Graph()
+        source = Dataset(default_union=True)
         source.add((own, RDF.type, A.Document))
         source.add((own, A.filePath, Literal("README.md")))
         new = "https://w3id.org/intigraph/camayoc/id/doc/README.md"

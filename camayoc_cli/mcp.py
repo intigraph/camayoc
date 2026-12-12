@@ -23,6 +23,8 @@ def tools() -> list[dict]:
     interface_tools = json.loads((TOOLS.parent / "interface-mcp-tools.json").read_text())["tools"]
     names = {c['name'].replace('.', '_').replace('-', '_'): c['name']
              for d in interfaces.definitions().values() for c in d['commands']}
+    interface_tools = [t for t in interface_tools
+                       if names[t['name']].split('.')[0] in interfaces.enabled()]
     for tool in interface_tools:
         bindings = grant.bound(names[tool['name']])
         schema = tool['inputSchema']
@@ -46,6 +48,8 @@ def call(name: str, arguments: dict) -> memory.Outcome:
     for domain in interfaces.definitions().values():
         for command in domain["commands"]:
             if name == command["name"].replace(".", "_").replace("-", "_"):
+                if command["name"].split('.')[0] not in interfaces.enabled():
+                    return memory.Outcome(2, [f"interface tool {name} is not enabled"])
                 return interfaces.call(command["name"], arguments)
     route = _routes().get(name)
     if route is None:
@@ -56,6 +60,16 @@ def call(name: str, arguments: dict) -> memory.Outcome:
         if kind == "record":
             values = {f["name"]: arguments.get(f["name"]) for f in entity["fields"]}
             flags = {k: bool(arguments.get(k)) for k in (entity["sourceKind"].get("flags") or {})}
+            from . import local_store
+            if local_store.active() and not arguments.get("dry_run"):
+                problems = memory.precheck(entity, values)
+                if problems:
+                    return memory.Outcome(2, problems)
+                topic = values.get("topic")
+                if isinstance(topic, str) and ":" not in topic:
+                    registered = memory.add_topic(topic, [])
+                    if registered.code:
+                        return registered
             if arguments.get("dry_run"):
                 return memory.record(entity_name, values, supersede=arguments.get("supersede"),
                                      flags=flags, dry_run=True)
@@ -77,10 +91,15 @@ def handle(msg) -> dict | None:
         return None  # notification
     if method == "initialize":
         version = (msg.get("params") or {}).get("protocolVersion") or PROTOCOL
+        from . import local_store
+        local_hint = (f" Local identities: person={memory.instance_base()}person; "
+                      f"assistant={memory.instance_base()}assistant. Use these full IRIs in identity fields. "
+                      "New plain topic names are registered with provenance on record."
+                      if local_store.active() else "")
         result = {"protocolVersion": version, "capabilities": {"tools": {}},
                   "serverInfo": {"name": "camayoc-memory", "version": __version__},
                   "instructions": "Agent memory: record_<entity> writes one typed record through quipu's shapes; "
-                                  "recall_<entity> reads current records. Refusals name the missing field."}
+                                  "recall_<entity> reads current records. Refusals name the missing field." + local_hint}
     elif method == "ping":
         result = {}
     elif method == "tools/list":
@@ -98,7 +117,7 @@ def handle(msg) -> dict | None:
     return {"jsonrpc": "2.0", "id": mid, "result": result}
 
 
-def serve(stdin=None, stdout=None) -> int:
+def _serve(stdin=None, stdout=None) -> int:
     stdin = stdin or sys.stdin
     stdout = stdout or sys.stdout
     for line in stdin:
@@ -115,3 +134,13 @@ def serve(stdin=None, stdout=None) -> int:
             stdout.write(json.dumps(reply) + "\n")
             stdout.flush()
     return 0
+
+
+def serve(stdin=None, stdout=None, data_dir=None) -> int:
+    from . import local_store
+    try:
+        with local_store.session(data_dir):
+            return _serve(stdin, stdout)
+    except (quipu.QuipuError, OSError, ValueError) as exc:
+        print(f"camayoc: local memory unavailable: {exc}", file=sys.stderr)
+        return 3

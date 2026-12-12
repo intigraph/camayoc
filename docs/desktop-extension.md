@@ -1,0 +1,101 @@
+# Claude Desktop extension
+
+The release workflow builds `camayoc-<version>-macos-arm64.mcpb` for Apple
+Silicon and `camayoc-<version>-macos-x64.mcpb` for Intel Macs. Each contains a
+frozen `cy`, its memory resources, and Quipu server v0.14.1. Python, uv,
+Homebrew and a separate Quipu installation are unnecessary.
+
+Download the matching extension from the release and double-click it to install
+in Claude Desktop. Enable Camayoc Memory when prompted. Ask Claude to record:
+
+> Record a decision by owner, about owner, on the new topic desktop-trial:
+> I chose to keep my decisions in local memory.
+
+Then ask Claude to recall decisions on `desktop-trial`. `owner` is the initial
+person and `claude-desktop` is the initial agent. New plain-name topics are
+registered automatically by this extension; entity names still need to exist
+in the store. The extension exposes only the generated memory tools, with no
+job or external command interfaces. Other `cy` modes retain their existing tools.
+
+The manifest launches `server/cy desktop-mcp`. It starts its bundled server on
+loopback with a private credential, provisions the ontology, shapes, queries and
+identities through the normal initialization gate, then serves MCP on stdio.
+Inherited Quipu endpoints and credentials are ignored. State stays in
+`~/Library/Application Support/Camayoc`, independently of extension upgrades.
+Closing the MCP session stops its server. A second simultaneous session refuses
+the database lock; reconnect after closing the first session. Removing the
+extension preserves memory. Back up the state directory with Claude closed.
+
+## Release proof and manual acceptance
+
+`desktop-bundle.yml` freezes and builds on native arm64 and Intel macOS runners.
+It verifies pinned Quipu archive checksums, runs MCPB 2.1.2 validation and packing,
+then unpacks the resulting bundle into a clean HOME. The smoke proof executes
+the manifest command from an unrelated directory with a minimal PATH. It checks
+first-use store creation, a new-topic decision and recall, memory-only discovery,
+refusal of an external interface command, and recall after a complete restart.
+Release publication depends on both native proofs and attaches both bundles and
+their checksums alongside the existing source and wheel artifacts.
+
+The binaries are not Developer ID signed or notarized by this workflow.
+CI cannot establish Claude Desktop installation or Gatekeeper behavior on a
+downloaded, quarantined bundle. Before declaring desktop acceptance complete,
+Stiwi must double-click the downloaded artifact on his Mac, record and recall
+the example above, and record the release version, architecture, macOS and
+Claude Desktop versions, exact Gatekeeper result, and read-back result on the
+release's acceptance record. A successful command-line smoke proof does not
+close this human gate.
+
+To reproduce a native build after freezing `cy` into `dist/cy` and obtaining the
+checksum-verified native `quipu-server`:
+
+```sh
+python scripts/build_desktop_bundle.py --cy-dir dist/cy \
+  --quipu-server native/quipu-server --arch arm64 --output bundles
+python scripts/smoke_desktop_bundle.py bundles/*.mcpb
+```
+
+## Windows packaging support
+
+The runtime and packager support Windows x64. Windows state lives in
+`%APPDATA%\Camayoc`; an absent or relative `APPDATA` is refused. The manifest
+launches `server/cy.exe desktop-mcp`, alongside `server/quipu-server.exe`.
+Native Windows byte-range locking holds the database for the whole MCP session
+and refuses a second session, just as the existing macOS lock does.
+
+The desktop workflow builds Windows x64 on `windows-latest`, using the released
+`quipu-ai-v0.19.13` Windows archive. It checks the archive against both a pinned
+SHA256 and the publisher checksum before extracting it. The executable checksum
+and store version are included in the bundle receipt. macOS retains its existing
+store pin. Every platform must pass its native manifest smoke before the release
+workflow publishes bundles and their checksum receipts. Cut the release tag only
+after the Windows workflow has passed on the merged source.
+
+For a native Windows packaging check, freeze `cy` with PyInstaller and place the
+verified released `quipu-server.exe` and its license in `native`, then run:
+
+```powershell
+python scripts/build_desktop_bundle.py --cy-dir dist/cy `
+  --quipu-server native/quipu-server.exe --platform win32 --arch x64 `
+  --quipu-version $StoreVersion --quipu-sha256 $StoreExecutableSha256 --output bundles
+python scripts/smoke_desktop_bundle.py (Get-ChildItem bundles/*.mcpb).FullName
+```
+
+Set `$StoreVersion` to the released store version and `$StoreExecutableSha256`
+to the SHA256 of the extracted executable, after verifying the release archive
+against its publisher checksum. Both inputs are required on Windows; a mismatch
+is refused before staging. The bundle includes them in `quipu-source.json`.
+The workflow selects the Windows store version and archive checksum explicitly.
+
+This produces `camayoc-<version>-windows-x64.mcpb`. The smoke harness uses an
+isolated Windows profile and APPDATA, starts the manifest command, provisions
+memory, records and recalls a decision, stops, and verifies recall after restart.
+The platform unit workflow exercises native lock contention on Windows, macOS
+and Linux. The desktop workflow runs the actual Windows bundle smoke against the released
+server before uploading the artifact.
+
+The platform unit workflow also exercises CLI imports, a stubbed store startup,
+provisioning dispatch, MCP discovery and clean shutdown without downloading a
+server. Native queue tests cover append, read and acknowledgement. On Windows,
+queue files are flushed with `fsync`; directory `fsync` is unavailable through
+the Windows CRT, so directory-entry crash durability follows the OS guarantees.

@@ -69,6 +69,16 @@ class PersistentDriver(Tick):
         self.assertTrue(subscriptions[0].closed)
         return receipts
 
+    def test_unverified_stream_with_inconsistent_custody_reports_unknown_count(self):
+        self.j.db.execute('UPDATE pending SET effect_tx=10')
+        before=self.j.db.execute('SELECT * FROM pending').fetchall()
+        receipts=self.run_driver(False)
+        self.assertTrue(receipts)
+        for receipt in receipts:
+            self.assertEqual((receipt['status'],receipt['writes'],receipt['indeterminate']),('UNKNOWN',0,-1))
+            self.assertEqual(receipt['custody_error'],'CustodyUnknown')
+        self.assertEqual(self.j.db.execute('SELECT * FROM pending').fetchall(),before)
+
     def test_tick_cadence_is_not_increased_by_stream_wakeups(self):
         receipts = self.run_driver(True)
         self.assertEqual(len(receipts), 2)  # 1001 cannot create another effect tick.

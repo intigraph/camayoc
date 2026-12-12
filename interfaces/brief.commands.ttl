@@ -1,0 +1,19 @@
+<urn:camayoc:command:brief.revert-pin> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://scbrown.github.io/quechua/ns#Command> .
+<urn:camayoc:command:brief.revert-pin> <http://www.w3.org/2000/01/rdf-schema#comment> "revert the pin commit named in the receipt" .
+<urn:camayoc:command:brief.revert-pin> <https://scbrown.github.io/quechua/ns#commandName> "brief.revert-pin" .
+<urn:camayoc:command:brief.revert-pin> <https://scbrown.github.io/quechua/ns#competencyQuestion> "How is the pin undone?" .
+<urn:camayoc:command:brief.revert-pin> <https://scbrown.github.io/quechua/ns#governedAt> "tool_layer" .
+<urn:camayoc:command:brief.revert-pin> <https://scbrown.github.io/quechua/ns#reach> "act" .
+<urn:camayoc:command:brief.revert-pin> <https://scbrown.github.io/quechua/ns#runsVia> "manual" .
+<urn:camayoc:command:brief.revert-pin> <https://scbrown.github.io/quechua/ns#undoneBy> <urn:camayoc:command:brief.rikuy-pin> .
+<urn:camayoc:command:brief.rikuy-pin> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://scbrown.github.io/quechua/ns#Command> .
+<urn:camayoc:command:brief.rikuy-pin> <https://scbrown.github.io/quechua/ns#commandName> "brief.rikuy-pin" .
+<urn:camayoc:command:brief.rikuy-pin> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does a valid tag pin once and assert all four evidence fields?" .
+<urn:camayoc:command:brief.rikuy-pin> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does an already pinned tag return a no-op receipt without executing again?" .
+<urn:camayoc:command:brief.rikuy-pin> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does an invalid tag refuse before the recipe executes?" .
+<urn:camayoc:command:brief.rikuy-pin> <https://scbrown.github.io/quechua/ns#competencyQuestion> "Does malformed recipe JSON produce a typed failure receipt?" .
+<urn:camayoc:command:brief.rikuy-pin> <https://scbrown.github.io/quechua/ns#governedAt> "tool_layer" .
+<urn:camayoc:command:brief.rikuy-pin> <https://scbrown.github.io/quechua/ns#irreversible> "false"^^<http://www.w3.org/2001/XMLSchema#boolean> .
+<urn:camayoc:command:brief.rikuy-pin> <https://scbrown.github.io/quechua/ns#reach> "act" .
+<urn:camayoc:command:brief.rikuy-pin> <https://scbrown.github.io/quechua/ns#runsVia> "external-cli" .
+<urn:camayoc:command:brief.rikuy-pin> <https://scbrown.github.io/quechua/ns#undoneBy> <urn:camayoc:command:brief.revert-pin> .

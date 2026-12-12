@@ -35,13 +35,16 @@ so the webhook receiver and the budgeted poller cannot disagree about meaning:
   --retain-days (default 2).
 - drain: payload -> episode in the ONE `github` operational graph. The activity key (payload fields only) is
   recorded in the spool, so the same change from both transports is written
-  once. A re-sent body is byte-identical, so a lost Quipu response is safe to
-  retry. An event the mapping cannot place is QUARANTINED with its reason.
-  The repository node is asserted only when its content differs from the
-  digest last written (spool table repo_assertions); otherwise the episode
-  names it by IRI in its edges alone (aegis-xxoa.5.1). A retry may therefore
-  drop the repository node that a lost first attempt carried, and the
-  activity facts stay the same.
+  once. Activity identities survive retries, including a lost batch response.
+  Due deliveries share one episode up to --batch-limit; conflicting node
+  representations split writes. Permanent batch refusals are bisected until
+  each delivery can be settled independently. An event the mapping cannot
+  place is QUARANTINED with its reason.
+  Full repository metadata is asserted when its content differs from the
+  digest last written (spool table repo_assertions). Otherwise the repository
+  node is omitted; inGitHubRepository edges still resolve to its existing IRI.
+  Attempts after a failed write send the full repository node, including across
+  restart; activity identity stays the same.
 
 Only identifiers, times, verdict words and @-mentions leave the payload:
 never comment, review or PR bodies, commit messages or logs.
@@ -607,7 +610,12 @@ def _secure_spool_file(path: str, mode: int, group_shared: bool) -> None:
 class Spool:
     """The one durable queue every transport feeds. Thread-safe by a lock."""
 
-    def __init__(self, path: str, *, group_shared: bool = False):
+    def __init__(self, path: str, *, group_shared: bool = False, read_only: bool = False):
+        if read_only:
+            self.conn = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True,
+                                        check_same_thread=False, isolation_level=None, timeout=10)
+            self.lock = threading.Lock()
+            return
         # The db and its -wal/-shm are owner-only (0600). group_shared (0660)
         # lets a credential-free receiver and a separate drain user share it;
         # the directory's group decides who that is. Never world-readable.
@@ -740,6 +748,72 @@ class Spool:
                 "SELECT id, event, body, occurred_at, attempts FROM deliveries "
                 "WHERE state='pending' AND next_at<=? ORDER BY received_at, id LIMIT ?", (now, limit)).fetchall()
 
+    def coalesce_pending(self, rows: list[tuple], *, actor: str, repos: set[str] | None,
+                         mapping: dict, mapping_sha: str) -> set[str]:
+        """Retain rows, but suppress unattempted pending states superseded in this batch.
+
+        Only validated workflow/check events of the same repository, node, head
+        and attempt qualify. Terminal states are never suppressed. Missing or
+        equal timestamps, hydration, retries and other event types stay untouched.
+        No claim is made about events outside this bounded due snapshot. The
+        supported topology has one drain writer; this is not a multi-writer
+        lease protocol (the receiver may append concurrently).
+        """
+        candidates = []
+        for delivery, event, raw, occurred_at, attempts in rows:
+            if attempts or event not in ("workflow_run", "check_run", "check_suite"):
+                continue
+            try:
+                payload = json.loads(raw)
+                repo = payload["repository"]
+                obj = payload[event]
+                if payload.get("_hydrate") or (repos is not None and repo["full_name"] not in repos):
+                    continue
+                episode_for(event, payload, actor=actor, occurred_at=occurred_at,
+                            mapping=mapping, mapping_sha=mapping_sha)
+                # A timestamp must be supplied by the event, never receipt order.
+                stamp = obj.get("updated_at") or (obj.get("completed_at") if obj.get("status") == "completed"
+                                                  else obj.get("started_at") or obj.get("created_at"))
+                when = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+                if when.tzinfo is None:
+                    continue
+                # Checks do not always identify a rerun attempt. In that case
+                # abstain: a reused check node must not collapse across attempts.
+                attempt = obj.get("run_attempt")
+                if not isinstance(attempt, int) or isinstance(attempt, bool) or attempt < 1:
+                    continue
+                identity = (event, repo["node_id"], repo["full_name"], obj["node_id"], obj.get("name"), obj.get("html_url"), obj["head_sha"], attempt)
+                candidates.append((delivery, identity, when, obj["status"] == "completed"))
+            except (Ignored, Quarantined, ValueError, TypeError, KeyError, AttributeError):
+                continue
+        latest = {}
+        for delivery, identity, when, _ in candidates:
+            latest[identity] = max(latest.get(identity, (when, delivery)), (when, delivery))
+        replacements = {delivery: latest[identity][1]
+                        for delivery, identity, when, terminal in candidates
+                        if not terminal and latest[identity][0] > when}
+        changed = set()
+        with self.lock:
+            self.conn.execute("BEGIN IMMEDIATE")
+            try:
+                # Replacement rows remain queued; stale snapshots or another
+                # drainer's settlement cannot erase the only retained fact.
+                live = {delivery for delivery, *_ in rows if self.conn.execute(
+                    "SELECT 1 FROM deliveries WHERE id=? AND state='pending' AND attempts=0",
+                    (delivery,)).fetchone()}
+                for delivery, replacement in replacements.items():
+                    if delivery in live and replacement in live:
+                        reason = f"superseded pending state by delivery {replacement}"
+                        self.conn.execute("UPDATE deliveries SET state='superseded', "
+                                          "reason=CASE WHEN reason IS NULL THEN ? ELSE reason || char(10) || ? END "
+                                          "WHERE id=?", (reason, reason, delivery))
+                        changed.add(delivery)
+                self.conn.execute("COMMIT")
+            except BaseException:
+                self.conn.execute("ROLLBACK")
+                raise
+        return changed
+
     def settle(self, delivery: str, state: str, *, reason: str | None = None, activity: str | None = None) -> None:
         with self.lock:
             self.conn.execute("UPDATE deliveries SET state=?, reason=?, activity=? WHERE id=?",
@@ -767,6 +841,43 @@ class Spool:
         with self.lock:
             self.conn.execute("UPDATE deliveries SET attempts=?, next_at=?, reason=? WHERE id=?",
                               (attempts + 1, now + delay, reason[:500], delivery))
+
+    def requeue(self, reason_like: str, limit: int, *, apply: bool = False) -> dict:
+        """Preview or release one oldest-first batch of matching quarantines.
+
+        BEGIN IMMEDIATE serializes selection and update with other connections;
+        the spool lock also protects a shared connection from drain threads.
+        Receipt timestamps describe the selected batch; an empty batch uses null.
+        """
+        if not reason_like.strip():
+            raise ValueError("--reason-like must not be empty or whitespace")
+        if not 1 <= limit <= 5000:
+            raise ValueError("--limit must be between 1 and 5000")
+        where = "state='quarantined' AND instr(reason, ?) > 0"
+        with self.lock:
+            self.conn.execute("BEGIN IMMEDIATE" if apply else "BEGIN")
+            try:
+                matched = self.conn.execute(
+                    "SELECT COUNT(*) FROM deliveries WHERE " + where, (reason_like,)).fetchone()[0]
+                rows = self.conn.execute(
+                    "SELECT id, received_at FROM deliveries WHERE " + where +
+                    " ORDER BY received_at, id LIMIT ?", (reason_like, limit)).fetchall()
+                if apply:
+                    # There is no reason-history table; retain the original reason
+                    # until the drain records its next outcome.
+                    self.conn.executemany(
+                        "UPDATE deliveries SET state='pending', attempts=0, next_at=0 WHERE id=?",
+                        [(row[0],) for row in rows])
+                moved = len(rows) if apply else 0
+                result = dict(matched=matched, selected=len(rows), moved=moved,
+                              remaining_matched=matched - moved,
+                              oldest=rows[0][1] if rows else None,
+                              newest=rows[-1][1] if rows else None)
+                self.conn.execute("COMMIT")
+                return result
+            except BaseException:
+                self.conn.execute("ROLLBACK")
+                raise
 
     def counts(self) -> dict:
         with self.lock:
@@ -851,6 +962,8 @@ class Spool:
 class Writer:
     """Posts episodes; registers and labels the github graph once."""
 
+    batch = True
+
     def __init__(self):
         self.ensured: set[str] = set()
 
@@ -867,7 +980,9 @@ class Writer:
                                           **windows.WINDOW_LABEL}, client=CLIENT)
             self.ensured.add(graph)
         try:
-            planes._post("/episode", body, client=CLIENT)
+            result = planes._post("/episode", body, client=CLIENT)
+            if result.get("conforms") is False:
+                raise EpisodeRefused(f"episode failed SHACL validation: {str(result)[:400]}")
         except planes.PlaneError as exc:
             # Only the episode POST can be a permanent refusal of these exact
             # bytes. A 400 from /graph/create or /graph/label is about the
@@ -878,7 +993,7 @@ class Writer:
 
 
 class EpisodeRefused(Exception):
-    """The /episode POST itself answered HTTP 400 for these exact bytes."""
+    """The episode POST refused these bytes via HTTP 400 or conforms:false."""
 
 
 def permanent_refusal(exc: BaseException) -> bool:
@@ -904,31 +1019,129 @@ def repository_digest(body: dict) -> tuple[str, str] | None:
 
 
 def elide_repository(body: dict, written_digest: str | None) -> tuple[dict, bool]:
-    """The body without its repository node when that node's content is the
-    one already written (aegis-xxoa.5.1).
+    """Omit an unchanged repository node, retaining edge-only IRI references.
 
-    Quipu dedups facts per SOURCE, and every delivery is its own source, so
-    re-asserting the repository's unchanged metadata on every delivery added
-    a full copy of it each time: 12,500 sources x 8 rows on one repository.
-    The edges still name the repository by IRI; only its metadata is left
-    out, and it is written again as soon as any of it changes."""
+    Quipu attributes every node to the delivery's episode, even a typed
+    identity stub. Edge-only endpoints resolve to the same repository IRI
+    without adding repository facts (aegis-xxoa.5.1).
+    """
     found = repository_digest(body)
     if found is None or written_digest is None or found[1] != written_digest:
         return body, False
-    return dict(body, nodes=[n for n in body["nodes"] if n.get("type") != "GitHubRepository"]), True
+    return dict(body, nodes=[n for n in body["nodes"]
+                             if n.get("type") != "GitHubRepository"]), True
+
+
+def compatible_episodes(bodies: list[dict], candidate: dict) -> bool:
+    """Keep conflicting representations of a shared node in separate writes."""
+    nodes = {node["name"]: node for body in bodies for node in body["nodes"]}
+    return all(node["name"] not in nodes or nodes[node["name"]] == node
+               for node in candidate["nodes"])
+
+
+def merge_episodes(bodies: list[dict]) -> dict:
+    """One deterministic episode, retaining activity identities and source evidence."""
+    nodes = {node["name"]: node for body in bodies for node in body["nodes"]}
+    edges = {json.dumps(edge, sort_keys=True): edge for body in bodies for edge in body["edges"]}
+    identity = _digest(*(json.dumps(body, sort_keys=True) for body in bodies))
+    return dict(bodies[0], name=f"github:batch:{identity}",
+                source="github:batch:" + identity,
+                episode_body="\n".join(body["source"] + " " + body["episode_body"] for body in bodies),
+                nodes=list(nodes.values()), edges=list(edges.values()))
+
+
+BATCH_SIZE_STATE = "drain_batch_size"
 
 
 def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = None,
-               now: float | None = None, mapping: tuple[dict, str] | None = None) -> dict:
-    """Map and write every due delivery once. Returns counts by outcome."""
+               now: float | None = None, mapping: tuple[dict, str] | None = None,
+               batch_limit: int = 50) -> dict:
+    """Map due deliveries and return per-delivery outcome counts.
+
+    Writers advertising ``batch = True`` receive compatible merged episodes;
+    other callables retain the single-delivery interface. ``batch_limit`` bounds
+    both due rows per pass and deliveries per write.
+
+    The deliveries per write adapt: an indeterminate failure of a multi-delivery
+    write (typically a read timeout on a slow store) halves the persisted write
+    size, and a pass with no indeterminate failure doubles it back toward
+    ``batch_limit``. Without this, a merged body slower than the client timeout
+    retries the same oversized batch on every pass and the drain stalls.
+    """
     now = time.time() if now is None else now
     mapping, sha = mapping or load_mapping()
     out: dict[str, int] = {}
+    batching = bool(getattr(writer, "batch", False))
+    if not 1 <= batch_limit <= MAX_PENDING:
+        raise ValueError(f"batch_limit must be between 1 and {MAX_PENDING}")
+    stored = int(spool.get_state(BATCH_SIZE_STATE, batch_limit)) if batching else 1
+    size = max(1, min(batch_limit, stored))
+    shrunk: list[int] = []
+    landed = [0]
 
     def tally(outcome: str) -> None:
         out[outcome] = out.get(outcome, 0) + 1
 
-    for delivery, event, raw, occurred_at, attempts in spool.due(now):
+    pending = []
+
+    def settle(entry, exc=None):
+        delivery, key, body, repo, elided, attempts = entry
+        if exc is not None:
+            if isinstance(exc, EpisodeRefused) and elided:
+                # The store refused a body that relied on the repository already
+                # being there (e.g. sh:class on inGitHubRepository after a store
+                # rebuild). Forget the digest and retry: the next attempt asserts
+                # the repository in full, and only that one can be judged permanent.
+                spool.set_repo_asserted(repo[0], None)
+                spool.retry(delivery, attempts, now, f"refused without repository metadata: {exc}")
+                tally("retry")
+                return
+            if isinstance(exc, EpisodeRefused):
+                # Only an isolated, full delivery can be judged permanently refused.
+                spool.settle(delivery, "quarantined", reason=f"permanent refusal: {exc}"[:500])
+                tally("refused")
+                return
+            spool.retry(delivery, attempts, now, f"{type(exc).__name__}: {exc}")
+            tally("retry")
+            return
+        spool.written(delivery, key, now)
+        if repo is not None and not elided:
+            spool.set_repo_asserted(*repo)
+        tally("written")
+
+    def flush(entries):
+        if not entries:
+            return
+        bodies = [entry[2] for entry in entries]
+        body = bodies[0] if len(bodies) == 1 else merge_episodes(bodies)
+        try:
+            writer(body)
+        except EpisodeRefused as exc:
+            if len(entries) > 1:
+                # A batch refusal says nothing about any individual delivery.
+                # Isolate it without quarantining innocent peers.
+                middle = len(entries) // 2
+                flush(entries[:middle])
+                flush(entries[middle:])
+            else:
+                settle(entries[0], exc)
+        except Exception as exc:  # noqa: BLE001 - indeterminate writes stay retryable
+            if len(entries) > 1:
+                shrunk.append(max(1, len(entries) // 2))
+            for entry in entries:
+                settle(entry, exc)
+        else:
+            landed[0] += 1
+            for entry in entries:
+                settle(entry)
+
+    rows = spool.due(now, batch_limit)
+    superseded = spool.coalesce_pending(rows, actor=actor, repos=repos, mapping=mapping, mapping_sha=sha)
+    if superseded:
+        out["superseded"] = len(superseded)
+    for delivery, event, raw, occurred_at, attempts in rows:
+        if delivery in superseded:
+            continue
         try:
             payload = json.loads(raw)
             full = ((payload.get("repository") or {}).get("full_name") if isinstance(payload, dict) else None)
@@ -958,35 +1171,24 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
             # refusal. Persisted attempts keep every retry self-contained,
             # including after restart; a full-body refusal can then quarantine.
             elided = False
-        try:
-            writer(body)
-        except Exception as exc:  # noqa: BLE001 - a failed write stays pending, never lost
-            if isinstance(exc, EpisodeRefused) and elided:
-                # The store refused a body that relied on the repository already
-                # being there (e.g. sh:class on inGitHubRepository after a store
-                # rebuild). Forget the digest and retry: the next attempt asserts
-                # the repository in full, and only that one can be judged permanent.
-                spool.set_repo_asserted(repo[0], None)
-                spool.retry(delivery, attempts, now, f"refused without repository metadata: {exc}")
-                tally("retry")
+        if pending and (any(entry[1] == key for entry in pending)
+                        or not compatible_episodes([entry[2] for entry in pending], body)):
+            flush(pending)
+            pending = []
+            if spool.activity_written(key):
+                spool.settle(delivery, "duplicate", activity=key, reason="activity already written")
+                tally("duplicate")
                 continue
-            if isinstance(exc, EpisodeRefused):
-                # The store judged these exact bytes and refused them (aegis-n0wc:
-                # SHACL MaxCount on a repeated state change). A retry sends the
-                # same bytes and gets the same 400, so retrying forever only
-                # spends store time: 65 such rows cost ~43% of this client's
-                # /episode calls. Quarantine with the reason; nothing is lost
-                # that a retry could have written.
-                spool.settle(delivery, "quarantined", reason=f"permanent refusal: {exc}"[:500])
-                tally("refused")
-                continue
-            spool.retry(delivery, attempts, now, f"{type(exc).__name__}: {exc}")
-            tally("retry")
-            continue
-        spool.written(delivery, key, now)
-        if repo is not None and not elided:
-            spool.set_repo_asserted(*repo)
-        tally("written")
+        pending.append((delivery, key, body, repo, elided, attempts))
+        if not batching or len(pending) >= size:
+            flush(pending)
+            pending = []
+    flush(pending)
+    if batching:
+        if shrunk:
+            spool.set_state(BATCH_SIZE_STATE, min(shrunk))
+        elif landed[0] and size < batch_limit:
+            spool.set_state(BATCH_SIZE_STATE, min(batch_limit, size * 2))
     return out
 
 
@@ -1388,10 +1590,10 @@ def make_handler(spool: Spool, secret: bytes, repos: set[str], path: str, wake: 
 
 def run_drain_loop(spool: Spool, *, actor: str, writer, repos: set[str], wake: threading.Event,
                    stop: threading.Event, period: float = 15.0, retain_days: float = RETAIN_DAYS,
-                   spool_metrics_file: Path | None = None) -> None:
+                   spool_metrics_file: Path | None = None, batch_limit: int = 50) -> None:
     while not stop.is_set():
         try:
-            counts = drain_once(spool, actor=actor, writer=writer, repos=repos)
+            counts = drain_once(spool, actor=actor, writer=writer, repos=repos, batch_limit=batch_limit)
             if counts:
                 sys.stderr.write(f"github-ingress drain {json.dumps(counts, sort_keys=True)}\n")
             spool.purge(retain_days, time.time())
@@ -1798,13 +2000,36 @@ def main(argv: list[str] | None = None) -> int:
                    help="keep draining every SECONDS, purging past --retain-days")
     d.add_argument("--retain-days", type=float, default=RETAIN_DAYS)
     for cmd in (s, p, d):
+        cmd.add_argument("--batch-limit", type=int, default=50,
+                         help=f"due deliveries per pass and at most per write (1..{MAX_PENDING}; default: 50)")
         cmd.add_argument("--spool-metrics-file", type=Path,
                          help="separate node_exporter textfile for quarantine count and freshness")
         cmd.add_argument("--spool-group-shared", action="store_true",
                          help="spool files 0660, for a receiver and a drain that run as different users")
     st = sub.add_parser("status", help="spool counts by state")
     st.add_argument("--spool", required=True)
+    rq = sub.add_parser("requeue", help="preview or release matching quarantines in bounded batches")
+    rq.add_argument("--spool", required=True)
+    rq.add_argument("--reason-like", required=True, help="literal, case-sensitive reason substring")
+    rq.add_argument("--limit", type=int, required=True, help="oldest deliveries to select (1..5000)")
+    rq.add_argument("--spool-group-shared", action="store_true")
+    mode = rq.add_mutually_exclusive_group()
+    mode.add_argument("--apply", action="store_true", help="write the selected batch (default: preview)")
+    mode.add_argument("--dry-run", action="store_true", help="explicit preview; writes nothing")
     args = ap.parse_args(argv)
+    if args.cmd == "requeue":
+        if not args.reason_like.strip():
+            ap.error("--reason-like must not be empty or whitespace")
+        if not 1 <= args.limit <= 5000:
+            ap.error("--limit must be between 1 and 5000")
+        spool = Spool(args.spool, group_shared=args.spool_group_shared, read_only=not args.apply)
+        try:
+            print(json.dumps(spool.requeue(args.reason_like, args.limit, apply=args.apply), sort_keys=True))
+        finally:
+            spool.conn.close()
+        return 0
+    if hasattr(args, "batch_limit") and not 1 <= args.batch_limit <= MAX_PENDING:
+        ap.error(f"--batch-limit must be between 1 and {MAX_PENDING}")
 
     if args.cmd == "map":
         try:
@@ -1835,7 +2060,7 @@ def main(argv: list[str] | None = None) -> int:
         writer = Writer() if args.post else print_writer
         repos = set(args.repo) if args.repo else None
         while True:
-            print(json.dumps(drain_once(spool, actor=args.actor, writer=writer, repos=repos),
+            print(json.dumps(drain_once(spool, actor=args.actor, writer=writer, repos=repos, batch_limit=args.batch_limit),
                              sort_keys=True), flush=True)
             if args.loop is None:
                 publish_spool_metrics(spool, args.spool_metrics_file)
@@ -1873,7 +2098,8 @@ def main(argv: list[str] | None = None) -> int:
         if not args.no_drain:
             worker = threading.Thread(target=run_drain_loop, daemon=True, kwargs=dict(
                 spool=spool, actor=args.actor, writer=writer, repos=repos, wake=wake, stop=stop,
-                retain_days=args.retain_days, spool_metrics_file=args.spool_metrics_file))
+                retain_days=args.retain_days, spool_metrics_file=args.spool_metrics_file,
+                batch_limit=args.batch_limit))
             worker.start()
         try:
             server.serve_forever()
@@ -1885,7 +2111,7 @@ def main(argv: list[str] | None = None) -> int:
                     reserve=args.reserve, observe_mergeability=args.observe_mergeability)
     while True:
         receipt = poller.cycle()
-        receipt["drain"] = drain_once(spool, actor=args.actor, writer=writer, repos=repos)
+        receipt["drain"] = drain_once(spool, actor=args.actor, writer=writer, repos=repos, batch_limit=args.batch_limit)
         spool.purge(args.retain_days, time.time())
         publish_spool_metrics(spool, args.spool_metrics_file)
         print(json.dumps(receipt, sort_keys=True), flush=True)

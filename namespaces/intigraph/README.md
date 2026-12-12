@@ -57,6 +57,22 @@ producer admission timing and the rollback on the intended consumer. Keep old
 sets and files until that proof is accepted. Source equivalence is not runtime
 acceptance.
 
+## Signed gate attribution candidate
+
+`gate-attribution.json` adds four explicit property destinations: GitHub subject
+attribution belongs to the delivery pack; author-agent and evidence metadata
+belong to core. `recordedAt` reuses its existing agent-memory destination in
+core. No existing mapping or frozen snapshot changes. The source declarations
+add no domains, shape targets, constraints, instance allocation or authority.
+The GitHub subject declaration is identical to the existing GitHub profile's
+declaration, published separately so this does not adopt that whole profile.
+
+The release compiler carries the candidate and property-equivalence aliases,
+with its ledger digest in the manifest. `published: false` remains until the
+public ownership ledger and exact namespace documents are available. Readers,
+canonical shape admission, native verification and writer activation still need
+their own acceptance; this source proposal does not authorize any of them.
+
 ## Publication vocabulary candidate
 
 publications.json is a separate, pinned mp5 disposition for four additional
@@ -64,3 +80,11 @@ delivery terms. It preserves both frozen mapping snapshots and marks all four
 unpublished. The builder checks collisions, roles and declared source terms;
 the manifest records its hash. This is a source proposal, not publication,
 schema admission or permission to arm an emitter.
+
+## Usage source coverage candidate
+
+`usage-coverage.json` separately pins the `usageSourceComplete` property and
+`UsageSourceCoverageShape` in the usage-breakdown pack. Both remain unpublished;
+the frozen mapping snapshots stay unchanged. The builder checks their source
+declarations, semantic roles and collisions and records the ledger hash. This
+adds source candidates and aliases without loading or activating them.

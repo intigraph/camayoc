@@ -1,6 +1,34 @@
 # Releases
 
-## v0.1.12 release preparation
+## v0.1.13 — preparation
+
+This release preparation selects the source changes through
+`d6fbf6aa564e32c574242bd34a0e0ebebd1a5582`, after v0.1.12. Publication is
+pending the existing Release workflow; no tag, artifact digest or installation
+is claimed here. Python project, CLI, plugin and marketplace versions agree
+on 0.1.13. The lockfile updates only the local project version.
+
+The source includes private local memory provisioning and free-text recall with
+explicit truncation; native Claude Desktop bundles for macOS and Windows;
+governed Directive tracking links; batched GitHub ingress and verdict reads;
+source-adoption custody and moved-operation verification; isolated CycloneDX
+build provenance; per-item cost queries with observed-source coverage; and the
+offline jobs pack carried by the trusted repository pendant.
+
+Use the existing source release proof and tag-triggered Release workflow after
+complete CI. Verify source and wheel checksums, source revision, desktop assets
+and trusted repository-pendant readback separately. Retain verified v0.1.12
+artifacts for rollback and never overwrite a published tag. Consumer upgrades
+and live shape admission require their own reviewed pins and verification.
+
+## v0.1.12 — published 2026-11-29
+
+Source revision: `ec5d4acc6f88a18aeac433175406ffba6faaf73c`.
+[Release](https://github.com/intigraph/camayoc/releases/tag/v0.1.12).
+The [Release run](https://github.com/intigraph/camayoc/actions/runs/46263693803)
+published the source archive and wheel at 12:50 UTC. Its source/wheel
+verification, publication and trusted repository-pendant readback jobs all
+succeeded; pendant verification completed at 13:09 UTC.
 
 This release adds the dependency-free `cy` / `camayoc` Python wheel alongside
 our source archive. All four version declarations (Python project, CLI, plugin
@@ -16,18 +44,18 @@ review closure fixes and Directive deadline isolation. It also includes the
 accepted packs design; publication does not implement its later phases or load
 new shapes into a running store.
 
-After this preparation merges with green CI, tag that exact main revision
-`v0.1.12` and let the Release workflow publish it. Do not tag the preparation
-branch: the workflow requires the release revision to be on main. Verify both
-checksums and `source.json` from the published release, then install:
+The published [source receipt](https://github.com/intigraph/camayoc/releases/download/v0.1.12/source.json)
+binds both artifacts to that source revision, and
+[SHA256SUMS](https://github.com/intigraph/camayoc/releases/download/v0.1.12/SHA256SUMS)
+lists their digests. Verify the downloaded artifacts against those receipts
+before installing the published wheel:
 
 ```bash
 uv tool install https://github.com/intigraph/camayoc/releases/download/v0.1.12/camayoc-0.1.12-py3-none-any.whl
 cy --version
 ```
 
-Expected version: `camayoc 0.1.12`. These install instructions become usable when
-the tag's release workflow succeeds. Retain v0.1.11 source artifacts for rollback;
+Expected version: `camayoc 0.1.12`. Retain v0.1.11 source artifacts for rollback;
 consumer adoption remains a separate pinned upgrade. No PyPI publication is
 claimed: the wheel is a GitHub release asset.
 

@@ -8,7 +8,8 @@ check:
     npx --yes markdownlint-cli2 "**/*.md" "!node_modules" "!.venv"
 
 test:
-    python3 -m unittest discover -s tests -v
+    uv run --frozen --python 3.11 --group review python scripts/review_preflight.py
+    uv run --frozen --python 3.11 --group review python -m unittest discover -s tests -v
 
 # Locked, project-managed interpreter for RDF review, not a runtime migration.
 review-preflight:
@@ -76,12 +77,16 @@ competency-list:
 query-coverage *args:
     @python3 scripts/query_coverage.py {{args}}
 
-# Ship the example query library (examples/) in a qpack, import it into a fresh
-# store and ask every case back (quipu aegis-fxpbys.2). Needs quipu + quipu-server
+# Ship the example query library (examples/) in a quipu pendant, import it into a
+# fresh store and ask every case back. Needs quipu + quipu-server
 # on PATH or QUIPU_BIN / QUIPU_SERVER_BIN; exits 3 on a quipu that predates
 # queries.ttl, which is a dependency state, not a pass.
+examples-pendant *args:
+    @python3 scripts/examples_pendant.py {{args}}
+
+# Former name of examples-pendant, kept as an alias for existing callers.
 examples-qpack *args:
-    @python3 scripts/examples_qpack.py {{args}}
+    @python3 scripts/examples_pendant.py {{args}}
 
 # Verify the standalone installer using private release fixtures.
 installer-check:
@@ -97,3 +102,7 @@ repository-pendant-tests:
 # Regenerate capability interfaces and fail on declaration drift.
 interface-tools *args:
     uv run --frozen --python 3.11 --group review python scripts/interface_tools.py {{args}}
+
+# Missing credentials report every question; --require-run enforces live acceptance.
+interface-discovery *args:
+    uv run --frozen --python 3.11 --group review python scripts/interface_discovery.py {{args}}

@@ -341,7 +341,7 @@ def prior_collection_count(export_ent: str) -> int:
         # The collections live in the plane this producer writes; ROOT would
         # always answer 0 and the shrink guard would never fire.
         rows = planes._post("/query", {"query": q, "graph": planes.plane_for(SOURCE_KIND)},
-                            client="camayoc-ingress").get("rows", [])
+                            client="camayoc-ingress", operation="reconcile").get("rows", [])
     except planes.PlaneError as e:
         raise GateUnknown(f"prior count unavailable: {e}") from e
     if len(rows) != 1:

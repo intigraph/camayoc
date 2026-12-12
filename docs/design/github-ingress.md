@@ -401,16 +401,35 @@ first producer.
    sources x 8 rows (100,000 active rows; 7 values identical 12,500 times),
    which hit the post-state verify cap behind aegis-ov41. The drain now keeps
    the digest of the repository node it last saw WRITTEN (spool table
-   `repo_assertions`) and leaves the node out of any episode whose repository
-   content matches that digest. The edges still name the repository by IRI. A
-   change to any repository value asserts it again. A failed write records
-   nothing. If the store refuses a body that was sent without the repository
-   node (for example a rebuilt store where `sh:class aegis:GitHubRepository`
-   no longer resolves), the drain forgets the digest and retries with the full
-   node, so only a full body's refusal is quarantined as permanent. Because of
-   this, a resend can differ from a lost first attempt only by that node.
-   After a deploy, each repository is asserted once more (the spool starts
-   with no digests). From then on its row count stays flat.
+   `repo_assertions`) and omits the repository from `nodes` when its content
+   matches that digest. Its `inGitHubRepository` edges retain the same local
+   name, which Quipu resolves to the existing repository IRI. Even a minimal
+   typed identity stub causes per-episode `prov:wasGeneratedBy` rows, so no
+   repository stub is sent. A change to any repository value includes the full
+   node again. The edge shapes require `sh:IRI` rather than episode-local
+   `sh:class`; full repository nodes retain their required identity checks.
+   This deliberately leaves existing-target class identity to the deterministic
+   mapper and stored repository, rather than asserting it each delivery.
+   Install the updated GitHub shapes before the producer pin. Old shapes refuse
+   reference-only bodies, causing full-node retries and continued row growth.
+   A failed write records nothing. If the store refuses an
+   edge-only reference (for example after a store rebuild), the drain forgets
+   the digest and retries with the full node; only a full body's refusal is
+   quarantined as permanent. Attempts after a failed write remain
+   self-contained across restart. A fresh spool or explicit digest reset causes
+   a full assertion. Deployments retaining the spool retain `repo_assertions`.
+   The disposable HTTP/SQLite regression checks that eight unchanged
+   deliveries leave all eight initial repository rows unchanged, including
+   provenance, while activity and subject edges resolve to the original IRI.
+
+   **Deployment acceptance remains separate from source validation.** Harding
+   owns the goldblum automation server's camayoc pin bump and normal install.
+   After merge and install, record the serving source identity and compare
+   exact repository-node active rows and distinct predicate/value counts in
+   the operational graph across 30 minutes of naturally flowing deliveries.
+   The unchanged repository's row count must stay flat. Roll back through the
+   normal pin path if reference-only deliveries fail; do not replay deliveries
+   or retract historical provenance as part of this change.
 
    **Retracting the existing duplicates is a separate, reviewed, one-way step.
    It is planned here and not run.**
@@ -560,3 +579,61 @@ deployment change; source support alone does not establish monitoring coverage.
 The 14-day settled-row floor is independent of the two-day in-memory signed-body
 replay cache. Longer operator retention remains effective. Historical purged
 deliveries are not reconstructed, and deploying this source never replays rows.
+
+### Bounded drain passes and pending-state coalescing (aegis-7ah)
+
+`drain`, integrated `serve`, and `poll` accept `--batch-limit` (default 50,
+range 1 through 10000). This limits due deliveries examined per pass; it does
+not promise a wall-clock duration or increase concurrent writes.
+
+Before writing, a pass may mark an unattempted pending workflow/check state
+`superseded` if a strictly newer validated event in that same bounded batch
+has the same repository, event type, node, name, URL, head SHA and explicit
+positive run attempt. The original row and redacted body remain unchanged;
+its reason names the retained replacement delivery. Terminal states always
+remain queued. Equal/missing timestamps, missing check attempts, retries
+(possibly already applied), hydration, foreign repositories and unrelated
+kinds are never coalesced. Events outside the batch are not searched.
+
+This supports one drain writer with a concurrently appending receiver, not
+multiple drain processes. Settlement is transactional and rechecks pending
+state/attempts. A failed terminal write remains retryable across restart.
+Normal investigation retention still applies; coalescing itself deletes no
+rows and does not rewrite the independent recruitment inbox.
+
+### Batched writes: measured throughput
+
+Since #349 the `Writer` advertises `batch = True`, so one drain pass merges
+up to `--batch-limit` compatible deliveries into one `/episode` write.
+Settlement stays per delivery. A refused batch is split in half until the
+refused delivery is isolated, and only that delivery is quarantined. An
+indeterminate failure retries every delivery in the batch. Deliveries with
+conflicting node representations, or with the same activity key, go in
+separate writes.
+
+The deliveries per write adapt to the store. The Quipu client gives up
+reading after 15 s, and that timeout is indeterminate, so a merged body slower
+than 15 s used to retry the same oversized batch on every pass and the drain
+made no progress. Now an indeterminate failure of a multi-delivery write
+halves the write size, persisted as `drain_batch_size` in spool state. Each
+pass without an indeterminate failure doubles it back toward `--batch-limit`.
+Rows per pass stay bounded by `--batch-limit`; only the size of each write
+shrinks.
+
+Lab measurement (2026-12-07; `tests/benchmark_github_ingress.py`, 200
+deliveries, quipu-server 0.19.14, SHACL validation on, embedding off,
+read-back confirms 200 activities each run):
+
+| batch limit | writes | seconds | writes/s | deliveries/h |
+|---|---|---|---|---|
+| 1 | 200 | 7.13 | 28.1 | 101,003 |
+| 50 | 4 | 2.60 | 1.5 | 276,581 |
+
+The lab store answers a write in about 35 ms. Production was measured at
+about 5 s per write, which caps an unbatched drain near 700 deliveries/h,
+below the 1,736/h peak inflow. In production the per-write cost dominates, so
+a batch of 50 should cut writes by 50× and raise the ceiling to about 35,000
+deliveries/h if each write stays near 5 s. That is a projection, not a
+measurement; a larger body can make each write slower. These gains apply only
+to a drain running source that includes #349. A drain pinned to an earlier
+revision still writes one delivery per write.

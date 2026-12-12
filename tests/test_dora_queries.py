@@ -30,6 +30,7 @@ spec.loader.exec_module(ingest)
 REPO = "example/example-svc"
 STAGING = "urn:quipu:import:staging:example"
 NO_DATA = "urn:quipu:import:staging:none"
+BASE_NS = "http://aegis.gastown.local/ontology/"
 WINDOW = {"repository": REPO, "start": "2026-10-14T00:00:00Z", "end": "2026-10-15T00:00:00Z",
           "changeNow": "https://camayoc.local/window/change/2026-10",
           "changePrev": "https://camayoc.local/window/change/2026-09",
@@ -113,13 +114,14 @@ class DoraQueries(unittest.TestCase):
         for n, body in enumerate(bodies):
             path = Path(cls.tmp.name) / f"{n:02d}.json"
             path.write_text(json.dumps(body))
-            subprocess.run([str(QUIPU), "episode", str(path), "--db", cls.db],
+            subprocess.run([str(QUIPU), "episode", str(path), "--db", cls.db,
+                            "--base-ns", BASE_NS],
                            check=True, capture_output=True, text=True)
         # The staged correction: includesCommit for #4's merge on the window-graph
         # deployment, loaded into the staging graph only.
         node = ingest.episode_for(EVENTS[-1], actor="tester")["nodes"][0]["name"]
-        nt = (f"<http://aegis.gastown.local/ontology/{node}> "
-              f"<http://aegis.gastown.local/ontology/includesCommit> \"{sha(4)}\" .\n").encode()
+        nt = (f"<{BASE_NS}{node}> "
+              f"<{BASE_NS}includesCommit> \"{sha(4)}\" .\n").encode()
         ntfile = Path(cls.tmp.name) / "staged.nt"
         ntfile.write_bytes(nt)
         subprocess.run([str(QUIPU), "ingest", str(ntfile), "--graph", STAGING, "--timestamp",

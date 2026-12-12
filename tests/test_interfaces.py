@@ -97,16 +97,8 @@ class InterfaceTests(unittest.TestCase):
             for question in command['questions']:
                 with self.subTest(command=command['name'], question=question['question']):
                     if question['kind'] == 'discovery':
-                        if not os.environ.get('TYPESAFE_API_KEY'):
-                            print('NOT RUN discovery: '+question['question']+' (TYPESAFE_API_KEY unavailable)')
-                        else:
-                            import competency, jev
-                            suite = [competency.Question(c['name'], n, c['summary'], 'interfaces', 'interfaces/job.toml', 1)
-                                     for n, c in enumerate(interfaces.definitions()['job']['commands'], 1)]
-                            verdict = competency.map_question(question['question'], suite, competency.JevScorer(jev.JevClient()))
-                            print('RUN discovery: '+question['question']+' '+json.dumps(verdict))
-                            self.assertEqual(question['routes'], verdict['competency_id'])
-                            self.assertGreaterEqual(verdict['confidence'], 0.75)
+                        # All domains run through test_interface_discovery, outside
+                        # this fixture's synthetic HOME and local-store lifecycle.
                         continue
                     self.reset()
                     if question.get('fixture'):

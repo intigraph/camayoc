@@ -10,6 +10,7 @@ import re
 import secrets
 import sqlite3
 import time
+from dataclasses import dataclass
 import urllib.request
 import seed_change_custody as custody
 import seed_metadata_projection as projection
@@ -494,6 +495,12 @@ def envelope_witness(witness,request):
 #: removed from custody, nothing projected (aegis-j3q2).
 ARCHIVED='archived'
 
+
+@dataclass(frozen=True)
+class MovedVerified:
+    version: int
+
+
 #: Requests one new write needs after its effect is durably prepared: the /knot
 #: write and verify()'s two read-backs (aegis-4feg). Keep this equal to 1 plus
 #: verify()'s request count; if verify() grows, raise it with it (a shortfall
@@ -520,6 +527,8 @@ def deliver(reader,journal,call,pending,*,plane,actor,wrote,completion=False,wit
     is lost is still counted. None means an absent effect was released, not
     verified; its fresh write waits for the next normal tick's request budget.
     ARCHIVED means a never-verified seed was proven archived and dropped.
+    MovedVerified means a matching closed move and retained projection were
+    proved without preparing or sending an effect.
     """
     item,tx,stored=pending
     journal.mark_attempt(item,time.time())
@@ -541,32 +550,32 @@ def deliver(reader,journal,call,pending,*,plane,actor,wrote,completion=False,wit
     # Reader's own request gets the same total budget accounting.
     previous=journal.db.execute('SELECT version FROM verified WHERE id=?',(item,)).fetchone()
     source=native.Reader(call,reader.board)
+    moved = False
     try:
         canonical=source.get(item)
     except native.NativeMissing:
-        # A complete empty live read is not absence. Only a POSITIVE archive
-        # proof (sattler, aegis-j3q2) resolves a never-verified candidate, and
-        # only when no projection of it exists anywhere (never-verified is not
-        # never-projected), so dropping it can leave no orphan. No write. Any
-        # other NativeUnknown, a verified seed or any doubt stays UNKNOWN.
-        if previous is not None or not source.archived(item):
-            raise
-        if prove_absent(call,item):
-            journal.drop_archived(item,tx)
-            return ARCHIVED
-        # Archived but ALREADY PROJECTED, never verified (aegis-j3q2,
-        # we0zuubl1): an earlier effect landed a now-stale version whose
-        # verification was never recorded. Dropping would orphan a projection
-        # that claims the seed is still open; retracting it would delete data.
-        # The archive holds the seed's final immutable record, so project THAT
-        # through the normal path below (version check, pending custody,
-        # read-back). Any doubt in the archive read stays NativeUnknown.
-        canonical=source.get_archived(item)
+        canonical = source.get_moved(item)
+        if canonical is not None:
+            # A move is not a new version or an invitation to rebuild metadata.
+            # Only an exact already-verified projection can discharge this row.
+            if previous is None or canonical.version != previous[0]:
+                raise custody.CustodyUnknown('moved operation has no matching verified version')
+            moved = True
+        else:
+            canonical = None
+        if canonical is None:
+            canonical = archived_source(source, previous, call, journal, item, tx)
+            if canonical == ARCHIVED:
+                return ARCHIVED
     if previous and canonical.version<previous[0]:
         raise custody.CustodyUnknown('native source version regressed')
     request=projection.body(canonical,plane=plane,actor=actor)
     description=projection.description(canonical)
     envelope={'request':request,'version':canonical.version,'description':description}
+    if moved:
+        if diagnostics is not None:
+            diagnostics['move'] = {'destination_graph':source.board.operations_graph,
+                                   'projection':'retained-exact-snapshot'}
     if completion:
         envelope['write_id']=secrets.token_hex(32)
     envelope_witness(witness,request)
@@ -574,6 +583,9 @@ def deliver(reader,journal,call,pending,*,plane,actor,wrote,completion=False,wit
         if witness is not None:witness['branch']='same-version'
         if not verify_fused(call,envelope,item,diagnostics=diagnostics):
             raise custody.CustodyUnknown('same native version lost projection; no automatic repair/replay')
+        if moved:
+            journal.acknowledge_moved(item,tx,envelope['version'])
+            return MovedVerified(envelope['version'])
         journal.prepare(item,tx,envelope)
     else:
         if witness is not None:witness['branch']='new-write'
@@ -587,7 +599,7 @@ def deliver(reader,journal,call,pending,*,plane,actor,wrote,completion=False,wit
             try:
                 response=call('/knot',request,**({'write_id':envelope['write_id']} if completion else {}))
             finally:
-                # aegis-xdvg.5: an upper bound on the send, for worker-gone proofs.
+                # An upper bound on the send, for worker-gone proofs.
                 if completion:journal.record_send_ended(item,envelope['write_id'],time.time())
         except (OSError,RuntimeError) as exc:
             if not completion or not response_lost(exc):
@@ -603,6 +615,18 @@ def deliver(reader,journal,call,pending,*,plane,actor,wrote,completion=False,wit
             raise custody.CustodyUnknown('projection effect not readable; preserve exact pending effect')
     journal.acknowledge(item,tx,envelope['version'])
     return envelope['version']
+
+
+def archived_source(source, previous, call, journal, item, tx):
+    """Existing archive-only disposition; operations-log proof never weakens it."""
+    if previous is not None or not source.archived(item):
+        raise native.NativeMissing('native record missing from the live board graph')
+    if prove_absent(call,item):
+        journal.drop_archived(item,tx)
+        return ARCHIVED
+    # Never-verified is not never-projected. Preserve the existing archive
+    # delivery path for its final immutable record; no orphan/drop or repair.
+    return source.get_archived(item)
 
 
 def tick(reader,journal,post,*,changes,plane,actor,clock=time.monotonic,
@@ -637,7 +661,7 @@ def tick(reader,journal,post,*,changes,plane,actor,clock=time.monotonic,
             # The request whose answer a doubt rests on: for a failed custody
             # read-back this is the read-back itself (aegis-wu1s9ti4d).
             last={'endpoint':args[0] if args else '/changes','seconds':round(elapsed,3)}
-    receipt={'status':'UNKNOWN','writes':0,'requests':0,'verified':0}
+    receipt={'status':'UNKNOWN','writes':0,'requests':0,'verified':0,'moved_verified':0}
     def reset_witness():
         receipt['envelope_witness']={'schema':'native-envelope-witness-v1',
             'body_encoding':'planes-json-sort-keys-v1','graph':'UNKNOWN',
@@ -647,6 +671,7 @@ def tick(reader,journal,post,*,changes,plane,actor,clock=time.monotonic,
     # graph: an empty valid page, or one read through the watermark.
     caught_up=False
     try:
+        receipt['indeterminate']=journal.prepared_count()
         pending=journal.next()
         feed_error=None
         backlog=journal.backlog_count()
@@ -720,6 +745,7 @@ def tick(reader,journal,post,*,changes,plane,actor,clock=time.monotonic,
             receipt.pop('control',None)
             receipt.pop('fused_control',None)
             receipt.pop('completion_disposition',None)
+            receipt.pop('move',None)
             reset_witness()
             last=None
             # Diagnostic validation must not alter delivery or custody decisions.
@@ -737,7 +763,10 @@ def tick(reader,journal,post,*,changes,plane,actor,clock=time.monotonic,
                 # next tick. Earlier items this tick stay acknowledged.
                 receipt.update(status='OK',deferred=receipt.get('deferred',0)+1)
                 break
-            if version == ARCHIVED:
+            if isinstance(version, MovedVerified):
+                receipt.update(status='OK',verified=receipt['verified']+1,
+                               moved_verified=receipt['moved_verified']+1,item=pending[0],version=version.version)
+            elif version == ARCHIVED:
                 receipt.update(status='OK',archived=receipt.get('archived',0)+1)
             elif version is None:
                 receipt.update(status='OK',reconciled=receipt.get('reconciled',0)+1)
@@ -774,4 +803,8 @@ def tick(reader,journal,post,*,changes,plane,actor,clock=time.monotonic,
     receipt['slowest_read']=round(slowest,3)
     receipt.update(requests=requests,writes=writes,cursor=journal.cursor,
                    backlog=journal.backlog_count(),retired_effects=journal.retired_count())
+    try:
+        receipt['indeterminate']=journal.prepared_count()
+    except (sqlite3.Error,custody.CustodyUnknown) as exc:
+        receipt.update(status='UNKNOWN',indeterminate=-1,custody_error=type(exc).__name__)
     return receipt

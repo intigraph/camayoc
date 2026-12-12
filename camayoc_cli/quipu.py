@@ -18,9 +18,11 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from . import routing
+
 DEFAULT_SERVER = "http://localhost:3030"
 ROOT_GRAPH = "urn:quipu:graph:root"
-READ_PATHS = {"/query", "/ask", "/resolve", "/health"}
+READ_PATHS = {"/query", "/ask", "/resolve", "/health", "/search"}
 _UNSAFE = re.compile(r"[^\x21-\x7e ]")
 
 
@@ -137,11 +139,15 @@ class Client:
 
     def _request_once(self, path: str, body: dict | None = None, timeout: float | None = None) -> dict:
         headers = {"Content-Type": "application/json", "X-Quipu-Client": "camayoc-cy", **provenance_headers(self.provenance_env)}
-        bearer = token()
+        try:
+            endpoint, reference = routing.destination(self.base, path, body)
+            bearer = routing.credential(reference) if reference else token()
+        except routing.RoutingError as exc:
+            raise QuipuError(str(exc)) from None
         if bearer:
             headers["Authorization"] = f"Bearer {bearer}"
         data = None if body is None else json.dumps(body).encode()
-        req = urllib.request.Request(self.base + path, data=data, headers=headers,
+        req = urllib.request.Request(endpoint + path, data=data, headers=headers,
                                      method="GET" if body is None else "POST")
         request_timeout = timeout or self.timeout
         if self.deadline is not None:
@@ -196,6 +202,9 @@ class Client:
     def ask(self, name: str, params: dict) -> dict:
         return self._request("/ask", {"name": name, "params": params})
 
+    def search(self, query: str, **scope) -> dict:
+        return self._request("/search", {"query": query, "mode": "hybrid", **scope})
+
     def resolve(self, name: str, top_k: int = 3) -> list[dict]:
         try:
             return self._request("/resolve", {"name": name, "top_k": top_k}).get("candidates", [])
@@ -209,13 +218,36 @@ class Client:
         out = self._request("/knot", body)
         if out.get("conforms") is False:
             issues = out.get("issues") or []
-            messages = []
-            for issue in issues:
-                msg = issue.get("message") or f"{issue.get('path')} violates {issue.get('component')}"
-                if msg not in messages:
-                    messages.append(msg)
-            raise Refused(messages or ["Not recorded: the store refused the write."], issues)
+            raise Refused(refusal_lines(issues) or ["Not recorded: the store refused the write."], issues)
         return out
+
+
+def refusal_lines(issues: list[dict]) -> list[str]:
+    """One line per refusing constraint, naming its property; warnings last.
+
+    A store answers a refused write with every result, violations and warnings
+    alike. Only violations refuse. Two violations often share one generic
+    message ("MinCount(1) not satisfied"), so a line whose message does not
+    name its property gets the property path appended, and a warning is
+    labelled so it is not read as the cause.
+    """
+    refusing = [i for i in issues if str(i.get("severity", "Violation")) != "Warning"]
+    lines: list[str] = []
+    for issue in refusing or issues:
+        path = issue.get("path")
+        msg = issue.get("message") or f"violates {issue.get('component')}"
+        # A shape's own message that already names the property stays as written.
+        local = re.split(r"[#/]", str(path or ""))[-1].lower()
+        line = f"{msg} ({path})" if local and local not in msg.lower() else msg
+        if line not in lines:
+            lines.append(line)
+    if refusing:
+        for issue in issues:
+            if issue not in refusing and issue.get("message"):
+                line = f"warning, not the cause of the refusal: {issue['message']}"
+                if line not in lines:
+                    lines.append(line)
+    return lines
 
 
 def value(cell):

@@ -42,7 +42,37 @@ class Outcome:
 
 
 def ns() -> str:
+    """The vocabulary namespace (types and predicates)."""
     return definitions.load()["namespace"]
+
+
+ENV_INSTANCE_BASE = "CAMAYOC_INSTANCE_BASE"
+
+
+def instance_base() -> str:
+    """Base for new memory subject IRIs (versions, keys, topics, captures).
+
+    Defaults to the vocabulary namespace, so an unconfigured deployment mints
+    exactly what it did before. A deployment moving its records off that
+    namespace sets CAMAYOC_INSTANCE_BASE to an absolute IRI ending in '/' or '#'.
+    """
+    raw = os.environ.get(ENV_INSTANCE_BASE, "").strip()
+    if not raw:
+        return ns()
+    if not _IRI.match(raw) or not raw.endswith(("/", "#")):
+        raise BadInput(raw)
+    return raw
+
+
+def instance_bases() -> list[str]:
+    """The configured base first, then the legacy one, for reads of old records."""
+    base = instance_base()
+    return [base] if base == ns() else [base, ns()]
+
+
+def legacy_subject(iri: str) -> bool:
+    """A new memory subject in the legacy namespace while another base is configured."""
+    return instance_base() != ns() and iri.startswith(ns() + "mem/")
 
 
 def now() -> _dt.datetime:
@@ -207,6 +237,32 @@ def entity_exists(client: quipu.Client, iri: str) -> bool:
     return bool(rows)
 
 
+def directive_traceability(client: quipu.Client, args: dict) -> list[str]:
+    """Verify links against trusted typed records; never invent a policy."""
+    graphs = [quipu.ROOT_GRAPH, planes.plane_for("declared")]
+    dataset = " ".join(f"FROM {iri_ref(g)}" for g in dict.fromkeys(graphs))
+    a = ns()
+    for name, target in (("trackedBy", "WorkItem"), ("governedBy", "Policy")):
+        for raw in _values(args.get(name)):
+            iri = to_iri(raw)
+            rows = client.query(f"SELECT ?target {dataset} WHERE {{ "
+                                f"BIND({iri_ref(iri)} AS ?target) "
+                                f"?target a <{a}{target}> }} LIMIT 1")
+            if not rows:
+                return [f"Not recorded: --{'tracked-by' if name == 'trackedBy' else 'governed-by'} "
+                        f"must reference an existing typed {target} in the trusted graph."]
+    if args.get("trackedBy") and not args.get("governedBy"):
+        rows = client.query(f"SELECT DISTINCT ?policy {dataset} WHERE {{ "
+                            f"?policy a <{a}Policy> . FILTER(isIRI(?policy)) }} "
+                            "ORDER BY ?policy LIMIT 2")
+        if len(rows) == 1:
+            args["governedBy"] = quipu.value(rows[0]["policy"])
+        elif not args.get("traceabilityDueAt"):
+            return ["Not recorded: no unique Policy; provide --governed-by or an explicit "
+                    "--traceability-due-at for deferred traceability."]
+    return []
+
+
 def nearest(client: quipu.Client, name: str) -> list[str]:
     return [local_name(c["iri"]) for c in client.resolve(name, 3) if c.get("iri")][:3]
 
@@ -286,12 +342,17 @@ def record(entity_name: str, args: dict, *, supersede: str | None = None, flags:
     if problems:
         return Outcome(2, problems + [example_line(entity)])
     client = client or quipu.Client()
+    args = dict(args)
     by_name = {f["name"]: f for f in entity["fields"]}
 
     # Resolve IRI-valued fields and topics (§2.1). Unknown key parts refuse.
     resolved: dict[str, list[str]] = {}
     unknown = []
     try:
+        if entity_name == "directive":
+            problems = directive_traceability(client, args)
+            if problems:
+                return Outcome(2, problems)
         for f in entity["fields"]:
             vals = _values(args.get(f["name"]))
             if not vals:
@@ -342,13 +403,16 @@ def record(entity_name: str, args: dict, *, supersede: str | None = None, flags:
 
         a = ns()
         key_parts = [local_name(resolved[k][0]) for k in entity["key"]]
-        key = f"{a}mem/{entity_name}/" + "/".join(key_parts)
+        key_path = f"mem/{entity_name}/" + "/".join(key_parts)
+        key = instance_base() + key_path
         t = now()
         version = f"{key}/{t.strftime('%Y%m%dT%H%M%SZ')}"
         canonical = json.dumps({k: resolved[k] for k in sorted(resolved)}, sort_keys=True, ensure_ascii=False)
         content_hash = "sha256:" + hashlib.sha256(canonical.encode()).hexdigest()
 
-        current = current_versions(client, entity, key)
+        current = [row for base in instance_bases()
+                   for row in current_versions(client, entity, base + key_path)]
+        current.sort(key=lambda row: local_name(row["iri"]), reverse=True)  # newest version stamp first
         old = current[0] if current else None
         # Repair first: more than one current version on a key means an earlier
         # supersededBy back-link never landed (review of #183). Every older one
@@ -404,6 +468,8 @@ def record(entity_name: str, args: dict, *, supersede: str | None = None, flags:
                               if f.get("datatype") == "xsd:dateTime" else "")
                     for v in resolved[name]]
             triples.append(f"{pred} {', '.join(objs)}")
+        if legacy_subject(version) or legacy_subject(key):
+            raise BadInput(version)
         turtle = f"{iri_ref(version)}\n    " + " ;\n    ".join(triples) + " .\n"
         graph = planes.plane_for(source_kind)
         if dry_run:
@@ -647,8 +713,10 @@ def add_topic(name: str, aliases: list[str], client: quipu.Client | None = None,
         return Outcome(2, problems)
     client = client or quipu.Client()
     a = ns()
-    iri = f"{a}{TOPIC_NS}{s}"
-    if find_topic(client, s) == iri and not aliases:
+    existing = find_topic(client, s)
+    # Reuse a topic registered under any base, so a base change never forks it.
+    iri = existing if existing in [b + TOPIC_NS + s for b in instance_bases()] else instance_base() + TOPIC_NS + s
+    if existing == iri and not aliases:
         return Outcome(0, [f"unchanged {iri}"], {"iri": iri, "status": "unchanged"})
     triples = [f"a <{a}MemoryTopic>", f"<http://www.w3.org/2000/01/rdf-schema#label> {lit(s)}"]
     alias_vals = [x for x in aliases if slug(x) and x != s]
@@ -680,16 +748,35 @@ def render(template: str, params: list[dict], values: dict) -> str:
 
 
 def recall(entity_name: str, filters: dict, *, history: str | None = None,
-           client: quipu.Client | None = None) -> Outcome:
+           client: quipu.Client | None = None, query: str | None = None,
+           limit: int | None = None) -> Outcome:
     try:
-        return _recall(entity_name, filters, history=history, client=client)
+        if limit is not None and limit < 1:
+            return Outcome(2, ["Not recalled: limit must be positive."])
+        if query is not None:
+            return _search_memory(entity_name, query, filters, history, limit, client or quipu.Client(timeout=60.0))
+        if entity_name == "all":
+            return Outcome(2, ["Not recalled: supply a text query to search all memory entities."])
+        return _recall(entity_name, filters, history=history, client=client, limit=limit)
     except BadInput as exc:
         return Outcome(2, [f"Not recalled: {_shown(exc.args[0] if exc.args else '')} is not an entity IRI, "
                            "local name or key path."])
 
 
+def _ask(client: quipu.Client, query: dict, values: dict) -> list:
+    try:
+        result = client.ask(query["name"], values)
+        if result.get("truncated"):
+            raise quipu.QuipuError(f"Recall truncated: {result.get('count', len(result.get('rows', [])))} returned matches; narrow the filters or give --limit")
+        return result.get("rows", [])
+    except quipu.QuipuError as exc:
+        if isinstance(exc, quipu.Unreachable) or "unknown" not in str(exc).lower() and "not found" not in str(exc).lower():
+            raise
+        return client.query(render(query["template"], query["params"], values), require_complete=True)
+
+
 def _recall(entity_name: str, filters: dict, *, history: str | None = None,
-            client: quipu.Client | None = None) -> Outcome:
+            client: quipu.Client | None = None, limit: int | None = None) -> Outcome:
     defs = definitions.load()
     entity = defs["entities"][entity_name]
     queries = entity["recall"]
@@ -713,7 +800,7 @@ def _recall(entity_name: str, filters: dict, *, history: str | None = None,
                 parts = [x for x in h.strip("/").split("/")]
                 if not parts or not all(_LOCAL.match(x) for x in parts):
                     raise BadInput(h)
-                values[name] = f"{ns()}mem/{entity_name}/{'/'.join(parts)}"
+                values[name] = f"{instance_base()}mem/{entity_name}/{'/'.join(parts)}"
         elif name == "now":
             values[name] = iso(t)
         elif name == "fresh_since":
@@ -734,16 +821,29 @@ def _recall(entity_name: str, filters: dict, *, history: str | None = None,
             else:
                 values[name] = raw
     client = client or quipu.Client()
-    try:
-        answer = client.ask(query["name"], values)
-        rows = answer.get("rows", [])
-    except quipu.QuipuError as exc:
-        if isinstance(exc, quipu.Unreachable) or "unknown" not in str(exc).lower() and "not found" not in str(exc).lower():
-            raise
-        rows = client.query(render(query["template"], query["params"], values))
-    rows = [{k: quipu.value(v) for k, v in r.items()} for r in rows]
-    overflow = len(rows) > 50
-    rows = rows[:50]
+    # A key path names one record whichever base it was minted under: read every
+    # base so a configured instance base still returns pre-change history.
+    variants = [values]
+    key = values.get("key", "")
+    if history and key.startswith(instance_base()) and len(instance_bases()) > 1:
+        path = key[len(instance_base()):]
+        variants = [{**values, "key": base + path} for base in instance_bases()]
+    if limit is not None:
+        query = {**query, "template": query["template"].replace("LIMIT 51", f"LIMIT {limit + 1}")}
+    rows, seen = [], set()
+    for vals in variants:
+        for r in (client.query(render(query["template"], query["params"], vals))
+                  if limit is not None else _ask(client, query, vals)):
+            r = {k: quipu.value(v) for k, v in r.items()}
+            if r.get("iri") not in seen:
+                seen.add(r.get("iri"))
+                rows.append(r)
+    if len(variants) > 1:
+        rows.sort(key=lambda r: r.get("recordedAt", ""), reverse=True)
+    cap = limit if limit is not None else 50
+    overflow = len(rows) > cap
+    count = len(rows)
+    rows = rows[:cap]
     lines = []
     for r in rows:
         date = r.get("recordedAt", "")[:10]
@@ -751,6 +851,56 @@ def _recall(entity_name: str, filters: dict, *, history: str | None = None,
         lines.append(f"[{r.get('kind', entity_name)}] {text} ({r.get('sourceKind', '')}, {date}) {r.get('iri', '')}")
     if not rows:
         lines.append(f"no current {entity_name} records match")
-    if overflow:
-        lines.append("more than 50 matches; narrow the filters")
-    return Outcome(0, lines, {"query": query["name"], "rows": rows, "overflow": overflow})
+    warning = f"Recall truncated: at least {count} matches; showing {len(rows)}. Narrow the query or give --limit."
+    return Outcome(1 if overflow and limit is None else 0, lines,
+                   {"query": query["name"], "rows": rows, "overflow": overflow, "warning": warning})
+
+
+def _search_memory(entity_name, text, filters, history, limit, client):
+    """Search indexed memory text, scoped by registered planes and memory type."""
+    if history or any(v for v in filters.values()):
+        return Outcome(2, ["Not recalled: text search cannot be combined with history or field filters."])
+    if not text.strip():
+        return Outcome(2, ["Not recalled: query must not be empty."])
+    entities = definitions.load()["entities"]
+    names = list(entities) if entity_name == "all" else [entity_name]
+    cap = limit if limit is not None else 50
+    rows, seen, truncated = [], set(), False
+    scopes, missing = [], []
+    partial = False
+    for name in names:
+        result = client.search(text, entity_type=to_iri(entities[name]["class"]), limit=cap + 1)
+        if not isinstance(result.get("results"), list):
+            raise quipu.QuipuError("search response has no results; recall completeness unknown")
+        scope = result.get("search_scope", {})
+        scopes.append(scope)
+        partial = partial or bool(result.get("partial")) or bool(scope.get("partial")) or scope.get("status") == "partial"
+        for shard in scope.get("shards", []):
+            if shard.get("status") not in ("ok", "complete"):
+                missing.append(shard)
+        truncated = truncated or bool(result.get("truncated")) or bool(result.get("has_more"))
+        for row in result["results"]:
+            iri = row.get("entity")
+            if iri and iri not in seen:
+                seen.add(iri)
+                rows.append({**row, "iri": iri, "kind": name})
+    rows.sort(key=lambda r: r.get("score", 0), reverse=True)
+    count = len(rows)
+    overflow = truncated or count > cap
+    rows = rows[:cap]
+    warning = f"Recall truncated: at least {count} matches; showing {len(rows)}. Narrow the query or give --limit."
+    lines = [f"[{r['kind']}] {r.get('text', '')} {r['iri']}" for r in rows]
+    if not rows:
+        lines = ["no indexed memory records match (search coverage is bounded)"]
+    for scope in scopes:
+        for shard in scope.get("shards", []):
+            lines.append("graph store: " + json.dumps(shard, sort_keys=True))
+    partial = partial or bool(missing)
+    if partial:
+        warning = "Recall partial: missing graph stores: " + ", ".join(
+            str(s.get("store", s.get("store_alias", s.get("alias", "unknown")))) + " (" + str(s.get("graph", "unknown")) + ")"
+            for s in missing) + (" (coverage incomplete)" if not missing else "") + ("; " + warning if overflow else "")
+        lines.append(warning)
+    return Outcome(1 if partial or (overflow and limit is None) else 0, lines,
+                   {"query": text, "rows": rows, "overflow": overflow, "warning": warning,
+                    "partial": partial, "search_scope": scopes})

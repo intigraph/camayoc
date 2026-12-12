@@ -272,8 +272,8 @@ rendered samples; recognition does not itself emit prices or establish a scrape.
 
 ## Bounded WorkItem reader
 
-Status: reader source only; administrator admission, consumer wiring and live
-acceptance remain separate gates.
+Status: shared reader and administrator-granted read scope implemented;
+consumer installation, activation and live acceptance remain separate gates.
 
 `python3 scripts/read_work_cost.py ITEM` reads existing canonical WorkItem and
 UsageRecord facts. It does not parse another transcript, publish a snapshot,
@@ -292,11 +292,25 @@ components remain null; they are never filled with zero. Records retain session,
 model and harness, with rolled-up token counts for this published subset.
 
 Successful reads say PARTIAL: neither the absence of unattributed usage nor
-lifetime coverage can be established from an item-scoped query. USD remains null
-because observed token facts do not supply the complete pricing modifiers or an
-independent account allocation. This is a consumer seam for Seeds and Rikuy;
-those consumers and administrator activation are not enabled by this source
-change. Rollback disables the environment opt-in and retains all existing facts.
+lifetime coverage can be established from an item-scoped query. The shared JSON
+contract includes per-session token summaries for Seeds and Rikuy. The authority
+file admits this reader with exactly the publisher's read-only records scope,
+following the administrator ruling of 2026-12-04. The environment opt-in remains
+required. Rollback disables that opt-in and retains all existing facts.
+
+Observed `usd` remains null. A separate `estimated_cost` object projects the
+versioned published list prices in `data/model-prices.json` and labels every
+result `estimated`. It carries the catalogue digest, retrieval date, per-record
+estimates, complete total or known subtotal, and explicit assumptions: standard
+service tier, standard speed, global region and base short-context rates. Whole
+session counters cannot establish individual prompt lengths; this baseline
+therefore does not apply long-context premiums to an entire session. It is an
+API-equivalent comparison under stated assumptions, never an observed bill.
+Unknown models, missing categories, unsupported providers, expired promotions
+and nonzero cache writes without lifetime evidence remain unpriced. A catalogue
+failure preserves observed token results. Plan allocation stays null until an
+independently measured account window is supplied. Consumer installation and
+activation are separate from this shared source contract.
 
 This first slice covers the legacy whole-session publisher's static observed
 graph only. Generation-owned sessions live in separately selected generation
@@ -306,3 +320,77 @@ fall back to retired generations or treat missing generation coverage as zero.
 Its output states the legacy publication profile and UNKNOWN generation
 coverage explicitly. Cross-profile aggregation remains a consumer integration
 step, using that existing generation validator.
+
+## Stored cost query plane selection
+
+Q16–Q21 and `camayoc_work_item_usage_records` compose the explicit `records`
+plane with `urn:quipu:graph:root` for session, work-item and decision metadata.
+Other named planes, including inferred records, are excluded. The merged
+dataset also retains legacy root usage without counting identical triples twice.
+An item or decision without attributed usage still returns no row: UNKNOWN.
+The result columns are unchanged; these totals do not establish complete coverage.
+
+During bootstrap, `scripts/query_manifest.py` supplies the `records` default
+using `planes.plane_for('observed')`, the publisher's routing function.
+`CAMAYOC_PLANE_NS` therefore selects the same namespace for publishing and
+query registration. Direct manifest loaders must supply `records` explicitly
+or use the resolver before registration. Re-register after changing routing.
+The administrator-maintained `config/plane-authority.json` contains read and
+promotion grants, not plane IRIs; resolving a query default grants no authority
+and does not change that file.
+
+## Per-item spend result contract (v1)
+
+`camayoc_work_item_spend_v1` answers Q16 from the configured observed records
+plane plus legacy ROOT, using the same routing resolver as the other cost
+queries. It excludes inferred and generation graphs. `workitem` is a required
+canonical IRI. Optional `from` and `to` are timezone-qualified ISO-8601 timestamps;
+each defaults to the empty string (unbounded). Nonempty bounds select request
+observation times in the half-open interval `[from, to)`. Callers must validate
+that timestamps are valid and `from < to` when both are supplied.
+
+One `detail` row is returned per `(harness, model)`, plus one `summary` row.
+The `row_kind` discriminator identifies the summary; its dimensions are empty.
+Empty detail dimensions mean unknown, rather than an invented model or harness.
+No attributed requests means **no rows**, which consumers must render as
+unavailable, never zero. A failed, truncated or partial query response is also
+unavailable; consumers must not display an aggregate from an incomplete response.
+
+| Column | Meaning |
+| --- | --- |
+| `row_kind` | `detail` or `summary` |
+| `harness`, `model` | Recorded dimensions; empty means unknown or summary |
+| `input_tokens` | Uncached input, excluding cache reads and writes |
+| `output_tokens` | Output including reasoning where counted by the producer |
+| `cache_read_tokens`, `cache_write_tokens` | Disjoint cache token counts |
+| `attributed_requests` | Requests attributed to this item in the selected window |
+| `unattributed_requests_in_same_sources` | Unassigned requests in the same session sources and window |
+| `window_start`, `window_end` | Supplied bounds, otherwise earliest/latest attributed observation |
+| `status` | `measured` or `partial`, scoped to selected source snapshots |
+
+A token column remains unbound if any contributing request lacks that count;
+known zero remains zero. The source unit is `inSession`. A detail row's source
+set contains sessions contributing that dimension pair; its unattributed count
+includes all unassigned requests in those sessions, regardless of their model.
+Requests assigned to another item are excluded from the unattributed count.
+A session shared by multiple detail groups is counted once in the summary;
+consumers must use the summary rather than sum detail coverage counts.
+Unassigned requests with missing/invalid observation times are conservatively
+included in coverage counts even when bounds are supplied.
+
+`partial` means an unattributed request exists or any contributing source lacks
+an affirmative `usageSourceComplete` assertion. That optional boolean records
+whether a session snapshot was parsed without unreadable, abstained or conflicting
+requests at publication time. The deterministic publisher emits `true` only after
+its existing complete-read gate passes. Legacy snapshots without the assertion
+remain partial. A missing/invalid attributed timestamp also makes its source
+partial; it contributes only to an unbounded query and leaves window endpoints
+unbound if no contributing timestamps are known. Explicit bounds exclude requests
+whose observation times cannot be established.
+
+`measured` proves coverage of this selected published subset, never lifetime
+spend, current transcript freshness, generation completeness or invoice cost.
+No monetary columns are returned in v1. Any future priced extension must cite
+`catalogue_version` from the versioned price catalogue and preserve token facts
+and pricing assumptions separately. This contract stores neither totals nor a
+status judgment; both are computed at read time.

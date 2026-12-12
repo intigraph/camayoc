@@ -710,3 +710,9 @@ aegis:usageModelSource a rdf:Property ;
     rdfs:label "usageModelSource" ;
     rdfs:comment "Field provenance distinguishing declared model from billed model." ;
     rdfs:range xsd:string .
+
+# Q16 source snapshot coverage, not lifetime completeness.
+aegis:usageSourceComplete a rdf:Property ;
+    rdfs:label "usageSourceComplete" ;
+    rdfs:comment "Whether the published session snapshot was parsed without unreadable, abstained or conflicting request records. A fact about that snapshot at publication, never a claim about future requests or lifetime spend. Missing means unknown. (Q16)" ;
+    rdfs:range xsd:boolean .

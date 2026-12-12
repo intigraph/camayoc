@@ -10,9 +10,15 @@ Two halves, deliberately separate:
 
 * `judge` / `discover` READ ONLY. They are the verdict adapter a change-driven
   chaski emitter runs:
-    TRACED    both edges in ROOT or crew/declared (what the conformance
-              instrument counts);
-    PROPOSED  both edges only in crew/inferred, awaiting promotion;
+    TRACED    trackedBy or quechua:aboutWorkItem (ROOT or crew/declared)
+              to a work item in ANY state:
+              an ontology-typed WorkItem, or a seeds board item (schema:Action
+              on the board), addressed by its seeds IRI or its a:<id> alias;
+              or a recorded fate: supersededBy another entity. governedBy is
+              optional enrichment, not required (sattler ruling on aegis-2hj
+              c74, 2026-12-02: requiring a Policy link on every Directive is
+              process, and failed 207/231);
+    PROPOSED  either tracking predicate only in crew/inferred, awaiting promotion;
     UNTRACED  neither.
 * `propose` WRITES, and only to crew/inferred. It asks Jev which Policy governs
   the Directive (the backfill's instrument, floor 0.75) and takes the tracker
@@ -39,6 +45,7 @@ import collections
 import datetime as dt
 import hashlib
 import json
+import re
 import sys
 
 import blocked_by as bb
@@ -52,6 +59,7 @@ TRACED, PROPOSED, UNTRACED = "TRACED", "PROPOSED", "UNTRACED"
 LAPSED, NOT_LAPSED = "LAPSED", "NOT_LAPSED"
 GRACE = dt.timedelta(days=2)
 EDGES = ("governedBy", "trackedBy")
+ABOUT_WORK_ITEM = "https://w3id.org/intigraph/quechua/ns#aboutWorkItem"
 PROV = "http://www.w3.org/ns/prov#"
 #: The aegis-4c3ppi v4 floor. Below it a pick is a guess, not a proposal.
 FLOOR = 0.75
@@ -90,29 +98,72 @@ WELL_FORMED = f"FILTER(isIRI(?o) && {_ABSOLUTE})"
 MALFORMED = f"FILTER(isIRI(?o) && !{_ABSOLUTE})"
 
 
+def _predicates(prop: str) -> tuple[str, ...]:
+    """Read both tracking vocabularies; proposal and repair writes stay legacy."""
+    return (bb.A + prop, ABOUT_WORK_ITEM) if prop == "trackedBy" else (bb.A + prop,)
+
+
 def _has(post, entity: str, prop: str, graphs) -> bool:
     """A malformed object is no edge: such a Directive reads UNTRACED, never a
     PROPOSED that promote_plane can only refuse (aegis-1e5)."""
-    q = f"SELECT ?o WHERE {{ <{bb.A}{entity}> <{bb.A}{prop}> ?o . {WELL_FORMED} }}"
-    return any(_rows(post, q, g) for g in graphs)
+    return any(_rows(post, f"SELECT ?o WHERE {{ <{bb.A}{entity}> <{predicate}> ?o . "
+                           f"{WELL_FORMED} }}", g)
+               for predicate in _predicates(prop) for g in graphs)
 
 
-def _typed_link(post, entity: str, prop: str, expected: str) -> bool:
-    """A dangling or wrongly typed link cannot hide an overdue directive."""
-    graphs = (ROOT_GRAPH, DECLARED)
-    targets = {_iri(row["o"]) for graph in graphs for row in _rows(
-        post, f"SELECT ?o WHERE {{ <{bb.A}{entity}> <{bb.A}{prop}> ?o . {WELL_FORMED} }}",
-        graph)}
+def _targets(post, entity: str, prop: str) -> set[str]:
+    """Well-formed objects of one traceability edge in ROOT or crew/declared."""
+    targets = {_iri(row["o"]) for predicate in _predicates(prop)
+               for graph in (ROOT_GRAPH, DECLARED) for row in _rows(
+                   post, f"SELECT ?o WHERE {{ <{bb.A}{entity}> <{predicate}> ?o . {WELL_FORMED} }}",
+                   graph)}
     for target in targets:
         if (not target.startswith(("http://", "https://", "urn:")) or
                 any(c.isspace() or c in '<>"{}|\\^`' for c in target)):
             raise ValueError("unsafe or unsupported traceability target IRI")
-        for graph in graphs:
-            types = _rows(post, f"SELECT ?t WHERE {{ <{target}> a ?t . "
-                          f"FILTER(?t = <{bb.A}{expected}>) }}", graph)
-            if types:
-                return True
-    return False
+    return targets
+
+
+def _typed(post, target: str, cls: str, graphs) -> bool:
+    return any(_rows(post, f"SELECT ?t WHERE {{ <{target}> a ?t . FILTER(?t = <{cls}>) }}", g)
+               for g in graphs)
+
+
+#: A seeds item id as the board spells it: `aegis-2hj`, `aegis-n0wc.5.3`.
+SEED_ID = re.compile(r"^[a-z][a-z0-9]*-[a-z0-9]+(\.[0-9]+)*$")
+
+
+def _seed_iri(target: str) -> str | None:
+    """The board IRI a trackedBy target names: the seeds IRI itself, or the
+    a:<id> alias st work directive track writes. None for anything else."""
+    if target.startswith(bb.SEED_ITEM):
+        return target
+    local = target[len(bb.A):] if target.startswith(bb.A) else None
+    return bb.SEED_ITEM + local if local and SEED_ID.match(local) else None
+
+
+def _work_item(post, target: str) -> bool:
+    """A dangling or wrongly typed link cannot hide an overdue directive, but a
+    seeds board item is a work item in any state, not only an ontology-typed
+    WorkItem (aegis-2hj: 16 tracked directives read UNTRACED for this alone)."""
+    if _typed(post, target, bb.A + "WorkItem", (ROOT_GRAPH, DECLARED)):
+        return True
+    seed = _seed_iri(target)
+    if seed is None:
+        return False
+    boards = [g for g in bb.graphs() if g and g not in (DECLARED,)]
+    return (_typed(post, seed, bb.SCHEMA + "Action", boards)
+            or _typed(post, seed, bb.A + "WorkItem", boards))
+
+
+def _tracked(post, entity: str) -> bool:
+    return any(_work_item(post, t) for t in _targets(post, entity, "trackedBy"))
+
+
+def _fated(post, entity: str) -> bool:
+    """A recorded fate: superseded by another entity. A done Directive is
+    trackedBy its closed seed, which _tracked already accepts in any state."""
+    return bool(_targets(post, entity, "supersededBy"))
 
 
 def event_id(entity: str) -> str:
@@ -159,9 +210,8 @@ def judge(post, entity: str, now: dt.datetime | None = None, *,
     waiting forever. There is no grace fallback either way. A failed read is
     not DeadlineUnknown and always propagates."""
     now = now or dt.datetime.now(dt.timezone.utc)
-    traced = all(_typed_link(post, entity, prop, cls) for prop, cls in
-                 (("governedBy", "Policy"), ("trackedBy", "WorkItem")))
-    proposed = not traced and all(_has(post, entity, p, (INFERRED,)) for p in EDGES)
+    traced = _tracked(post, entity) or _fated(post, entity)
+    proposed = not traced and _has(post, entity, "trackedBy", (INFERRED,))
     verdict = TRACED if traced else PROPOSED if proposed else UNTRACED
     from directive_deadline import DeadlineUnknown, deadline
     unreadable = None
@@ -248,10 +298,11 @@ def trackers(post) -> dict[str, str]:
     from the edges themselves (most common wins), never a second copy."""
     pairs: dict[str, dict[str, set]] = {p: collections.defaultdict(set) for p in EDGES}
     for prop in EDGES:
-        q = f"SELECT ?s ?o WHERE {{ ?s <{bb.A}{prop}> ?o }}"
-        for graph in (None, DECLARED):
-            for r in _rows(post, q, graph):
-                pairs[prop][r["s"]].add(_iri(r["o"]))
+        for predicate in _predicates(prop):
+            q = f"SELECT ?s ?o WHERE {{ ?s <{predicate}> ?o }}"
+            for graph in (None, DECLARED):
+                for r in _rows(post, q, graph):
+                    pairs[prop][r["s"]].add(_iri(r["o"]))
     votes: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
     for s, governed in pairs["governedBy"].items():
         for policy in governed:
