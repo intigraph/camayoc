@@ -4656,8 +4656,10 @@ competency question have a stored query that answers it — and stays with
 its pre-Jev name (camayoc-b6h) because other tools read it; read it as "how
 well the asked question maps".</p>
 <div style="break-before: page; page-break-before: always;"></div><h1 id="design-packs-and-one-front-door"><a class="header" href="#design-packs-and-one-front-door">Design: packs and one front door</a></h1>
-<p><strong>Status: S2 pack built (2026-12-03); other phases remain as stated below.</strong>
-The offline <a href="design/../../packs/jobs/README.html">jobs source pack</a> contains AgentTypes,
+<p><strong>Status: phase 0 shipped (checked 2026-12-12); S2 pack built (2026-12-03);
+phases 1 to 5 remain as proposed below.</strong> See
+<a href="design/packs.html#phase-0-checked">Phase 0, checked</a> for what was measured. The offline
+<a href="design/../../packs/jobs/README.html">jobs source pack</a> contains AgentTypes,
 capability and verdict contracts, competency queries and pinned recruitment validation.
 Run/verdict ingress, certification, installation and runtime activation remain
 separate work; no live rollout is claimed.</p>
@@ -4687,7 +4689,8 @@ that design stands on, and how both meet the
 </tbody></table>
 </div>
 <p>Rows 1 and 2 were measured on 2026-11-28: the first on a fresh local store,
-the second on the live one.</p>
+the second on the live one. Phase 0 closed both; the table keeps the 2026-11-28
+measurements as the baseline the plan was written against.</p>
 <h2 id="the-model"><a class="header" href="#the-model">The model</a></h2>
 <div class="table-wrapper"><table><thead><tr><th>thing</th><th>what it is</th></tr></thead><tbody>
 <tr><td><strong>Pack</strong></td><td>One directory that declares a domain: its terms, shapes, stored queries, competency questions, memory entities and commands, with a manifest that names its version.</td></tr>
@@ -4956,6 +4959,20 @@ run delivery stays durable and UNKNOWN, without a completed verdict.</li>
 <tr><td><strong>6. Jobs in packs</strong></td><td>Ephemeral job definitions and the reactions that recruit them ship in a <code>jobs</code> pack. See <a href="design/packs.html#job-definitions-as-shared-data">Job definitions as shared data</a>.</td><td>aegis-8pg, aegis-vpr</td></tr>
 </tbody></table>
 </div>
+<h3 id="phase-0-checked"><a class="header" href="#phase-0-checked">Phase 0, checked</a></h3>
+<p>Each phase 0 deliverable was checked on 2026-12-12 against <code>main</code> at
+<code>db26ae0d</code>. The left column is the 2026-11-28 measurement.</p>
+<div class="table-wrapper"><table><thead><tr><th>was broken</th><th>now</th><th>evidence</th></tr></thead><tbody>
+<tr><td>No <code>cy</code> command set up memory on a fresh store, and <code>cy record</code> refused unknown people and systems with no way to add them</td><td><code>cy init</code> loads the memory shapes and queries and adds the first person and agent; <code>cy entity add NAME --type Person|System|Agent</code> adds more and refuses near-duplicates</td><td>#307; <code>cy entity add --help</code>; <code>camayoc_cli/data/init-resources.json</code> carries all seven <code>mem_*</code> queries</td></tr>
+<tr><td>The live store answered <code>unknown named query 'mem_handoff'</code>, and <code>mem_directives_for</code> was absent</td><td>Both are registered on the live store</td><td>A read of each by name now asks for its <code>declared</code> parameter instead of refusing the name</td></tr>
+<tr><td><code>cy</code> installed from the head of <code>main</code></td><td><code>cy</code> ships as a wheel on tagged releases, from v0.1.12 on</td><td><a href="design/../releases.html#v0112--published-2026-11-29">v0.1.12</a> wheel, source receipt and <code>SHA256SUMS</code></td></tr>
+<tr><td>Tests that run <code>cy</code> against a real Quipu did not block a merge</td><td>The CI <code>test</code> job fails unless the live-store <code>integration</code> job and the macOS job both succeed</td><td><code>.github/workflows/ci.yml</code>, step "Require live-store and macOS gates"</td></tr>
+<tr><td>The book had 7 broken internal links, and the release notes stopped at v0.1.8</td><td>No broken relative link under <code>docs/</code>; release notes run to v0.1.13</td><td>A relative-link scan of <code>docs/**/*.md</code>; <a href="design/../releases.html">releases</a></td></tr>
+</tbody></table>
+</div>
+<p>What phase 0 does not do: record which pack version a store holds, or raise
+an alarm when a store drifts. Those are phase 1 (<code>cy pack status</code> and the
+drift alarm).</p>
 <h2 id="decisions-ruled-2026-11-28"><a class="header" href="#decisions-ruled-2026-11-28">Decisions (ruled 2026-11-28)</a></h2>
 <div class="table-wrapper"><table><thead><tr><th>#</th><th>decision</th><th>ruling</th></tr></thead><tbody>
 <tr><td>1</td><td>Whether the pack is the unit and <code>cy</code> the only front door</td><td>Yes. Everything Camayoc owns moves into packs, and every user-facing script becomes a <code>cy</code> subcommand. It extends the generator that already produces the memory commands.</td></tr>
