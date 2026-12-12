@@ -11,16 +11,20 @@ import unittest
 from unittest.mock import patch
 
 from camayoc_cli import cli, grant, interfaces, mcp, memory
+import interface_fixture
 
 
 class GrantTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
+        data = patch.object(interfaces, 'DATA', interface_fixture.generate(Path(self.tmp.name)) / 'camayoc_cli/data')
+        data.start()
+        self.addCleanup(data.stop)
         self.path = Path(self.tmp.name) / 'grant.json'
         folder = Path(self.tmp.name) / '.config/camayoc/interfaces'
         folder.mkdir(parents=True)
-        for name in ('brief', 'job'):
+        for name in ('brief', 'sample'):
             (folder / (name + '.toml')).write_text('')
         self.record = dict(schema='st-grant/v0', mode='observe', signed=False,
                            item='fixture', job='worker', principal='worker',
@@ -28,7 +32,7 @@ class GrantTests(unittest.TestCase):
                            expires=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
                            rule=2, rule_name='template', template='fixture', assigned_by=None,
                            commands=[dict(name='brief.rikuy-pin', bound={'tag': 'private-tag'}, limits={}),
-                                     dict(name='job.show', bound={'id': 'recruiter-fixture'}, limits={}),
+                                     dict(name='sample.show', bound={'id': 'contact-fixture'}, limits={}),
                                      dict(name='brief.level', bound={}, limits={'level': {'max': '50'}})],
                            removed=[dict(name='brief.stop', reason='ambiguous-bind')], knowledge=[])
         self.env = patch.dict(os.environ, {'CAMAYOC_GRANT': str(self.path), 'HOME': self.tmp.name})
@@ -54,14 +58,14 @@ class GrantTests(unittest.TestCase):
 
     def test_bound_parameter_leaves_mcp_schema_without_changing_disk(self):
         before = (interfaces.DATA / 'interface-mcp-tools.json').read_bytes()
-        tool = next(t for t in mcp.tools() if t['name'] == 'job_show')
+        tool = next(t for t in mcp.tools() if t['name'] == 'sample_show')
         self.assertNotIn('id', tool['inputSchema']['properties'])
         self.assertNotIn('id', tool['inputSchema']['required'])
         self.assertEqual(before, (interfaces.DATA / 'interface-mcp-tools.json').read_bytes())
 
     def test_invalid_grant_preserves_mcp_schema(self):
         self.path.write_text('bad')
-        tool = next(t for t in mcp.tools() if t['name'] == 'job_show')
+        tool = next(t for t in mcp.tools() if t['name'] == 'sample_show')
         self.assertIn('id', tool['inputSchema']['required'])
 
     def test_removed_not_granted_and_limits(self):
@@ -123,9 +127,9 @@ class GrantTests(unittest.TestCase):
     def test_local_adapter_cli_omitted_positional_is_filled(self):
         with patch('camayoc_cli.interfaces.resolve') as resolve, patch('camayoc_cli.local_graph.cmd_show') as adapter:
             with contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(0, cli.main(['job', 'show']))
-            self.assertEqual('recruiter-fixture', adapter.call_args.args[1].id)
-            resolve.assert_called_once_with('job')
+                self.assertEqual(0, cli.main(['sample', 'show']))
+            self.assertEqual('contact-fixture', adapter.call_args.args[1].id)
+            resolve.assert_called_once_with('sample')
 
     def test_unset_is_identical_and_does_no_io(self):
         os.environ.pop('CAMAYOC_GRANT')

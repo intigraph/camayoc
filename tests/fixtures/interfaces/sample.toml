@@ -1,0 +1,396 @@
+# Synthetic test-only declaration for the local-graph adapter. It is not
+# shipped: the generator reads interfaces/, and tests generate this domain
+# into a temporary data directory.
+name = "sample"
+graph = "urn:local:graph:sample"
+namespace = "urn:local:sample#"
+private = true
+
+[kinds.rule]
+class = "Rule"
+id_prefix = "rule-"
+required = ["label", "ruleText", "topic", "decidedOn", "decidedBy"]
+summary = ["topic", "decidedOn", "label"]
+[kinds.rule.fields]
+label = "string"
+ruleText = "string"
+topic = "string"
+decidedOn = "date"
+decidedBy = "string"
+supersedes = "ref"
+note = "string"
+quote = "string"
+
+[kinds.task]
+class = "Task"
+id_prefix = "task-"
+required = ["label", "org", "openedOn", "status"]
+summary = ["org", "status", "label"]
+[kinds.task.fields]
+label = "string"
+org = "string"
+openedOn = "date"
+status = "string"
+topic = "string"
+contact = "ref"
+note = "string"
+nextStep = "string"
+nextStepOn = "date"
+
+[kinds.contact]
+class = "Contact"
+id_prefix = "contact-"
+required = ["label"]
+summary = ["org", "owedReply", "label"]
+[kinds.contact.fields]
+label = "string"
+org = "string"
+via = "string"
+note = "string"
+owedReply = "string"
+lastContactOn = "date"
+
+[views.rules]
+kind = "rule"
+arg = "topic"
+fields = ["topic", "decidedOn", "label", "ruleText"]
+
+[views.open]
+kind = "task"
+fields = ["org", "status", "nextStep", "label"]
+where = ["status!~done", "status!~dropped"]
+
+[views.owed]
+kind = "contact"
+where = ["owedReply~"]
+fields = ["org", "owedReply", "label"]
+
+[[commands]]
+name = "sample.add"
+reach = "write"
+runsVia = "local-graph"
+irreversible = false
+summary = "Record one task, contact or rule in the local sample graph; use when new information arrives."
+records = "local sample entity facts"
+[commands.parameters.kind]
+positional = true
+help = "Entity kind: task, contact or rule; selects the required fields and ID prefix."
+[commands.parameters.fields]
+positional = true
+many = true
+help = "Remaining --field value pairs, including optional --id; required fields depend on kind."
+[[commands.questions]]
+kind = "discovery"
+question = "Record a new task I opened today"
+routes = "sample.add"
+[[commands.questions]]
+kind = "answer"
+question = "Is the new contact recorded with the supplied label?"
+arguments = "{\"kind\": \"contact\", \"fields\": [\"--id\", \"new\", \"--label\", \"Synthetic New\"]}"
+ask = "ASK { <urn:local:sample#contact-new> <http://www.w3.org/2000/01/rdf-schema#label> \"Synthetic New\" }"
+contains = ["added contact contact-new"]
+[[commands.questions]]
+kind = "refusal"
+question = "Is an entity missing its required label refused?"
+arguments = "{\"kind\": \"contact\", \"fields\": [\"--id\", \"missing\"]}"
+expect = "refused"
+contains = ["needs: --label"]
+
+[[commands]]
+name = "sample.add-many"
+reach = "write"
+runsVia = "local-graph"
+irreversible = false
+summary = "Import a JSONL batch as local sample entities in one validated write; use for bulk entry."
+records = "local sample entity facts"
+[commands.parameters.kind]
+positional = true
+help = "Entity kind: task, contact or rule; selects the required fields and ID prefix."
+[commands.parameters.file]
+positional = true
+help = "Path to a local JSONL file containing one entity field map per line, with optional id."
+[commands.parameters.skip_existing]
+type = "boolean"
+help = "Skip duplicate IDs during batch import; otherwise refuse the entire batch."
+[[commands.questions]]
+kind = "discovery"
+question = "Import a batch of contacts from a JSONL file"
+routes = "sample.add-many"
+[[commands.questions]]
+kind = "answer"
+question = "Are the batch contact and its label recorded?"
+arguments = "{\"kind\": \"contact\", \"file\": \"$BATCH\"}"
+ask = "ASK { <urn:local:sample#contact-batch> <http://www.w3.org/2000/01/rdf-schema#label> \"Synthetic Batch\" }"
+contains = ["added 1 contact"]
+[[commands.questions]]
+kind = "refusal"
+question = "Is a batch containing a duplicate contact ID refused without writing?"
+arguments = "{\"kind\": \"contact\", \"file\": \"$DUPLICATE_BATCH\"}"
+expect = "refused"
+contains = ["already exists"]
+
+[[commands]]
+name = "sample.set"
+reach = "write"
+runsVia = "local-graph"
+irreversible = false
+summary = "Replace or append a field on an existing sample entity; use to record progress or corrections."
+records = "local sample entity facts"
+[commands.parameters.id]
+positional = true
+help = "Existing entity ID, such as task-active; accepts a short ID or full IRI."
+[commands.parameters.field]
+positional = true
+help = "Declared field to change, such as status, label or nextStep."
+[commands.parameters.value]
+positional = true
+help = "New field value; dates use YYYY-MM-DD and references use entity IDs."
+[commands.parameters.append]
+type = "boolean"
+help = "Keep existing values and add this value instead of replacing the field."
+[[commands.questions]]
+kind = "discovery"
+question = "Mark that task as started"
+routes = "sample.set"
+[[commands.questions]]
+kind = "answer"
+question = "Does the contact have the replacement label and no old label?"
+arguments = "{\"id\": \"contact-fixture\", \"field\": \"label\", \"value\": \"Updated\"}"
+ask = "ASK { <urn:local:sample#contact-fixture> <http://www.w3.org/2000/01/rdf-schema#label> \"Updated\" . FILTER NOT EXISTS { <urn:local:sample#contact-fixture> <http://www.w3.org/2000/01/rdf-schema#label> \"Synthetic Contact\" } }"
+contains = ["contact-fixture label = Updated"]
+[[commands.questions]]
+kind = "refusal"
+question = "Is a field outside the declared contact schema refused?"
+arguments = "{\"id\": \"contact-fixture\", \"field\": \"unknownField\", \"value\": \"Synthetic\"}"
+expect = "refused"
+contains = ["unknown field"]
+
+[[commands]]
+name = "sample.rm"
+reach = "write"
+runsVia = "local-graph"
+irreversible = false
+summary = "Remove a recorded task, contact or rule by its ID; retract all its facts from the local record, with recovery through git history."
+records = "local sample entity facts"
+[commands.parameters.id]
+positional = true
+help = "Existing entity ID, such as task-active; accepts a short ID or full IRI."
+[[commands.questions]]
+kind = "discovery"
+question = "Remove an accidentally recorded contact"
+routes = "sample.rm"
+[[commands.questions]]
+kind = "answer"
+question = "Have all facts about the removed contact been retracted?"
+arguments = "{\"id\": \"contact-fixture\"}"
+ask = "ASK { FILTER NOT EXISTS { <urn:local:sample#contact-fixture> ?p ?o } }"
+contains = ["removed contact-fixture"]
+[[commands.questions]]
+kind = "refusal"
+question = "Is removing an unknown entity refused?"
+arguments = "{\"id\": \"contact-missing\"}"
+expect = "refused"
+contains = ["not found"]
+
+[[commands]]
+name = "sample.list"
+reach = "read"
+runsVia = "local-graph"
+irreversible = false
+summary = "List recorded tasks, contacts or rules with optional field filters, selected columns and JSON output; records nothing."
+records = "none"
+[commands.parameters.kind]
+positional = true
+help = "Entity kind: task, contact or rule; selects the required fields and ID prefix."
+[commands.parameters.where]
+repeat = true
+help = "Repeatable filter: field=value, field~substring or field!~substring."
+[commands.parameters.fields]
+help = "Comma-separated columns to display; defaults to the selected kind summary."
+[commands.parameters.json]
+type = "boolean"
+help = "Return entity fields as JSON instead of a tabular listing."
+[[commands.questions]]
+kind = "discovery"
+question = "List contacts matching a field filter, with selected columns in JSON"
+routes = "sample.list"
+[[commands.questions]]
+kind = "answer"
+question = "Does the contact listing include the fixture label and owed reply?"
+arguments = "{\"kind\": \"contact\", \"where\": [\"owedReply~Follow\"], \"json\": true}"
+ask = "ASK { <urn:local:sample#contact-fixture> <urn:local:sample#owedReply> \"Follow up\" }"
+contains = ["contact-fixture", "Synthetic Contact", "Follow up"]
+
+[[commands]]
+name = "sample.show"
+reach = "read"
+runsVia = "local-graph"
+irreversible = false
+summary = "Show all recorded details of one task, contact or rule by its ID; records nothing."
+records = "none"
+[commands.parameters.id]
+positional = true
+help = "Existing entity ID, such as task-active; accepts a short ID or full IRI."
+[[commands.questions]]
+kind = "discovery"
+question = "Show all details for a particular contact"
+routes = "sample.show"
+[[commands.questions]]
+kind = "answer"
+question = "Does the detail view show the contact label and owed reply?"
+arguments = "{\"id\": \"contact-fixture\"}"
+ask = "ASK { <urn:local:sample#contact-fixture> <urn:local:sample#owedReply> \"Follow up\" }"
+contains = ["contact-fixture", "label: Synthetic Contact", "owedReply: Follow up"]
+
+[[commands]]
+name = "sample.q"
+reach = "read"
+runsVia = "local-graph"
+irreversible = false
+summary = "Run a SPARQL read against the local sample store for custom questions; records nothing and refuses federation."
+records = "none"
+[commands.parameters.sparql]
+positional = true
+help = "SPARQL read query for the local graph; remote SERVICE clauses are refused."
+[[commands.questions]]
+kind = "discovery"
+question = "Run a custom SPARQL query over my sample graph"
+routes = "sample.q"
+[[commands.questions]]
+kind = "answer"
+question = "Does the local query return the fixture contact label?"
+arguments = "{\"sparql\": \"SELECT ?label WHERE { <urn:local:sample#contact-fixture> rdfs:label ?label }\"}"
+ask = "ASK { <urn:local:sample#contact-fixture> <http://www.w3.org/2000/01/rdf-schema#label> \"Synthetic Contact\" }"
+contains = ["Synthetic Contact"]
+[[commands.questions]]
+kind = "refusal"
+question = "Is a federated query refused before reading private data remotely?"
+arguments = "{\"sparql\": \"SELECT ?s WHERE { SERVICE <https://example.invalid/query> { ?s ?p ?o } }\"}"
+expect = "refused"
+contains = ["SERVICE"]
+
+[[commands]]
+name = "sample.doctor"
+reach = "read"
+runsVia = "local-graph"
+irreversible = false
+summary = "Check local sample shapes, file/store agreement and uncommitted records; use to diagnose drift, records nothing."
+records = "none"
+[[commands.questions]]
+kind = "discovery"
+question = "Check whether my local sample file and database agree"
+routes = "sample.doctor"
+[[commands.questions]]
+kind = "answer"
+question = "Does a rebuilt synthetic graph pass the sample health checks?"
+arguments = "{}"
+ask = "ASK { <urn:local:sample#contact-fixture> a <urn:local:sample#Contact> }"
+contains = ["ok: file, store and shapes agree"]
+[[commands.questions]]
+kind = "refusal"
+question = "Does doctor report a missing local database as a problem?"
+arguments = "{}"
+expect = "refused"
+contains = ["doctor found problems"]
+missing_db = true
+
+[[commands]]
+name = "sample.rebuild"
+reach = "write"
+runsVia = "local-graph"
+irreversible = false
+summary = "Validate the tracked sample record and replace its local database from those facts; use to repair store drift."
+records = "local database rebuilt from tracked facts"
+[[commands.questions]]
+kind = "discovery"
+question = "Recreate my local sample database from the tracked record"
+routes = "sample.rebuild"
+[[commands.questions]]
+kind = "answer"
+question = "Does rebuilding load the synthetic record into the local database?"
+arguments = "{}"
+ask = "ASK { <urn:local:sample#contact-fixture> a <urn:local:sample#Contact> }"
+contains = ["ok: rebuilt"]
+[[commands.questions]]
+kind = "refusal"
+question = "Is rebuilding a record with a missing required label refused?"
+arguments = "{}"
+expect = "refused"
+contains = ["shape validation failed"]
+fixture = "missing-label.nt"
+
+[[commands]]
+name = "sample.rules"
+reach = "read"
+runsVia = "local-graph"
+irreversible = false
+summary = "List recorded recorded rules, optionally by topic; use to recall constraints before deciding, records nothing."
+records = "none"
+[commands.parameters.arg]
+positional = true
+optional = true
+help = "Optional topic to match when recalling recorded rules."
+[commands.parameters.json]
+type = "boolean"
+help = "Return entity fields as JSON instead of a tabular listing."
+[[commands.questions]]
+kind = "discovery"
+question = "What rules have I recorded about scope?"
+routes = "sample.rules"
+[[commands.questions]]
+kind = "answer"
+question = "Does the scope view return the recorded synthetic rule?"
+arguments = "{\"arg\": \"scope\"}"
+ask = "ASK { <urn:local:sample#rule-fixture> <urn:local:sample#topic> \"scope\" }"
+contains = ["rule-fixture", "Synthetic Rule", "Synthetic constraint"]
+
+[[commands]]
+name = "sample.open"
+reach = "read"
+runsVia = "local-graph"
+irreversible = false
+summary = "List tasks whose status remains open with their next steps; use to review open work, records nothing."
+records = "none"
+[commands.parameters.arg]
+positional = true
+optional = true
+help = "Reserved optional view argument; this view has no positional filter. Use list --where for filtering."
+[commands.parameters.json]
+type = "boolean"
+help = "Return entity fields as JSON instead of a tabular listing."
+[[commands.questions]]
+kind = "discovery"
+question = "Which tasks are still open?"
+routes = "sample.open"
+[[commands.questions]]
+kind = "answer"
+question = "Does the open view show the active task and exclude the closed task?"
+arguments = "{}"
+ask = "ASK { <urn:local:sample#task-active> <urn:local:sample#status> \"started\" . <urn:local:sample#task-closed> <urn:local:sample#status> \"done\" }"
+contains = ["task-active", "started", "Follow up"]
+excludes = ["task-closed"]
+
+[[commands]]
+name = "sample.owed"
+reach = "read"
+runsVia = "local-graph"
+irreversible = false
+summary = "List contacts with a recorded reply obligation; use to plan follow-ups, records nothing."
+records = "none"
+[commands.parameters.arg]
+positional = true
+optional = true
+help = "Reserved optional view argument; this view has no positional filter. Use list --where for filtering."
+[commands.parameters.json]
+type = "boolean"
+help = "Return entity fields as JSON instead of a tabular listing."
+[[commands.questions]]
+kind = "discovery"
+question = "Which contacts do I owe a reply to?"
+routes = "sample.owed"
+[[commands.questions]]
+kind = "answer"
+question = "Does the owed-replies view show the synthetic contact obligation?"
+arguments = "{}"
+ask = "ASK { <urn:local:sample#contact-fixture> <urn:local:sample#owedReply> \"Follow up\" }"
+contains = ["contact-fixture", "Follow up"]

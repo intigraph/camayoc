@@ -255,7 +255,7 @@ All are assigned to sattler to rank against the three milestones. Due dates are 
 ### The stack
 
 - Capability Layer Design, 2026-11-25 (epic aegis-ssx5; kept in the private operations repository)
-- Camayoc `docs/design/interfaces-v0.md`, `packs.md`; `interfaces/job.toml`; origin/main 2096b26 (the home interface it also cited has since been removed as personal usage)
+- Camayoc `docs/design/interfaces-v0.md`, `packs.md`; origin/main 2096b26 (the job and home interfaces it also cited have since been removed as personal usage)
 - Chaski `docs/installation-reference.md`, `fixed-outcome-executor.md`, `scheduled-receiver.md`, `command_sink.py`, `github-routing.example.yaml`; local checkout 83384e3
 - Quipu paper source, `docs/paper/sections` 03 to 05 and 08; `docs/book/src/concepts/governance.md`; `docs/design/wasm-support.md`
 - Seeds aegis-ssx5, aegis-8pg, aegis-6vf and aegis-6vf.11, read 2026-12-02

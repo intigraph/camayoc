@@ -121,16 +121,22 @@ class DiscoveryControls(unittest.TestCase):
         mapper.assert_not_called()
 
     def test_require_run_refuses_missing_evidence(self):
-        with patch.object(jev, 'resolve_key', return_value=''), \
+        import interface_fixture
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(discovery, 'ROOT', interface_fixture.generate(Path(folder))), \
+                patch.object(jev, 'resolve_key', return_value=''), \
                 contextlib.redirect_stdout(io.StringIO()) as output:
-            code = discovery.main(['--domain', 'job', '--json', '--require-run'])
+            code = discovery.main(['--domain', 'sample', '--json', '--require-run'])
         self.assertEqual(2, code)
         self.assertTrue(all(r['state'] == 'not_run' for r in json.loads(output.getvalue())))
 
 
 class DeclaredDiscovery(unittest.TestCase):
     def test_every_declared_discovery_question_has_a_named_result(self):
-        domains = json.loads((ROOT / 'camayoc_cli/data/interfaces.json').read_text())
+        import interface_fixture
+        with tempfile.TemporaryDirectory() as folder:
+            generated = interface_fixture.generate(Path(folder))
+            domains = json.loads((generated / 'camayoc_cli/data/interfaces.json').read_text())
         for name, domain in domains.items():
             with self.subTest(domain=name):
                 results = discovery.evaluate(domain)
