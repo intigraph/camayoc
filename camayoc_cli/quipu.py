@@ -227,15 +227,18 @@ def refusal_lines(issues: list[dict]) -> list[str]:
 
     A store answers a refused write with every result, violations and warnings
     alike. Only violations refuse. Two violations often share one generic
-    message ("MinCount(1) not satisfied"), so each line names the property it
-    is about, and a warning is labelled so it is not read as the cause.
+    message ("MinCount(1) not satisfied"), so a line whose message does not
+    name its property gets the property path appended, and a warning is
+    labelled so it is not read as the cause.
     """
     refusing = [i for i in issues if str(i.get("severity", "Violation")) != "Warning"]
     lines: list[str] = []
     for issue in refusing or issues:
         path = issue.get("path")
         msg = issue.get("message") or f"violates {issue.get('component')}"
-        line = f"{msg} ({path})" if path and str(path) not in msg else msg
+        # A shape's own message that already names the property stays as written.
+        local = re.split(r"[#/]", str(path or ""))[-1].lower()
+        line = f"{msg} ({path})" if local and local not in msg.lower() else msg
         if line not in lines:
             lines.append(line)
     if refusing:

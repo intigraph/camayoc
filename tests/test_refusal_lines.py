@@ -32,6 +32,10 @@ class RefusalLines(unittest.TestCase):
         lines = quipu.refusal_lines([{'path': DUE, 'component': 'sh:MinCountConstraintComponent'}])
         self.assertEqual(lines, [f'violates sh:MinCountConstraintComponent ({DUE})'])
 
+    def test_a_message_that_names_its_property_is_left_as_written(self):
+        plain = 'Not recorded: a directive needs the rule as one imperative sentence (--rule).'
+        self.assertEqual(quipu.refusal_lines([issue('Violation', plain, 'http://example.test/ns#rule')]), [plain])
+
     def test_knot_raises_with_these_lines(self):
         client = quipu.Client(base='http://127.0.0.1:9')
         client._request = lambda *a, **k: {'conforms': False, 'issues': [
