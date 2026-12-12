@@ -23,15 +23,15 @@ class OverdueQuery(unittest.TestCase):
         q = Namespace('https://w3id.org/intigraph/quechua/ns#')
         old = Namespace('https://scbrown.github.io/quechua/ns#')
         for name, date in [('overdue','2020-01-01T00:00:00Z'), ('future','2030-01-01T00:00:00Z'),
-                           ('traced','2020-01-01T00:00:00Z'), ('untyped-links','2020-01-01T00:00:00Z'),
+                           ('public','2020-01-01T00:00:00Z'), ('traced','2020-01-01T00:00:00Z'), ('untyped-links','2020-01-01T00:00:00Z'),
                            ('legacy','2020-01-01T00:00:00Z'), ('inferred-only','2020-01-01T00:00:00Z')]:
             g.add((a[name], RDF.type, a.Directive))
             g.add((a[name], RDFS.label, Literal(name)))
             g.add((a[name], old.traceabilityDueAt if name=='legacy' else q.traceabilityDueAt,
                    Literal(date, datatype=XSD.dateTime)))
-        for name in ('traced', 'untyped-links', 'inferred-only'):
+        for name in ('public', 'traced', 'untyped-links', 'inferred-only'):
             target = ds.graph(URIRef('urn:test:inferred')) if name=='inferred-only' else trusted
-            target.add((a[name], a.trackedBy, a[name+'-work']))
+            target.add((a[name], q.aboutWorkItem if name == 'public' else a.trackedBy, a[name+'-work']))
             target.add((a[name], a.governedBy, a[name+'-policy']))
             if name != 'untyped-links':
                 target.add((a[name+'-work'], RDF.type, a.WorkItem))
