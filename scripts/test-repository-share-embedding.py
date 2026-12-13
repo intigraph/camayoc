@@ -173,7 +173,8 @@ class ProviderContract(unittest.TestCase):
                 return "README.md\0"
             self.fail("unexpected metadata command")
 
-        with patch.dict(os.environ, {}, clear=True), patch.object(builder, "command", metadata_only):
+        with patch.dict(os.environ, {"GITHUB_REPOSITORY": "release-owner/source-fixture"}, clear=True), \
+                patch.object(builder, "command", metadata_only):
             with self.assertRaisesRegex(ValueError, "contract is required"):
                 builder.build(revision, source, source, "unused-engine", "unused-indexer",
                               self.root / "output" / "share")
