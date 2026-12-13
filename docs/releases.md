@@ -1,5 +1,26 @@
 # Releases
 
+## v0.1.14 — preparation
+
+This release preparation selects the source changes through
+`c3c4d6943b218f74e83e2fb9225e7f52359cc87a`, after v0.1.13. Publication is
+pending the existing Release workflow; no tag, artifact digest or installation
+is claimed here. Python project, CLI, plugin and marketplace versions agree
+on 0.1.14. The lockfile updates only the local project version.
+
+The source includes Directive work-item links written as both
+`quechua:aboutWorkItem` and `aegis:trackedBy`, with overdue reads accepting
+either; assignee validation against tracker evidence; refusals that name the
+refusing property; memory IRIs under `https://camayoc.local/mem/` by default;
+`cy queries check|sync`; bounded ingress requeue and drain sizing; and release
+compatibility over blank-node components.
+
+Use the existing source release proof and tag-triggered Release workflow after
+complete CI. Verify source and wheel checksums, source revision and trusted
+repository-pendant readback separately. Retain verified v0.1.13 artifacts for
+rollback and never overwrite a published tag. Consumer upgrades require their
+own reviewed pins and verification.
+
 ## v0.1.13 — preparation
 
 This release preparation selects the source changes through

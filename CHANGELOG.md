@@ -1,10 +1,24 @@
 # Changelog
 
-## 0.1.13 — preparation
+## 0.1.14 — preparation
 
+- Directive work-item links align with operator capture: `cy` writes
+  `quechua:aboutWorkItem` alongside `aegis:trackedBy`, and the overdue
+  traceability read accepts both (#369).
+- Directive assignees are validated against asserted tracker evidence (#365).
 - A refused write names the property of each refusing constraint and labels
   warnings as not the cause, so two violations that share a generic message
-  are no longer collapsed behind an unrelated warning (aegis-5gh).
+  are no longer collapsed behind an unrelated warning (aegis-5gh, #367).
+- New memory IRIs are minted under `https://camayoc.local/mem/` by default (#377).
+- `cy queries check|sync` reports stored-query drift (#383).
+- Ingress: bounded explicit requeue batches, a full `--apply` flag to requeue,
+  adaptive drain write size on batched timeouts, and a deployment-raisable
+  receiver pending cap (#362, #370, #360, #382).
+- Quipu reads declare bounded causes (#364); finished runs accept matching jobs
+  pack AgentTypes (#379); release compatibility compares blank-node components
+  (#381).
+
+## 0.1.13
 
 - GitHub ingress omits unchanged repository nodes while preserving repository
   edges, preventing per-delivery provenance growth (aegis-xxoa.5.1). Full
