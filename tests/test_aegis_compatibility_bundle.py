@@ -19,6 +19,17 @@ SPEC.loader.exec_module(BUILDER)
 
 
 class CompatibilityBundle(unittest.TestCase):
+    def test_signature_preserves_blank_node_identity_and_multiplicity(self):
+        def signature(body):
+            graph = Graph().parse(data="@prefix : <urn:test:> . " + body, format="turtle")
+            return BUILDER.graph_signature(graph)
+
+        shared = signature(":a :p _:x . :b :p _:x . _:x :q _:y . _:y :q _:x .")
+        self.assertEqual(shared, signature("_:v :q _:u . _:u :q _:v . :b :p _:u . :a :p _:u ."))
+        self.assertNotEqual(shared, signature(":a :p _:x . :b :p _:y . _:x :q _:y . _:y :q _:x ."))
+        self.assertNotEqual(signature(":a :p [], [] ."), signature(":a :p [] ."))
+        self.assertNotEqual(signature(":a :p [] . :a :q :b ."), signature(":a :p [] ."))
+
     def test_actual_bundle_preserves_original_targets_and_constraints(self):
         artifacts = BUILDER.compatibility_bundle(ROOT, SOURCE)
         manifest = json.loads(artifacts["manifest.json"])
