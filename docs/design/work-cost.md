@@ -355,6 +355,10 @@ Empty detail dimensions mean unknown, rather than an invented model or harness.
 No attributed requests means **no rows**, which consumers must render as
 unavailable, never zero. A failed, truncated or partial query response is also
 unavailable; consumers must not display an aggregate from an incomplete response.
+A `workitem` that is not an absolute http(s) or urn IRI, such as a bare tracker
+id, returns one row with only `refused` bound. Such an id resolves as a relative
+IRI and matches nothing, so an empty answer would hide the wrong input.
+Consumers must show the refusal and must not render that row as data.
 
 | Column | Meaning |
 | --- | --- |
@@ -367,6 +371,7 @@ unavailable; consumers must not display an aggregate from an incomplete response
 | `unattributed_requests_in_same_sources` | Unassigned requests in the same session sources and window |
 | `window_start`, `window_end` | Supplied bounds, otherwise earliest/latest attributed observation |
 | `status` | `measured` or `partial`, scoped to selected source snapshots |
+| `refused` | Bound only on the single refusal row for a non-absolute `workitem` |
 
 A token column remains unbound if any contributing request lacks that count;
 known zero remains zero. The source unit is `inSession`. A detail row's source
