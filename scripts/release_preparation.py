@@ -1,7 +1,9 @@
 """Check release eligibility from the fetched tag, main and GitHub PR evidence.
 
 The producer checks both plugin manifests even when a release also updates
-the wheel and documentation. This proof does not authenticate the tag creator.
+the wheel and documentation. This proof does not authenticate the tag creator;
+it refuses annotated tags, which the producer never makes, and
+scripts/release_tag_provenance.py reports tags with no producer journal record.
 """
 # arming: CI release preparation, before either artifact workflow
 import json
@@ -78,6 +80,13 @@ def verify_versions(parent, revision, tag):
 def verify(tag, event):
     require(tag.startswith("v") and VERSION.fullmatch(tag[1:]), "stable tag required")
     revision = oid(git("rev-parse", "refs/tags/" + tag + "^{commit}"))
+    # The governed producer creates lightweight refs only; an annotated tag
+    # was cut by hand or by another tool, outside its checks and journal.
+    # Read the forge's ref: a checkout may rewrite the local tag as lightweight.
+    ref = api("git/ref/tags/" + tag)
+    require(ref["ref"] == "refs/tags/" + tag and ref["object"]["type"] == "commit"
+            and ref["object"]["sha"] == revision,
+            "release tag must be the producer's lightweight ref to the commit")
     if event == "push":
         require(os.environ["GITHUB_REF"] == "refs/tags/" + tag and
                 os.environ["GITHUB_SHA"] == revision, "tag moved since push")

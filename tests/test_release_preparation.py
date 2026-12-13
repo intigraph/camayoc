@@ -30,6 +30,8 @@ class ReleasePreparation(unittest.TestCase):
             f"commits/{MERGE}/pulls?per_page=2": self.pulls,
             "pulls/42": self.pr,
             "git/commits/" + HEAD: dict(sha=HEAD, tree=dict(sha=TREE)),
+            "git/ref/tags/" + TAG: dict(ref="refs/tags/" + TAG,
+                                        object=dict(type="commit", sha=MERGE)),
         }
         self.commands = {
             ("rev-parse", "refs/tags/" + TAG + "^{commit}"): MERGE,
@@ -76,6 +78,23 @@ class ReleasePreparation(unittest.TestCase):
         ]:
             with self.subTest(key=key), patch.dict(obj, {key: bad}):
                 self.refused()
+
+    def test_forge_tag_must_be_lightweight_ref_to_revision(self):
+        # The producer never creates annotated tags, so one was cut by hand.
+        ref = self.responses["git/ref/tags/" + TAG]
+        for obj, key, bad in [
+            (ref["object"], "type", "tag"), (ref["object"], "sha", HEAD),
+            (ref, "ref", "refs/tags/v1.2.11"),
+        ]:
+            with self.subTest(key=key, bad=bad), patch.dict(obj, {key: bad}):
+                self.refused()
+        del self.responses["git/ref/tags/" + TAG]
+        self.refused_with(KeyError)
+
+    def refused_with(self, error):
+        for trigger in ("push", "workflow_dispatch"):
+            with self.subTest(trigger=trigger), self.assertRaises(error):
+                proof.verify(TAG, trigger)
 
     def test_missing_tag_or_unreachable_main(self):
         for command in ("rev-parse", "merge-base"):
