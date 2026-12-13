@@ -32,6 +32,7 @@ except ModuleNotFoundError:
     from scripts import quipu_auth
 
 import argparse
+import errno
 import http.client
 import json
 import os
@@ -119,6 +120,63 @@ class PlaneError(RuntimeError):
 _RESPONSE_FAILURES = (http.client.IncompleteRead, http.client.BadStatusLine,
                       http.client.LineTooLong, http.client.UnknownProtocol,
                       http.client.UnknownTransferEncoding)
+
+
+class _TrackedHTTPConnection(http.client.HTTPConnection):
+    """Records, per request, that the connection was established (aegis-4fl.6)."""
+
+    def __init__(self, *args, tracker=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._tracker = tracker
+
+    def connect(self):
+        super().connect()
+        if self._tracker is not None:
+            self._tracker["established"] = True
+
+
+class _TrackedHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, *args, tracker=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._tracker = tracker
+
+    def connect(self):
+        super().connect()  # TCP and TLS handshake both complete before marking
+        if self._tracker is not None:
+            self._tracker["established"] = True
+
+
+def _never_sent(reason) -> bool:
+    """A URLError reason that proves no byte of the request left this client."""
+    if isinstance(reason, str):
+        return True
+    if isinstance(reason, (ConnectionRefusedError, socket.gaierror)):
+        return True
+    return isinstance(reason, OSError) and reason.errno in (
+        errno.ENETUNREACH, errno.EHOSTUNREACH, errno.EADDRNOTAVAIL)
+
+
+_REAL_URLOPEN = urllib.request.urlopen
+
+
+def _open(req, tracker, timeout=15):
+    """urlopen through connections that report connect completion into ``tracker``.
+
+    If urlopen has been interposed (a test's network guard or fake, or other
+    instrumentation), defer to it: it must keep intercepting every request.
+    Connect completion is then UNKNOWN (None), which classifies conservatively."""
+    if urllib.request.urlopen is not _REAL_URLOPEN:
+        return urllib.request.urlopen(req, timeout=timeout)
+    tracker["established"] = False
+    class HTTP(urllib.request.HTTPHandler):
+        def http_open(self, request):
+            return self.do_open(lambda *a, **k: _TrackedHTTPConnection(*a, tracker=tracker, **k), request)
+
+    class HTTPS(urllib.request.HTTPSHandler):
+        def https_open(self, request):
+            return self.do_open(lambda *a, **k: _TrackedHTTPSConnection(*a, tracker=tracker, **k), request,
+                                context=self._context)
+    return urllib.request.build_opener(HTTP(), HTTPS()).open(req, timeout=timeout)
 
 
 def _transport(exc: PlaneError, kind: str) -> PlaneError:
@@ -244,8 +302,9 @@ def _post(path: str, body: dict, *, client: str, form: bool = False,
         if token:
             req.add_header("Authorization", f"Bearer {token}")
     _charge(path)
+    connection = {"established": None}  # None unknown; False/True only when tracked (aegis-4fl.6)
     try:
-        with urllib.request.urlopen(req, timeout=15) as r:
+        with _open(req, connection) as r:
             raw = r.read() if response_limit is None else r.read(response_limit + 1)
             if response_limit is not None and len(raw) > response_limit:
                 raise PlaneError("Response exceeds explicit byte budget")
@@ -276,13 +335,17 @@ def _post(path: str, body: dict, *, client: str, form: bool = False,
         # Distinguished from a refusal on purpose: "could not look" is not
         # "the plane is absent".
         failure = PlaneError(f"{path} unreachable: {e.reason} — this is not evidence about the plane")
-        # A refused, unresolvable or unreachable connection sent nothing: that is
-        # DETERMINATE (not applied) and stays unmarked. Only a timeout or a reset
-        # while the request was in flight leaves the write ambiguous.
-        if isinstance(e.reason, (TimeoutError, socket.timeout)):
-            _transport(failure, "timeout")
-        elif isinstance(e.reason, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError)):
-            _transport(failure, "connection")
+        # aegis-4fl.6 (dearing ruling on edmo-8): a failure BEFORE the connection
+        # was established (refused, unresolvable, unreachable, CONNECT timeout)
+        # sent nothing: DETERMINATE, unmarked. Once connected, a timeout or reset
+        # while sending stays INDETERMINATE (the request may have been applied):
+        # the conservative choice costs a deferral, never a duplicate write.
+        # Tracked: the connect outcome decides. Untracked (interposed urlopen):
+        # only a reason that itself proves nothing was sent is determinate.
+        established = connection["established"]
+        if established is True or (established is None and not _never_sent(e.reason)):
+            timed_out = isinstance(e.reason, (TimeoutError, socket.timeout))
+            _transport(failure, "timeout" if timed_out else "connection")
         raise failure from e
     except http.client.HTTPException as e:
         failure = PlaneError(
