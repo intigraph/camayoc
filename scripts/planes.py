@@ -32,6 +32,7 @@ except ModuleNotFoundError:
     from scripts import quipu_auth
 
 import argparse
+import http.client
 import json
 import os
 import re
@@ -104,7 +105,25 @@ ROUTES: dict[str, str] = {
 
 
 class PlaneError(RuntimeError):
-    """A plane operation failed. Never swallowed into a silent ROOT write."""
+    """A plane operation failed. Never swallowed into a silent ROOT write.
+
+    ``transport`` is set only by ``_post`` for a failure of the request itself
+    after it was sent ("timeout", "server_error" or "connection"): the store may
+    or may not have applied it. Failures before the send leave it ``None``.
+    """
+
+    transport: str | None = None
+
+
+#: http.client failures raised while READING a response, i.e. after the send.
+_RESPONSE_FAILURES = (http.client.IncompleteRead, http.client.BadStatusLine,
+                      http.client.LineTooLong, http.client.UnknownProtocol,
+                      http.client.UnknownTransferEncoding)
+
+
+def _transport(exc: PlaneError, kind: str) -> PlaneError:
+    exc.transport = kind
+    return exc
 
 
 _UNSAFE_HEADER = re.compile(r"[^\x21-\x7e ]")
@@ -241,19 +260,48 @@ def _post(path: str, body: dict, *, client: str, form: bool = False,
                 "Writes must NOT fall back to ROOT: an unlabelled plane is "
                 "quarantine's appearance without its substance."
             ) from e
-        raise PlaneError(f"{path} failed: HTTP {e.code} {e.read()[:200]!r}") from e
+        # Classify from the status FIRST: a 5xx/408 whose body then truncates or
+        # stalls must still be marked indeterminate (aegis-4fl review). The body
+        # is diagnostic only, so its read is bounded and best-effort.
+        kind = "timeout" if e.code == 408 else "server_error" if e.code >= 500 else None
+        try:
+            detail = repr(e.read(200)[:200])
+        except Exception as body_error:  # noqa: BLE001 - diagnostics never mask the status
+            detail = f"<body unreadable: {type(body_error).__name__}>"
+        failure = PlaneError(f"{path} failed: HTTP {e.code} {detail}")
+        if kind is not None:
+            _transport(failure, kind)
+        raise failure from e
     except urllib.error.URLError as e:
         # Distinguished from a refusal on purpose: "could not look" is not
         # "the plane is absent".
-        raise PlaneError(f"{path} unreachable: {e.reason} — this is not evidence about the plane") from e
+        failure = PlaneError(f"{path} unreachable: {e.reason} — this is not evidence about the plane")
+        # A refused, unresolvable or unreachable connection sent nothing: that is
+        # DETERMINATE (not applied) and stays unmarked. Only a timeout or a reset
+        # while the request was in flight leaves the write ambiguous.
+        if isinstance(e.reason, (TimeoutError, socket.timeout)):
+            _transport(failure, "timeout")
+        elif isinstance(e.reason, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError)):
+            _transport(failure, "connection")
+        raise failure from e
+    except http.client.HTTPException as e:
+        failure = PlaneError(
+            f"{path} gave a broken answer ({type(e).__name__}); the request may have been "
+            "applied — verify by reading back before retrying")
+        # Only a broken RESPONSE is indeterminate: the request was already sent.
+        # InvalidURL and the CannotSend*/state errors fail before transmission, so
+        # they stay unmarked (determinate: nothing was sent).
+        if isinstance(e, _RESPONSE_FAILURES):
+            _transport(failure, "connection")
+        raise failure from e
     except (TimeoutError, OSError) as e:
         # A timeout while READING the response is not a URLError, and used to
         # escape uncaught. For a write it is INDETERMINATE: the store may have
         # committed (aegis-4c3ppi chunk 02: client timeout, all 100 triples landed).
-        raise PlaneError(
+        raise _transport(PlaneError(
             f"{path} gave no answer ({type(e).__name__}: {e}); the request may have been "
             "applied — verify by reading back before retrying"
-        ) from e
+        ), "timeout" if isinstance(e, (TimeoutError, socket.timeout)) else "connection") from e
 
 
 def ensure_planes(timestamp: str) -> list[dict]:
