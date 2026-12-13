@@ -254,7 +254,7 @@ def directive_traceability(client: quipu.Client, args: dict) -> list[str]:
     if args.get("trackedBy") and not args.get("governedBy"):
         rows = client.query(f"SELECT DISTINCT ?policy {dataset} WHERE {{ "
                             f"?policy a <{a}Policy> . FILTER(isIRI(?policy)) }} "
-                            "ORDER BY ?policy LIMIT 2")
+                            "ORDER BY ?policy LIMIT 2", require_complete=True)
         if len(rows) == 1:
             args["governedBy"] = quipu.value(rows[0]["policy"])
         elif not args.get("traceabilityDueAt"):
@@ -467,6 +467,10 @@ def record(entity_name: str, args: dict, *, supersede: str | None = None, flags:
                     lit(v) + ("^^" + iri_ref(definitions.expand(f["datatype"]))
                               if f.get("datatype") == "xsd:dateTime" else "")
                     for v in resolved[name]]
+            if entity_name == "directive" and name == "trackedBy":
+                # Share the public link with operator capture. The pinned domain
+                # shape still needs the generated trackedBy compatibility edge.
+                triples.append(f"<https://w3id.org/intigraph/quechua/ns#aboutWorkItem> {objs[0]}")
             triples.append(f"{pred} {', '.join(objs)}")
         if legacy_subject(version) or legacy_subject(key):
             raise BadInput(version)
