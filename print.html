@@ -4553,7 +4553,7 @@ checks arithmetic; this would check intent).</li>
 is a scorer selection plus a benchmark against the lexical arm on the same
 inputs. Report agreement, confidence distribution, and the NO COVERAGE rate.</p>
 <p><strong>Built 2026-09-21 (slot 2, question mapping):</strong> <code>scripts/jev.py</code> is the only Jev client (bearer
-key from <code>TYPESAFE_API_KEY</code>; no key -&gt; <code>JevUnavailable</code>, never a silent
+key from the environment or a file; no key -&gt; <code>JevUnavailable</code>, never a silent
 fallback). <code>competency.py --method jev</code> poses ONE <code>choice</code> per asked question
 with the 91 suite questions plus a reserved <code>none-of-these</code> option; the verdict
 carries <code>method: jev-latest-choice-v1</code>, <code>semantic: true</code>, the instructions, the
@@ -4561,15 +4561,14 @@ model, the confidence, the none probability, and <code>abstained</code>, which f
 <code>Empty</code>. Tests: <code>tests/test_jev.py</code> (fake transport, no network). Slot 1
 (settled-decision collision, <code>noul</code>) is next.</p>
 <p>Run it:</p>
-<pre><code class="language-bash">export TYPESAFE_API_KEY=...   # from your secret store
+<pre><code class="language-bash">export TYPESAFE_API_KEY_FILE="$HOME/.config/jev/api_key"
 python3 scripts/competency.py --method jev "what did we decide about the build-host reboot?"
 python3 scripts/competency.py --method lexical "what did we decide about the build-host reboot?"
 </code></pre>
 <h2 id="6-blockers-before-any-of-it"><a class="header" href="#6-blockers-before-any-of-it">6. Blockers before any of it</a></h2>
 <ul>
-<li><del>Jev API access (waitlist)</del> Account exists (2026-09-20). The key lives in
-Infisical as <code>TYPESAFE_API_KEY</code> (aegis-6016ma rule); scripts read it from the
-environment only.</li>
+<li>Live calls require a Jev API key. Point <code>TYPESAFE_API_KEY_FILE</code> at a
+private key file. An explicit <code>TYPESAFE_API_KEY</code> takes precedence.</li>
 <li><del>Egress</del> Measured 2026-09-21: <code>POST api.typesafe.ai/v1/systemone</code> answers
 403 (reachable, unauthenticated) in 0.24 s from both crew hosts. The database host
 is still unmeasured.</li>
@@ -4595,10 +4594,9 @@ places than camayoc. Each row is a bead under the epic named at the bottom.</p>
 <tr><td>bobbin</td><td>retrieval floor: does this chunk answer the query</td><td><code>noul</code> per chunk</td><td>strong</td><td>aegis-xd2nko (insufficient context)</td></tr>
 <tr><td>yupana</td><td>grounded-predicate evaluator for edit policies</td><td><code>noul</code> per predicate</td><td>strong</td><td>aegis-vwvjwl</td></tr>
 <tr><td>shantytown</td><td>board hygiene: route by domain, duplicate?, escalation severity</td><td><code>choice</code> / <code>noul</code> / <code>score</code></td><td>strong (volume)</td><td>aegis-cvd2xu context</td></tr>
-<tr><td>homelab ops</td><td>alert triage: severity + owner; governor stop deliberate-or-fault</td><td><code>score</code> + <code>choice</code></td><td>good</td><td>—</td></tr>
+<tr><td>monitoring</td><td>assign alert severity and owner</td><td><code>score</code> + <code>choice</code></td><td>good</td><td>—</td></tr>
 <tr><td>NeuralAmplifier</td><td>grounding-fact rank, tier routing, semantic guard</td><td><code>score</code> / <code>choice</code> / <code>noul</code></td><td>good</td><td>na-htm</td></tr>
 <tr><td>evals</td><td>rubric judge for NA evals and quipu conformance</td><td><code>score</code></td><td>good</td><td>—</td></tr>
-<tr><td>resume (hammond)</td><td>recruiter inbound disposition</td><td><code>choice</code> + <code>noul</code>s</td><td>immediate</td><td>job-patrol skill</td></tr>
 </tbody></table>
 </div>
 <p><strong>Never:</strong> inside quipu (no model in the store), plane routing by <code>sourceKind</code>,
