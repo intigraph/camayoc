@@ -20,7 +20,7 @@ bp = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bp)
 BASE = 'https://example.org/build/'
 GRAPH = BASE + 'graph/ingress/build-provenance'
-TIME = '2026-01-01T00:00:00Z'
+TIME = '2026-12-13T00:00:00Z'
 BOM = {'bomFormat': 'CycloneDX', 'specVersion': '1.5', 'components': [
     {'name': 'library', 'version': '1.2', 'hashes': [{'alg': 'SHA-256', 'content': 'b' * 64}]}]}
 ARGS = dict(name='example-artifact', version='2.0', sha256='a' * 64, base=BASE)
@@ -64,6 +64,12 @@ def requires_provenance_cli(target):
 @requires_provenance_cli
 class NativeLane(unittest.TestCase):
     def test_queries_isolation_and_merge(self):
+        fixture = ROOT / 'tests/fixtures/build-provenance'
+        bom = json.loads((fixture / 'quipu-kg.cdx.json').read_text())
+        artifact = dict(name='quipu-kg', version='0.19.23', base=BASE,
+                        sha256='ec5608a98a740a696ee3a165d3fc9eec7757b441abf1d546a77d82ae94d8ada3')
+        dependencies = {bp.component(c) for c in bom['components']}
+        self.assertEqual(len(dependencies), 359)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             root.chmod(0o700)
@@ -101,23 +107,36 @@ class NativeLane(unittest.TestCase):
             mini_args = ['--owner', 'local', '--name', 'provenance', '--mini', 'lane.db']
             run('mini', 'materialize', *mini_args, '--writable', GRAPH, '--timestamp', TIME)
             lane = minis / 'lane.db'
-            bp.ingest(BOM, lane=lane, timestamp=TIME, executable=QUIPU_PROVENANCE, **ARGS)
-            queries = []
-            for filename, substitutions in [
-                ('built-against.rq', {'ARTIFACT_SHA256': 'a' * 64}),
-                ('containing-artifacts.rq', {'DEPENDENCY_NAME': 'library', 'DEPENDENCY_SHA256': 'b' * 64}),
-            ]:
-                query = (ROOT / 'competency/build-provenance' / filename).read_text()
-                for key, value in substitutions.items():
-                    query = query.replace(key, value)
-                queries.append(query)
-                before = run('read', query, '--db', home)
-                local = run('read', query, '--db', lane)
-                self.assertNotIn('library' if filename.startswith('built') else 'example-artifact', before)
-                self.assertIn('library' if filename.startswith('built') else 'example-artifact', local)
+            receipt = bp.ingest(bom, lane=lane, timestamp=TIME, executable=QUIPU_PROVENANCE, **artifact)
+            self.assertEqual(receipt, {'graph': GRAPH, 'triples': 1799})
+
+            def query(filename, **params):
+                sparql = (ROOT / 'competency/build-provenance' / filename).read_text()
+                for key, value in params.items():
+                    sparql = sparql.replace(key, value)
+                return sparql
+
+            forward = query('built-against.rq', ARTIFACT_SHA256=artifact['sha256'])
+            reverse = query('containing-artifacts.rq', DEPENDENCY_NAME='adler2',
+                            DEPENDENCY_SHA256='320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa')
+
+            def rows(question, store):
+                # The CLI emits tab-separated bindings with an IRI in column one.
+                output = run('read', question, '--db', store)
+                return [tuple(json.loads(v) for v in line.split('\t')[1:])
+                        for line in output.splitlines() if '\t"' in line]
+
+            def answers(store):
+                self.assertCountEqual(rows(forward, store), dependencies)
+                self.assertEqual(rows(reverse, store), [
+                    (artifact['name'], artifact['version'], artifact['sha256'])
+                ])
+
+            answers(lane)
+            for question in (forward, reverse):
+                self.assertEqual(rows(question, home), [])
             run('mini', 'merge', *mini_args, '--timestamp', TIME)
-            for query, expected in zip(queries, ('library', 'example-artifact')):
-                self.assertIn(expected, run('read', query, '--db', home))
+            answers(home)
 
 
 if __name__ == '__main__':
