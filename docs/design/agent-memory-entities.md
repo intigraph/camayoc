@@ -4,7 +4,7 @@
 > [implementation reconciliation and staged design](agent-memory-contract-review.md)
 > for current source/live boundaries and proposed corrections to key identity,
 > authenticated authority, concurrent supersession and migration admission.
-> Historical measurements and prescriptions below are not deployment authority.
+> These examples do not authorize a deployment.
 
 Status: DESIGN, for review by the quipu lead. Tracked as aegis-gshu.11 under
 the epic aegis-gshu. This is the contract that the bobbin recall work
@@ -20,70 +20,69 @@ the capture, promotion through shapes adds the structure, and supersession
 replaces pile-up. Once all of that is verified, Claude auto-memory is turned
 off.
 
-This repository is public. The measurements below are counts and kinds only,
-and no memory-file content appears here.
+## 1. How to classify memory
 
-## 1. What real usage looks like (measured 2026-10-28)
+The examples in this section use an invented documentation project.
+They illustrate classification and migration without relying on a private
+inventory. None of the example counts estimate deployment size.
 
-### 1.1 Claude memory files
+### 1.1 From files to records
 
-Source: `~/.claude/projects/*/memory/*.md` on the operator's Mac. The type
-comes from the frontmatter `metadata.type`. "Kind" is a manual classification
-of each file by what it records.
+Suppose a team builds a searchable field guide. Its author and editor keep
+notes under four frontmatter types. A shared index links to the notes.
 
-| Project | Files | feedback | project | reference | user |
+| Workspace | Files | feedback | project | reference | user |
 |---|---:|---:|---:|---:|---:|
-| administrator workspace | 136 | 59 | 55 | 16 | 6 |
-| personal project | 19 | 15 | 3 | 0 | 1 |
-| gascity city | 6 | 2 | 3 | 0 | 1 |
-| workspace root | 3 | 2 | 1 | 0 | 0 |
-| **Total** | **164** | **78** | **62** | **16** | **8** |
+| Guide | 6 | 2 | 2 | 1 | 1 |
+| Indexer | 4 | 1 | 2 | 1 | 0 |
+| **Total** | **10** | **3** | **4** | **2** | **1** |
 
-Five more projects keep a `MEMORY.md` index with no topic files, 145 lines in
-total. The four projects above add 4 more `MEMORY.md` indexes, so there are 9
-indexes in all. The administrator's index alone is 134 lines and 23 KB, which
-comes to about 6k tokens loaded into every session whether or not any of it
-is relevant.
+Classify each note by what a reader needs to recall. The guide has two
+handoffs from the same editor. The indexer has an older and a newer
+decision about the same export format.
 
-| Recurring kind | Files | Bytes | Frontmatter types it hides under | Entity |
-|---|---:|---:|---|---|
-| Standing order or standing task | 49 | 63 KB | feedback 44, project 5 | Directive |
-| Dated handoff | 27 | 169 KB | project 27 | Handoff |
-| Writing, format or channel convention of a person | 24 | 28 KB | feedback 18, user 6 | Preference |
-| One ruling on a scoped question | 17 | 22 KB | feedback 10, project 5, user 1, reference 1 | Decision |
-| Where a system lives and how to reach it | 16 | 31 KB | reference 9, project 7 | Reference |
-| Tool limit, gotcha or term meaning | 16 | 21 KB | feedback 6, reference 5, project 4, user 1 | Lesson |
-| Current setup of a system | 14 | 30 KB | project 14 | split: Decision 2, Reference 7, board item or retired 5 |
-| Who's who | 1 | 2 KB | reference 1 | Person |
+| Recurring kind | Files | Frontmatter | Example | Entity |
+|---|---:|---|---|---|
+| Standing order or task | 1 | feedback | Check all links before publication. | Directive |
+| Dated handoff | 2 | project | The glossary is ready for proofreading. | Handoff |
+| Writing, format or channel convention | 1 | user | The editor prefers inline suggestions. | Preference |
+| Ruling on a scoped question | 2 | feedback, project | Use CSV for export. Later the team chooses JSON for the same export. | Decision |
+| Where a system lives and how to reach it | 1 | reference | The preview route is `/preview`. | Reference |
+| Tool limit, gotcha or term meaning | 1 | feedback | A blank heading produces an empty anchor. | Lesson |
+| Current setup | 1 | project | The index lives under `build/index` and needs a rebuild. | Split the locator into a Reference and the task into a board item. Retain any design rationale as a Decision. |
+| Who's who | 1 | reference | The guide has a designated editor. | Person |
 
-Findings that drive the design:
+The examples expose five failure modes.
 
-| # | Measurement | Consequence |
+| ID | Failure | Consequence |
 |---|---|---|
-| F1 | The four frontmatter types do not predict the kind. "feedback" holds four of the kinds. | Type by kind, with one create tool per kind. Never derive a kind from the file type. |
-| F2 | Handoffs are 16% of the files and 46% of the bytes (169 of 367 KB). Only the newest one is ever read. Their 539 bullets are mostly item states that duplicate the work board. | Keep one current Handoff per agent that supersedes the last one, and keep item state on the board. |
-| F3 | 12 files retire an earlier rule in prose, and the old file stays live. There are 3 live contradictions across projects: 2 compensation rules and 1 disclosure rule. An outbound send guard tripped on one of them on 10/26. | Supersession has to be an edge on a controlled natural key, and recall must drop superseded records. |
-| F4 | 85 of 164 files (52%) were older than 21 days by file mtime at 2026-10-28T05:00Z; the median age was 22 days. A re-run hours later counted 83, because mtimes move. | Every entity gets a review age, and the existing `review_due.py` reactor fires on it. |
-| F5 | 26 of the 137 non-handoff files match the case-insensitive regex `<secret-store product name>\|api.key\|_KEY\|token\|password\|passkey\|credential\|keychain`. A narrower regex (`<secret-store product name>\|token\|passkey\|api key\|password\|secret`) matches 24. | A Reference stores a location and a key name only, and the tool refuses anything that looks like a secret (section 3). |
+| F1 | The same feedback label covers a rule, a choice and a tool limit. | Select the create tool by meaning. Frontmatter alone cannot choose the entity. |
+| F2 | Both handoffs repeat task states that change on the board. | Keep one current Handoff per agent, link its predecessor and leave task status on the board. |
+| F3 | The export decision changes in prose while the first choice remains current in search. | Ask the issuer to resolve the conflict. Link versions by natural key and supersession so recall returns the current choice. |
+| F4 | Copying the preview note refreshes its modification time even if the route has expired. | Assign a review age to each entity and use `review_due.py` to trigger review. |
+| F5 | A connection note can accidentally contain a credential. | A Reference may contain a locator and key name only. Reject secret values at creation (section 3). |
 
-### 1.2 What is already in quipu
+### 1.2 Classifying existing graph records
 
-| Measurement | Value | Consequence |
+Consider a separate synthetic graph for the same guide. These examples
+illustrate compatibility checks before introducing stricter memory shapes.
+
+| Input | Example condition | Handling |
 |---|---|---|
-| `aegis:Directive` nodes | 923, all with label and comment. 159 have `derived_from`, 8 `supersedes`, 5 `sourceKind`, and there are 70+ ad hoc predicates | The class exists. Its fields are free-for-all, so the shape must name the fields. |
-| `aegis:OperationalRule` (crew rules, `crew_process_rules`) | 137 (58 in `aegis-crew-process-rules`) | Keep these as is. Directive recall unions them in. |
-| `aegis:Incident` | 78 (label and comment; `affects` 21, `caused_by` 13) | The class exists, with no lifecycle fields yet. |
-| `aegis:Decision` | 50: 1 with `chose`, 0 with `outcome`, 49 with neither | Today's Decision records pass neither Decision shape. No governance decision exists in the graph yet. |
-| Untyped ruling episodes (`prov:Activity`, label `stiwi-ruling*`/`stiwi-directive*`) | 34, from 2026-09-02 to 2026-10-27 | This is the de facto capture tier, so promotion starts here. |
-| `aegis:Person` | 3 | Keep Person minimal. |
-| Stored and compiled `/ask` catalog | 81 entries | None of them recalls a memory entity. `crew_process_rules`, `camayoc_lapsed_directives` and `daily_brief_ask*` are adjacent but are not recall. |
+| `aegis:Directive` | A link-check rule has a label and comment but no natural key. | Name required fields explicitly and scope validation to memory records. |
+| `aegis:OperationalRule` | The build policy is already available through `crew_process_rules`. | Include it in directive recall without rewriting the policy. |
+| `aegis:Incident` | A failed preview has an affected service but no recovery time. | Preserve the incident and track lifecycle fields separately. |
+| `aegis:Decision` | A legacy entry lacks both `chose` and `outcome`. | Refer it to the producer. Never infer approval from the label. |
+| Untyped `prov:Activity` | An editor recorded a ruling in a session note. | Treat it as a capture pending promotion. |
+| `aegis:Person` | A public handle identifies the editor. | Keep the record minimal. |
+| Stored and compiled `/ask` queries | A build-policy query cannot recall the editor's preference. | Verify each memory recall query independently. |
 
-### 1.3 Why the 10/27 Decision write was refused
+### 1.3 Why a Decision write can fail
 
-An administrator agent tried to record a human ruling and failed twice. The
-first attempt was refused with `unknown rdf:type a:Rule`: no Rule class
-exists. The second attempt, as `aegis:Decision`, drew 25 violations, because
-two loaded shape graphs claim `aegis:Decision` with different meanings:
+Suppose the editor records the export choice as `aegis:Rule`. A vocabulary
+without that class refuses the write. Retrying as `aegis:Decision` exposes a
+second problem when two loaded shape graphs assign different meanings to
+the same class:
 
 | Owner | Shape | Required fields | Meaning |
 |---|---|---|---|
@@ -121,8 +120,7 @@ migration, owned by the quipu lead:
 5. **Never retype a sealed record.** `src/governance/decision_seal.rs` digests
    every fact except `signature` and `prov:wasGeneratedBy`, so `rdf:type` is
    inside the seal. Retyping would void the verdict under `verify_recorded`.
-   The live graph holds 0 nodes with `evidenceHash` plus `outcome`, so nothing
-   needs retyping today. Any created before the migration release stay
+   Records sealed before the migration release stay
    `aegis:Decision` and are read through the dual-class path for as long as
    they exist.
 6. **Tests touched:**
@@ -144,12 +142,12 @@ promoted once the release lands.
 Keep 9 entities, merge 3 and drop 1:
 
 - **Merged:** Rule and Directive are one entity. Constraint folds into Lesson
-  (3 files are environment limits). Feedback folds into Lesson or Preference
+  (for example, an environment limit). Feedback folds into Lesson or Preference
   by content (F1).
-- **Dropped:** Role. CrewRole (17 nodes) and a domain graph's Role class
+- **Dropped:** Role. CrewRole and a domain graph's Role class
   already exist.
-- **Kept with no memory files behind them:** Incident (78 graph nodes; outages
-  sit inside handoffs today) and Finding (watch and study output).
+- **Kept independently of file imports:** Incident (outages that might
+  otherwise stay buried in handoffs) and Finding (watch and study output).
 
 ### 2.1 Natural keys that dedupe
 
@@ -220,7 +218,7 @@ The shape is the single source of truth for each tool.
   `shapes/agent-memory.shapes.ttl` holds one NodeShape per entity. Every
   property carries `sh:name` (the argument name), `sh:description` (help
   text) and `sh:message` (the plain-word refusal). A lint fails the build on
-  any minCount without an `sh:message`, which is the 10/27 bug class.
+  any minCount without an `sh:message`, which is the failure described in section 1.3.
 - **Sidecar (tool-only facts).** `tools/memory/<entity>.tool.json` holds the
   verb (`record_decision`), the CLI noun (`cy decision`), the natural-key
   parts, the default lifecycle, the sourceKind rule, and one worked example.
@@ -325,7 +323,7 @@ class and a capture must never be refused.
   file-redirect, import or prompt).
 - Optional: `aegis:kindHint`, `aegis:about`.
 - Never refused for content, but the section 3 secret rules still apply.
-- The 34 existing ruling episodes are captures already.
+- Existing untyped ruling episodes already qualify as captures.
 
 **Producers** (code, not agents):
 
@@ -369,22 +367,21 @@ missing fields and conflicts. A second run without `--dry-run` writes the
 records. Each source file moves to `memory/archive/`, and nothing is deleted.
 The MEMORY.md index becomes a 3-line pointer to `cy recall`.
 
-| Source | Count | Target |
-|---|---:|---|
-| Directive files | 49 | 49 Directive |
-| Preference files | 24 | 24 Preference |
-| Decision files | 17 | 17 Decision (the 3 F3 contradictions resolved by the issuer first) |
-| Reference files | 16 | 16 Reference (key names only, F5) |
-| Lesson files | 16 | 16 Lesson |
-| Current-setup notes | 14 | 2 Decision, 7 Reference, 5 to board items or retired |
-| Who's-who file | 1 | 1 Person plus 1 Reference |
-| Handoff files | 27 | 1 Handoff per agent (newest); 26 archived as files |
-| `MEMORY.md` indexes | 9 | Replaced by the pointer. Lines with no topic file (145, in 5 projects) are imported as captures |
-| Quipu ruling episodes | 34 | Promoted through section 5 |
-| Quipu `aegis:Decision` without `chose` | 49 | Untouched. Their producer owns them; listed for the quipu lead |
+For the ten synthetic files in section 1.1, check the import by source
+kind. A file may split into several records or contribute only history.
 
-Expected result: about 130 typed entities from 164 files, plus 34 promoted
-episodes.
+| Source | Files | Expected disposition |
+|---|---:|---|
+| Directive, Preference, Lesson and Person notes | 4 | One record of each kind. |
+| Decision notes | 2 | Resolve the export choice with the issuer and preserve the superseded version (F3). |
+| Reference note | 1 | Retain the locator after the secret check (F5). |
+| Current setup | 1 | A Reference for the index and a board item for the rebuild. |
+| Handoffs | 2 | One current Handoff for the editor and one archived predecessor. |
+
+Import index entries without topic files as captures. Promote eligible
+ruling episodes through section 5. Leave legacy decisions without `chose`
+with their producer for review. Reconcile each source independently before
+applying the gate below.
 
 **Gate for `autoMemoryEnabled:false`.** This was decided on 10/28, and tambo
 flips the setting. All five checks must hold:
@@ -517,8 +514,8 @@ proposal (`quipu_propose_schema_change`) that covers:
    `example`, `agent`, `next`, `waitingOn`, `handoffContext`, `subject`,
    `locator`, `secretRef`, `access`, `alias`, `supersedes`.
 2. **Tightening live classes.** `MemoryDirectiveShape` targets
-   `aegis:Directive`, which has 923 live nodes with free-form fields (§1.2).
-   They are not revalidated until rewritten, but any rewrite would be refused.
+   `aegis:Directive`, which can include legacy records with free-form fields (§1.2).
+   Rewriting such a record can trigger validation and refusal.
    The proposal must choose between migrating them or scoping the shape to
    memory records (`sh:targetSubjectsOf aegis:naturalKey` plus a class check).
 3. **The Decision split (§1.3).** `MemoryDecisionShape` cannot load beside
@@ -529,5 +526,5 @@ proposal (`quipu_propose_schema_change`) that covers:
 5. **The recall stored queries** `queries/mem_*.json`.
 
 The proposal is written up in `docs/design/proposals/agent-memory-schema.md`.
-It has the live Directive census (0 of 923 meet the shape), the decision to
-scope rather than migrate, and the ordered accept and load steps (aegis-gshu.12).
+It describes the Directive compatibility check, the decision to scope
+validation and the ordered acceptance and loading steps.

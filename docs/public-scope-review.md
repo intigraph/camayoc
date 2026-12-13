@@ -33,6 +33,22 @@ Each hit was read and given one verdict below.
 | Jev examples and secret detection fixtures | `docs/design/jev-typed-decisions.md`, `scripts/jev.py`, `scripts/jev_bench.py`, `scripts/settled_decisions.py`, `tests/test_memory_secret_rules.py` | Personal workflow references and deployment-specific examples | Removed the job-search example, documented portable key configuration and substituted synthetic paths in the tests. |
 | Generic uses of "family" | windows, liveness, diagram fonts | Not personal (stream families, question families, font families) | None. |
 
+## Example provenance
+
+The memory design uses a fictional field guide to illustrate classification,
+conflict resolution and migration. The GitHub ingress design specifies the
+permissions and verification contract. Each deployment maintains its own
+registration checklist.
+
+The competency benchmark introduced in `3879b5c4` uses labelled questions.
+Rows 1, 6, 13 and 14 exercise the crew task lifecycle templates for rationale,
+conflict, source kind and point-in-time recall. Row 16 exercises document
+chunk order. Row 23 adapts an earlier CLI example to test an ambiguous
+choice between metric discovery and retrieval. These are authored inputs.
+A host in a question supplies the subject, and the expected answer is a
+question ID. The scorer does not query that host. The two historical result
+files preserve the original inputs and predictions for reproducibility.
+
 ## Releases that contain removed files
 
 The home and job interfaces first shipped in the `v0.1.12` source tag and are
