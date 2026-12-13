@@ -142,3 +142,25 @@ class ReleasePreparation(unittest.TestCase):
                 proof.verify(tag, "workflow_dispatch")
         with self.assertRaises(ValueError):
             proof.verify(TAG, "pull_request")
+
+    def test_artifact_checkouts_cannot_follow_a_temporarily_moved_tag(self):
+        # Preparation, source and final tag all agree. A desktop checkout
+        # from a different commit must still fail before any build runs.
+        workflows = ROOT / ".github/workflows"
+        release = yaml.safe_load((workflows / "release.yml").read_text())["jobs"]
+        for caller, builders in (("desktop", ("bundle", "windows-bundle")), ("verify", ("verify",))):
+            job = release[caller]
+            self.assertEqual(job["with"]["revision"], "${{ needs.preparation.outputs.revision }}")
+            workflow = yaml.safe_load((ROOT / job["uses"]).read_text())
+            for builder in builders:
+                with self.subTest(builder=builder):
+                    checkout, guard = workflow["jobs"][builder]["steps"][:2]
+                    self.assertEqual(checkout["with"]["ref"],
+                                     "${{ github.event_name == 'pull_request' && github.sha || inputs.revision }}")
+                    self.assertEqual(guard["env"]["EXPECTED_REVISION"], checkout["with"]["ref"])
+                    self.assertEqual(guard["shell"], "bash")
+                    for actual, expected in [(MERGE, MERGE), (HEAD, MERGE), (MERGE, "")]:
+                        shell = 'git() { echo "$ACTUAL"; }\n' + guard["run"]
+                        result = subprocess.run(["bash", "-e", "-c", shell],
+                                                env=dict(ACTUAL=actual, EXPECTED_REVISION=expected))
+                        self.assertEqual(result.returncode == 0, actual == expected)

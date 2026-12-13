@@ -41,11 +41,12 @@ jobs:
     uses: ./.github/workflows/release-proof.yml
     with:
       tag: ${{ github.event.inputs.tag || github.ref_name }}
+      revision: ${{ needs.preparation.outputs.revision }}
   desktop:
     needs: preparation
     uses: ./.github/workflows/desktop-bundle.yml
     with:
-      tag: ${{ github.event.inputs.tag || github.ref_name }}
+      revision: ${{ needs.preparation.outputs.revision }}
   publish:
     needs: [preparation, verify, desktop]
     runs-on: ubuntu-latest
