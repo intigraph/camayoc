@@ -33,7 +33,7 @@ log failures emit a fixed diagnostic without private data. A grant verdict count
 an attempted call, independently of the adapter's eventual outcome.
 
 ```bash
-cy grant check home.play --arg device=example
+cy grant check brief.rikuy-pin --arg tag=rikuy-v1.2.3
 ```
 
 This dry check prints an observation without running a command or appending a log.

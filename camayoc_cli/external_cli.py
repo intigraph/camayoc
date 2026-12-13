@@ -1,4 +1,4 @@
-"""Host-local argv recipes with private receipts and optional device policy."""
+"""Host-local argv recipes with private receipts."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -150,14 +150,6 @@ def call(declaration, command, arguments, config_path):
             if spec.get('pattern') and not re.fullmatch(spec['pattern'], value):
                 raise Refused('invalid parameter '+key)
             values[key] = value
-        if declaration['name'] == 'home':
-            device = values.get('device', values.get('tv'))
-            if device in cfg.get('deny_devices', []):
-                raise Refused('device is denied', 'authorisation')
-            if device not in cfg.get('allow_devices', []):
-                raise Refused('device is not allowed', 'precondition')
-            if command['reach'] != 'read' and values.get('confirm') is not True:
-                raise Refused('needs an explicit request from a person; see the device rules', 'authorisation')
         timeout = cfg.get('timeout', 120)
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout <= 180:
             raise Refused('timeout must be in (0, 180] seconds')
@@ -188,8 +180,6 @@ def call(declaration, command, arguments, config_path):
             if not isinstance(value, str) or key in env or not re.fullmatch(r'[A-Z][A-Z0-9_]*', key):
                 raise Refused('invalid environment setting')
             env[key] = value
-        if 'plex_url' in cfg:
-            env['PLEX_URL'] = cfg['plex_url']
         recipe = cfg['commands'][command['name'].split('.')[1]]
         templates = recipe.get('steps', [recipe.get('argv')])
         if not isinstance(templates, list) or not templates:

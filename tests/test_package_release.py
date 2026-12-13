@@ -26,6 +26,12 @@ class SourceRelease(unittest.TestCase):
         self.repo.mkdir()
         self.old = PACK.ROOT
         PACK.ROOT = self.repo
+        # Release identity otherwise falls back to the running checkout's
+        # origin, which a disposable or local-path clone need not have. Pin
+        # it so the fixture does not depend on where the suite is checked out.
+        identity = patch.dict(os.environ, {"GITHUB_REPOSITORY": "release-owner/source-fixture"})
+        identity.start()
+        self.addCleanup(identity.stop)
         self.git("init", "-q")
         self.git("config", "user.name", "Release test")
         self.git("config", "user.email", "test@example.invalid")

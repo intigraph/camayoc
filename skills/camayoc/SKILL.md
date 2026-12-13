@@ -36,6 +36,27 @@ parameters.
 Before deciding anything a past session may have decided, ask. The
 competency questions in `competency/` are the canonical set.
 
+For memory saved with `cy record`, start with `cy recall directive`,
+`cy recall decision` or `cy recall reference`. Narrow the lookup with
+`--applies-to`, `--about` or `--subject`, respectively.
+
+For keyword discovery with `quipu_search`, put the entity first and use
+3 to 5 terms. For example, to search declared memory with the default
+plane namespace, send
+
+```json
+{"query":"scheduler retry policy","mode":"keyword","graph":"https://camayoc.local/plane/crew/declared"}
+```
+
+Use the full graph IRI. A provenance group name cannot select a graph.
+If `CAMAYOC_PLANE_NS` is set, append `crew/declared` to that namespace.
+Observed records use `crew/records` and inferred records use `crew/inferred`.
+
+Check `search_scope.graphs` and coverage in the response. A default search
+may cover only ROOT. `NO CONTEXT` cannot rule out a record in a named graph
+outside that scope. If the search is partial or refuses the graph, coverage
+remains unknown.
+
 **Map before you write SPARQL.** Call the `map_question` tool (jev MCP
 server, shipped with this plugin) with the question as you would phrase it;
 from a shell, `python3 scripts/competency.py --map "<question>"` returns

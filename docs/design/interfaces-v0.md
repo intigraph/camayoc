@@ -1,14 +1,19 @@
 # Declarative interfaces v0
 
-**Implementation status:** job and home slices implemented; fin, print, other adapters,
+**Implementation status:** local-graph and external-cli adapters implemented; the
+shipped declaration is `interfaces/brief.toml`. Personal domains (job search,
+home entertainment) were removed from this repository; fin, print, other adapters,
 pendant recipes and warrant binding remain follow-up work. No release or
 private-store migration is performed by this change.
 
 ## Declaration and generated surfaces
 
-`interfaces/job.toml` contains public schemas and command definitions only.
-It ports the job schema and local graph semantics from lifegraph. Personal
-field `steveQuote` becomes `quote`; personal defaults are omitted. Publication
+`interfaces/<domain>.toml` contains public schemas and command definitions only.
+The repository ships general domains only; personal and household domains
+belong in the deployment's own repository (see
+[the public scope review](../public-scope-review.md)). The local-graph adapter
+is exercised by the synthetic test-only declaration
+`tests/fixtures/interfaces/sample.toml`, which is never shipped. Publication
 is deliberately omitted from v0. The original memory tool files remain unchanged.
 
 Run `just interface-tools` to generate CLI definitions, MCP definitions,
@@ -26,7 +31,7 @@ Interface commands require Python 3.11+ for standard-library TOML parsing;
 Python 3.10 refuses them with a plain message while the memory commands remain
 available. The wheel has no runtime dependencies.
 
-The adapter requires `~/.config/camayoc/interfaces/job.toml`. Nothing falls back
+The adapter requires `~/.config/camayoc/interfaces/<domain>.toml`. Nothing falls back
 to the central Quipu server. Example configuration, using synthetic paths:
 
 ```toml
@@ -34,8 +39,8 @@ repo = "/path/to/private/repository"
 data = "pendant/export.nt"
 db = ".quipu/local.db"
 # Optional existing local store identifiers and shapes:
-# graph = "urn:local:graph:job-search"
-# namespace = "urn:local:job#"
+# graph = "urn:local:graph:sample"
+# namespace = "urn:local:sample#"
 # shapes = "pendant/shapes.ttl"
 
 [field_map]
@@ -54,7 +59,7 @@ shapes and verify the triple count before replacing the record and database.
 Keep the N-Triples record under Git as in lifegraph. The adapter preserves
 lifegraph's single-writer assumption; concurrent writers are not supported.
 Database and file replacement are separate filesystem operations: a crash between
-them requires `cy job rebuild`. `cy job doctor` detects count disagreement and
+them requires `cy <domain> rebuild`. `cy <domain> doctor` detects count disagreement and
 uncommitted changes. No commit or push is performed by the adapter.
 
 ## Competency gate
@@ -74,7 +79,9 @@ without `--require-run`, missing credentials retain explicit `not_run` results.
 Both integration and namespace-reports CI supply a checksum-pinned
 Quipu CLI and runs the generator drift gate and all local fixture checks.
 
-## Home entertainment
+## External programs
 
-See [the home interface](home-interface-v0.md) for host-local recipes, device
-policy, receipt limitations and the offline competency gate.
+The `external-cli` adapter runs host-local argv recipes with digest-only
+receipts; `interfaces/brief.toml` is the shipped example. Personal and
+household domains are not declared in this repository; see
+[the public scope review](../public-scope-review.md).

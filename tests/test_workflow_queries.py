@@ -507,16 +507,17 @@ class WorkflowCoverageTests(unittest.TestCase):
         self.assertNotIn("planePromotion", terms["aegis"])
 
     def test_coverage_is_partial_and_the_number_is_reported_honestly(self):
-        """Pins the figure: 8 of 14. The six that remain are one boundary and
+        """Pins the figure: 8 of 15. The six gaps are one boundary and
         a real one — graph kinds, freeze state, thaw records and composed
         dataset labels are quipu meta-graph and store-table properties served
         by GET /graphs, not triples SPARQL can reach (Q9-Q12, Q14) — plus Q6,
-        which asks whether a signature VERIFIES and no SPARQL query can say."""
+        which asks whether a signature VERIFIES and no SPARQL query can say.
+        Q15 is expressible but its finished-run query remains unwritten."""
         result = coverage.report("workflow-and-archive")
         self.assertEqual("Partial", result["verdict"])
         self.assertEqual(8, result["covered"])
-        self.assertEqual(14, result["total"])
-        self.assertEqual(0, result["unwritten"])
+        self.assertEqual(15, result["total"])
+        self.assertEqual(1, result["unwritten"])
         self.assertEqual(6, result["gaps"])
 
 
