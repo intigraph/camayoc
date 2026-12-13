@@ -739,6 +739,23 @@ class Spool:
         with self.lock:
             self.conn.execute("INSERT OR REPLACE INTO state (key, value) VALUES (?,?)", (key, value))
 
+    def state_prefix(self, prefix: str) -> dict[str, float]:
+        """Every state value whose key starts with ``prefix`` (suffix -> value)."""
+        with self.lock:
+            rows = self.conn.execute("SELECT key, value FROM state WHERE substr(key, 1, ?) = ?",
+                                     (len(prefix), prefix)).fetchall()
+        return {key[len(prefix):]: float(value) for key, value in rows}
+
+    def clear_state_prefix(self, prefix: str) -> None:
+        with self.lock:
+            self.conn.execute("DELETE FROM state WHERE substr(key, 1, ?) = ?", (len(prefix), prefix))
+
+    def set_aside(self, delivery: str, attempts: int, now: float, reason: str) -> None:
+        """Keep the delivery pending, counted, and out of the head of the due order."""
+        with self.lock:
+            self.conn.execute("UPDATE deliveries SET attempts=?, next_at=?, reason=? WHERE id=?",
+                              (attempts + 1, now + SET_ASIDE_SECONDS, reason[:500], delivery))
+
     def has(self, delivery: str) -> bool:
         with self.lock:
             return self.conn.execute("SELECT 1 FROM deliveries WHERE id=?", (delivery,)).fetchone() is not None
@@ -1052,6 +1069,62 @@ def merge_episodes(bodies: list[dict]) -> dict:
 
 
 BATCH_SIZE_STATE = "drain_batch_size"
+#: aegis-4fl: cumulative stopped passes by reason (state key prefix; exported as a counter).
+STOPPED_STATE = "drain_batches_stopped_total:"
+#: aegis-4fl: consecutive stopped passes headed by the same delivery (prefix + delivery id).
+STOP_HEAD_STATE = "drain_stop_head:"
+#: A delivery heading this many consecutive stopped passes is set aside (head-of-line guard).
+STOP_HEAD_LIMIT = 3
+SET_ASIDE_SECONDS = 3600
+
+
+def stop_reason(exc: BaseException) -> str | None:
+    """Why an /episode write is INDETERMINATE enough to stop the pass, or None.
+
+    aegis-4fl: after a client timeout, a reset connection, a 5xx or a 408, the
+    rest of the pass would only queue more doomed requests at a store that just
+    failed to answer. A definite refusal (EpisodeRefused) never reaches here, and
+    any other failure (401/403/404/429, a local error) keeps today's per-delivery
+    retry and lets the pass continue."""
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, urllib.error.HTTPError):
+            if exc.code == 408:
+                return "timeout"
+            return "server_error" if exc.code >= 500 else None
+        if isinstance(exc, (TimeoutError, socket.timeout)):
+            return "timeout"
+        if isinstance(exc, (ConnectionError, urllib.error.URLError, OSError)):
+            return "connection"
+        exc = exc.__cause__ or exc.__context__
+    return None
+
+
+def record_stop(spool: Spool, stop, now: float, out: dict) -> None:
+    """Count a stopped pass and apply the head-of-line guard (aegis-4fl).
+
+    A delivery that heads STOP_HEAD_LIMIT consecutive stopped passes is set aside
+    (still pending, attempts counted) so one poison delivery cannot wedge the drain.
+    A pass that does not stop clears the streak."""
+    if stop is None:
+        spool.clear_state_prefix(STOP_HEAD_STATE)
+        return
+    reason, head = stop
+    delivery, attempts = head[0], head[5]
+    if out.get("deferred"):
+        out["stopped"] = 1  # visible in the pass summary only when work was held back
+    key = STOPPED_STATE + reason
+    spool.set_state(key, spool.get_state(key) + 1)
+    streak = spool.state_prefix(STOP_HEAD_STATE).get(delivery, 0) + 1
+    spool.clear_state_prefix(STOP_HEAD_STATE)
+    if streak >= STOP_HEAD_LIMIT:
+        # settle() already counted this pass's attempt; set aside without a second count.
+        spool.set_aside(delivery, attempts, now,
+                        f"set aside: headed {streak} consecutive stopped passes ({reason})")
+        out["set_aside"] = 1
+        return
+    spool.set_state(STOP_HEAD_STATE + delivery, streak)
 
 
 def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = None,
@@ -1079,6 +1152,7 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
     size = max(1, min(batch_limit, stored))
     shrunk: list[int] = []
     landed = [0]
+    stopped: list = []  # [(reason, head entry)] once an indeterminate write stops the pass
 
     def tally(outcome: str) -> None:
         out[outcome] = out.get(outcome, 0) + 1
@@ -1113,6 +1187,11 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
     def flush(entries):
         if not entries:
             return
+        if stopped:
+            # aegis-4fl: the store just failed to answer. Leave the rest of the pass
+            # untouched (pending, attempts unchanged) for the next loop.
+            out["deferred"] = out.get("deferred", 0) + len(entries)
+            return
         bodies = [entry[2] for entry in entries]
         body = bodies[0] if len(bodies) == 1 else merge_episodes(bodies)
         try:
@@ -1131,6 +1210,9 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
                 shrunk.append(max(1, len(entries) // 2))
             for entry in entries:
                 settle(entry, exc)
+            reason = stop_reason(exc)
+            if reason is not None:
+                stopped.append((reason, entries[0]))
         else:
             landed[0] += 1
             for entry in entries:
@@ -1185,6 +1267,7 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
             flush(pending)
             pending = []
     flush(pending)
+    record_stop(spool, stopped[0] if stopped else None, now, out)
     if batching:
         if shrunk:
             spool.set_state(BATCH_SIZE_STATE, min(shrunk))
