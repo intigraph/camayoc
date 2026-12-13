@@ -396,7 +396,7 @@ class LocalStoreTests(unittest.TestCase):
             with self.subTest(entity=entity):
                 code, out, err = self.cy(*example_argv(entity), now=next(clock))
                 self.assertEqual(0, code, err)
-                self.assertRegex(out, rf"^(recorded {entity}|unchanged|superseded) {re.escape(A)}mem/{entity}/")
+                self.assertRegex(out, rf"^(recorded {entity}|unchanged|superseded) {re.escape(memory.DEFAULT_INSTANCE_BASE)}mem/{entity}/")
                 code, out, err = self.cy(*example_argv(entity), now=next(clock))
                 self.assertEqual(0, code, err)
                 self.assertTrue(out.startswith("unchanged "), out)

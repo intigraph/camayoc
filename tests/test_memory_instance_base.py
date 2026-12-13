@@ -8,6 +8,7 @@ from camayoc_cli import capture, memory, promote
 
 LEGACY = 'http://aegis.gastown.local/ontology/'
 BASE = 'https://camayoc.local/mem-base/'
+DEFAULT = 'https://camayoc.local/mem/'
 ARGS = dict(rule='Use the reviewed release path.', issuedBy='urn:test:operator',
             appliesTo='crew', topic='release-path')
 
@@ -41,13 +42,21 @@ class InstanceBase(unittest.TestCase):
              patch.object(memory, 'current_versions', side_effect=current):
             return memory.record('directive', ARGS, client=client), client.writes, seen
 
-    def test_unconfigured_base_mints_exactly_what_it_did_before(self):
+    def test_unconfigured_base_mints_off_the_legacy_namespace(self):
         with env(None):
-            self.assertEqual(memory.instance_bases(), [LEGACY])
+            self.assertEqual(memory.instance_bases(), [DEFAULT, LEGACY])
             result, writes, seen = self.record()
         self.assertEqual(result.code, 0, result.lines)
+        self.assertTrue(result.data['iri'].startswith(DEFAULT + 'mem/directive/crew/release-path/'))
+        self.assertNotIn(LEGACY + 'mem/', writes[0])
+        self.assertEqual(seen, [DEFAULT + 'mem/directive/crew/release-path',
+                                LEGACY + 'mem/directive/crew/release-path'])
+
+    def test_legacy_base_can_still_be_chosen_explicitly(self):
+        with env(LEGACY):
+            self.assertEqual(memory.instance_bases(), [LEGACY])
+            result, _, _ = self.record()
         self.assertTrue(result.data['iri'].startswith(LEGACY + 'mem/directive/'))
-        self.assertEqual(seen, [LEGACY + 'mem/directive/crew/release-path'])
 
     def test_configured_base_mints_no_legacy_subject_or_key(self):
         with env(BASE):
@@ -73,6 +82,8 @@ class InstanceBase(unittest.TestCase):
             self.assertFalse(memory.legacy_subject(BASE + 'mem/directive/crew/x/20261201T000000Z'))
             self.assertFalse(memory.legacy_subject(LEGACY + 'Directive'))  # vocabulary is not a subject
         with env(None):
+            self.assertTrue(memory.legacy_subject(LEGACY + 'mem/directive/crew/x/20261201T000000Z'))
+        with env(LEGACY):
             self.assertFalse(memory.legacy_subject(LEGACY + 'mem/directive/crew/x/20261201T000000Z'))
 
     def test_invalid_base_refuses_before_any_write(self):
