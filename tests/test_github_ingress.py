@@ -897,6 +897,85 @@ class StopTheBatchTests(unittest.TestCase):
         attempts = dict(spool.conn.execute("SELECT id, attempts FROM deliveries"))
         self.assertEqual({"d0": 1, "d1": 0, "d2": 0}, attempts)  # the tail untouched
 
+    def test_batched_write_commits_late_then_regroups_without_duplicate_facts(self):
+        # Review (rex-8), main's batching (#349/#360): a MULTI-delivery write commits
+        # and then times out while the rest of the pass is still pending. The pass
+        # stops (tail untouched), the persisted write size shrinks, and the retry
+        # regroups the deliveries. Every activity is committed once with identical
+        # content, whatever grouping carried it.
+        spool = self.spool(6)
+        spool.set_state(gi.BATCH_SIZE_STATE, 3)            # writes: [d0 d1 d2] [d3 d4 d5]
+        committed, sends = {}, []
+
+        def activities(body):
+            return {n["name"]: json.dumps(n, sort_keys=True)
+                    for n in body["nodes"] if n["type"] == "GitHubActivity"}
+
+        def writer(body):
+            acts = activities(body)
+            sends.append(sorted(acts))
+            for name, node in acts.items():          # the store applies the whole body
+                if committed.setdefault(name, node) != node:
+                    raise AssertionError(f"{name} re-sent with different content")
+            if len(sends) == 1:
+                raise sent_and_lost()                # committed, then the client timed out
+        writer.batch = True
+
+        out = gi.drain_once(spool, actor="t", writer=writer, now=10)
+        self.assertEqual({"retry": 3, "stopped": 1, "deferred": 3}, out)
+        self.assertEqual(1, len(sends))              # the tail was never sent
+        self.assertEqual(3, len(sends[0]))
+        attempts = dict(spool.conn.execute("SELECT id, attempts FROM deliveries"))
+        self.assertEqual({"d0": 1, "d1": 1, "d2": 1, "d3": 0, "d4": 0, "d5": 0}, attempts)
+        self.assertEqual(1, spool.get_state(gi.BATCH_SIZE_STATE))   # 3 -> shrunk to 1
+        self.assertEqual(3, len(committed))
+
+        out = gi.drain_once(spool, actor="t", writer=writer, now=1000)
+        self.assertEqual({"written": 6}, out)
+        self.assertEqual(7, len(sends))              # 1 batch + 6 single-delivery writes
+        self.assertTrue(all(len(group) == 1 for group in sends[1:]))
+        resent = [name for group in sends[1:] for name in group if name in sends[0]]
+        self.assertEqual(sorted(sends[0]), sorted(resent))   # each late commit re-sent once
+        self.assertEqual(6, len(committed))          # unique facts across the regrouping
+        self.assertEqual({"written": 6}, spool.counts())
+        self.assertEqual(2, spool.get_state(gi.BATCH_SIZE_STATE))   # doubling back on success
+        self.assertEqual({}, spool.state_prefix(gi.STOP_HEAD_STATE))
+
+    def test_error_status_with_a_truncated_body_is_still_classified(self):
+        # Review (rex-8): the status classifies BEFORE the diagnostic body read. A
+        # 503/408 whose body truncates or stalls still stops the pass; a 4xx with
+        # the same broken body does not.
+        class BrokenBody:
+            def __init__(self, exc):
+                self.exc = exc
+
+            def read(self, *args):
+                raise self.exc
+
+            def close(self):
+                pass
+
+        cases = [(503, http.client.IncompleteRead(b"", 40), "server_error"),
+                 (503, TimeoutError("body stalled"), "server_error"),
+                 (408, http.client.IncompleteRead(b"", 40), "timeout"),
+                 (429, http.client.IncompleteRead(b"", 40), None),
+                 (400, TimeoutError("body stalled"), None)]
+        for code, body_error, kind in cases:
+            with self.subTest(code=code, body=type(body_error).__name__):
+                def urlopen(req, code=code, body_error=body_error):
+                    if req.full_url.endswith("/episode"):
+                        raise urllib.error.HTTPError("u", code, "x", {}, BrokenBody(body_error))
+                    return FakeResponse()
+                spool, out, episodes = self.drive_real_post(urlopen)
+                attempts = dict(spool.conn.execute("SELECT id, attempts FROM deliveries"))
+                if kind is None:
+                    self.assertEqual(3, len(episodes))
+                    self.assertEqual({}, spool.state_prefix(gi.STOPPED_STATE))
+                else:
+                    self.assertEqual(1, len(episodes))          # one send, then stop
+                    self.assertEqual({kind: 1.0}, spool.state_prefix(gi.STOPPED_STATE))
+                    self.assertEqual({"d0": 1, "d1": 0, "d2": 0}, attempts)  # tail untouched
+
     def test_transport_boundary_marks_only_sent_requests(self):
         import io
         cases = {
@@ -921,17 +1000,24 @@ class StopTheBatchTests(unittest.TestCase):
         # Review: a refused, unresolvable or unreachable connection sent nothing.
         # That is DETERMINATE: no stop, every delivery is tried and retried.
         import errno
+        # (Counts below are urlopen ATTEMPTS, not proof of transmission; the
+        # point is that a pre-send failure never stops the pass or starts a streak.)
         for reason in (ConnectionRefusedError("refused"), socket.gaierror("no such host"),
-                       OSError(errno.ENETUNREACH, "unreachable"), "refused"):
+                       OSError(errno.ENETUNREACH, "unreachable"), "refused",
+                       http.client.InvalidURL("bad endpoint"),
+                       http.client.CannotSendRequest("idle")):
             with self.subTest(reason=repr(reason)):
                 def urlopen(req, reason=reason):
                     if req.full_url.endswith("/episode"):
+                        if isinstance(reason, http.client.HTTPException):
+                            raise reason                    # raised before transmission
                         raise urllib.error.URLError(reason)
                     return FakeResponse()
                 spool, out, episodes = self.drive_real_post(urlopen)
                 self.assertEqual(3, len(episodes))
                 self.assertEqual({"retry": 3}, out)
                 self.assertEqual({}, spool.state_prefix(gi.STOPPED_STATE))
+                self.assertEqual({}, spool.state_prefix(gi.STOP_HEAD_STATE))
         for code in (401, 403, 404, 429):
             with self.subTest(code=code):
                 def urlopen(req, code=code):
