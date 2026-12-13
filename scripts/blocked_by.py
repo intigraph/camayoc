@@ -60,6 +60,7 @@ from ingest_work_items import BASE_NS  # noqa: E402
 
 CLIENT = "chaski-adapter"
 A = BASE_NS
+SEED_PRINCIPAL = "https://seeds.local/principal/"
 SEED_ITEM = "https://seeds.local/item/"
 SEED_STATUS = "https://seeds.local/ontology/status"
 SCHEMA = "https://schema.org/"
@@ -381,7 +382,7 @@ def current_assignee(post, item: str) -> str | None:
     """Who the tracker says holds the item now (latest Observation), or None."""
     if item.startswith(SEED_ITEM):
         agent = seed_value(post, item, SCHEMA + "agent")
-        prefix = "https://seeds.local/principal/"
+        prefix = SEED_PRINCIPAL
         return unquote(agent[len(prefix):]) if agent and agent.startswith(prefix) else agent
     obs = latest_observation(post, item)
     return (snapshot(post, obs).get("assignee") or None) if obs else None
