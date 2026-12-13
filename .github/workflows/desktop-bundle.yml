@@ -10,7 +10,7 @@ on:
       - 'pyproject.toml'
   workflow_call:
     inputs:
-      tag:
+      revision:
         required: true
         type: string
 
@@ -35,7 +35,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'pull_request' && github.sha || inputs.tag }}
+          ref: ${{ github.event_name == 'pull_request' && github.sha || inputs.revision }}
+      - name: Verify checkout before building
+        shell: bash
+        env:
+          EXPECTED_REVISION: ${{ github.event_name == 'pull_request' && github.sha || inputs.revision }}
+        run: |
+          [[ "$EXPECTED_REVISION" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$EXPECTED_REVISION"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -90,7 +97,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'pull_request' && github.sha || inputs.tag }}
+          ref: ${{ github.event_name == 'pull_request' && github.sha || inputs.revision }}
+      - name: Verify checkout before building
+        shell: bash
+        env:
+          EXPECTED_REVISION: ${{ github.event_name == 'pull_request' && github.sha || inputs.revision }}
+        run: |
+          [[ "$EXPECTED_REVISION" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$EXPECTED_REVISION"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'

@@ -18,16 +18,37 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  preparation:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      revision: ${{ steps.proof.outputs.revision }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: proof
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: python3 scripts/release_preparation.py
+
   verify:
+    needs: preparation
     uses: ./.github/workflows/release-proof.yml
     with:
       tag: ${{ github.event.inputs.tag || github.ref_name }}
+      revision: ${{ needs.preparation.outputs.revision }}
   desktop:
+    needs: preparation
     uses: ./.github/workflows/desktop-bundle.yml
     with:
-      tag: ${{ github.event.inputs.tag || github.ref_name }}
+      revision: ${{ needs.preparation.outputs.revision }}
   publish:
-    needs: [verify, desktop]
+    needs: [preparation, verify, desktop]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -45,6 +66,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          PREPARED_REVISION: ${{ needs.preparation.outputs.revision }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
@@ -55,6 +77,7 @@ jobs:
           sha256sum -c desktop-windows-x64.sha256
           current_revision=$(gh api "repos/$GH_REPO/commits/$RELEASE_TAG" --jq .sha)
           expected_revision=$(python3 -c 'import json; print(json.load(open("source.json"))["source_revision"])')
+          test "$PREPARED_REVISION" = "$expected_revision"
           test "$current_revision" = "$expected_revision"
           python3 -c 'import hashlib,json,sys; p=json.load(open("source.json")); assert p["tag"] == sys.argv[1]; assert p["artifact"] == "camayoc-" + sys.argv[1] + ".tar.gz"; assert hashlib.sha256(open(p["artifact"],"rb").read()).hexdigest() == p["sha256"]' "$RELEASE_TAG"
           python3 -c 'import json; p=json.load(open("source.json")); print("Source bundle from revision " + p["source_revision"] + ". The dependency-free Python CLI wheel is also attached.")' > notes.txt
