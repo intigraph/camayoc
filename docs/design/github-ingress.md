@@ -485,6 +485,11 @@ All three run against a quipu 0.16.0 store built from the recorded deliveries
   @-mentioned, with the time of its latest activity. Participation is
   decided when read, never stored.
 
+Both PR queries require a store that compares `xsd:dateTime` values by
+instant. Quipu 0.14.1 can return the wrong head for offsets or fractional
+seconds. CI verifies both queries with Quipu 0.19.11. Set `QUIPU_INSTANT_BIN`
+to that CLI to reproduce the ordering tests alongside an older `QUIPU_BIN`.
+
 The query for "reviews on the current head by a non-author" (competency Q2,
 Q3) belongs to chaski's review rule and lands with c01c.4.
 

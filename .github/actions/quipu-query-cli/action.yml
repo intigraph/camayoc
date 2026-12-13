@@ -1,0 +1,22 @@
+name: Fetch Quipu query CLI
+description: Install the Linux CLI for instant ordering and native mini provenance tests.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        QUIPU_TAG: quipu-ai-v0.19.11
+        QUIPU_SHA256: 9a41302efd46ad47abf81d51ab5173dbd9ef9d1b6e0b2893ff5238bd7c5e9b65
+      run: |
+        set -euo pipefail
+        tag="$QUIPU_TAG"
+        asset="quipu-${tag}-x86_64-unknown-linux-gnu.tar.gz"
+        mkdir -p query-cli
+        curl -fsSL --retry 3 -o "query-cli/$asset" \
+          "https://github.com/intigraph/quipu/releases/download/${tag}/${asset}"
+        echo "${QUIPU_SHA256}  query-cli/$asset" | sha256sum -c -
+        tar -xzf "query-cli/$asset" -C query-cli
+        cli="$PWD/query-cli/quipu-${tag}-x86_64-unknown-linux-gnu/quipu"
+        test -x "$cli"
+        echo "QUIPU_INSTANT_BIN=$cli" >> "$GITHUB_ENV"
+        echo "QUIPU_PROVENANCE_BIN=$cli" >> "$GITHUB_ENV"

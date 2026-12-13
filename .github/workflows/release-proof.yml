@@ -67,6 +67,7 @@ jobs:
           dependency="$PWD/quipu-${QUIPU_TAG}-x86_64-unknown-linux-gnu"
           echo "QUIPU_SERVER_BIN=$dependency/quipu-server" >> "$GITHUB_ENV"
           echo "QUIPU_BIN=$dependency/quipu" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/quipu-query-cli
       - name: Reject tracked private signing material
         run: python3 scripts/check_private_keys.py
       - run: just test

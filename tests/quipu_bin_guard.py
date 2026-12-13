@@ -56,6 +56,8 @@ from pathlib import Path
 #: The `quipu` CLI, and the `quipu-server` binary, or None if neither the
 #: promise nor PATH produced one.
 QUIPU = os.environ.get("QUIPU_BIN") or shutil.which("quipu")
+# The legacy integration CLI orders dateTime casts lexically.
+QUIPU_INSTANT = os.environ.get("QUIPU_INSTANT_BIN", QUIPU)
 QUIPU_SERVER = os.environ.get("QUIPU_SERVER_BIN") or shutil.which("quipu-server")
 #: A `quipu` CLI new enough for `validate --format json` (0.16+). No PATH
 #: fallback: an older CLI on PATH prints text, which would read as a broken test.
@@ -120,6 +122,13 @@ def _guard(target, resolved, env_var, program, where=_WHERE):
 def requires_quipu(target):
     """Gate a suite or test on the `quipu` CLI, honouring the QUIPU_BIN promise."""
     return _guard(target, QUIPU, "QUIPU_BIN", "quipu")
+
+
+def requires_quipu_instant(target):
+    """Use the instant-aware CLI when pinned, otherwise honor the usual CLI guard."""
+    if "QUIPU_INSTANT_BIN" in os.environ:
+        return _guard(target, QUIPU_INSTANT, "QUIPU_INSTANT_BIN", "quipu")
+    return requires_quipu(target)
 
 
 def requires_quipu_server(target):
