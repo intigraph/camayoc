@@ -123,6 +123,56 @@ class QueryDriftTest(unittest.TestCase):
         self.assertEqual({tuple(v) for v in report.differ.values()}, {('params',)})
         self.assertEqual(report.plane_ns, 'https://planes.test/b/')
 
+    def checkout(self, tmp, *manifests, extra=None):
+        queries = Path(tmp) / 'queries'
+        queries.mkdir()
+        for m in manifests:
+            (queries / f"{m['name']}.json").write_text(json.dumps(m))
+        for name, text in (extra or {}).items():
+            (queries / name).write_text(text)
+        return tmp
+
+    def test_a_checkout_ahead_of_the_store_is_drift_until_synced_from_it(self):
+        """A query changed on main reads as drift until delivery registers it, then clean."""
+        changed = manifest('a', template='SELECT ?s WHERE { ?s ?p ?o } LIMIT 5')
+        store = FakeStore(*EXPECTED.values())
+        with tempfile.TemporaryDirectory() as tmp:
+            source = self.checkout(tmp, changed, EXPECTED['b'], extra={'notes.rq': 'SELECT * {}'})
+            with mock.patch('sys.stdout'):
+                self.assertEqual(query_drift.run('check', client=store, source=source), 1)
+                self.assertEqual(store.loads, [])
+                self.assertEqual(query_drift.run('sync', client=store, source=source), 0)
+                self.assertEqual(store.loads, ['a'])
+                self.assertEqual(query_drift.run('check', client=store, source=source), 0)
+
+    def test_the_gauge_names_the_checkout_as_its_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = self.checkout(tmp, *EXPECTED.values())
+            prom = Path(tmp) / 'drift.prom'
+            with mock.patch('sys.stdout'):
+                query_drift.run('check', textfile=str(prom), client=FakeStore(), source=source)
+            text = prom.read_text()
+        self.assertIn('camayoc_stored_query_drift_source_info{source="checkout"} 1', text)
+        self.assertIn('camayoc_stored_queries{state="missing"} 2', text)
+
+    def test_an_unreadable_or_ambiguous_checkout_is_unknown_not_zero(self):
+        dup = dict(EXPECTED['a'])
+        for extra in ({}, {'broken.json': '{'}, {'dup.json': json.dumps(dup)}):
+            with self.subTest(extra=sorted(extra)), tempfile.TemporaryDirectory() as tmp:
+                source = self.checkout(tmp, *(EXPECTED.values() if extra else ()), extra=extra)
+                store = FakeStore()
+                prom = Path(tmp) / 'drift.prom'
+                with mock.patch('sys.stderr'):
+                    code = query_drift.run('sync', textfile=str(prom), client=store, source=source)
+                text = prom.read_text()
+                self.assertEqual((code, store.loads), (3, []))
+                self.assertIn('camayoc_stored_query_drift_check_success 0', text)
+                self.assertNotIn('camayoc_stored_queries{', text)
+
+    def test_this_checkout_matches_the_packaged_resources(self):
+        root = Path(__file__).resolve().parents[1]
+        self.assertEqual(query_drift.packaged(query_drift.source_resources(root)), query_drift.packaged())
+
     def assert_unknown(self, client):
         with tempfile.TemporaryDirectory() as tmp:
             prom = Path(tmp) / 'drift.prom'

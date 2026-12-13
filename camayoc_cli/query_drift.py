@@ -7,9 +7,14 @@ with what the store serves: present, and the same template, params, dataset and
 description. `sync` loads only the queries that are missing or different, then
 checks again. Neither touches a stored query camayoc does not package.
 
+`--source DIR` compares with (or registers) the `queries/*.json` of a camayoc
+checkout instead of the installed package. Checking a checkout of main measures
+drift from main itself: an installed camayoc that is behind main checks clean
+against its own package, and that is the silent staleness this exists to show.
+
 The gauge file says how many are missing and how many differ. A check that
-could not read the store writes success 0 and NO drift values: that is
-UNKNOWN, never zero.
+could not read the store, or the source, writes success 0 and NO drift values:
+that is UNKNOWN, never zero.
 """
 from __future__ import annotations
 
@@ -44,6 +49,38 @@ def packaged(resources: dict | None = None, plane_ns: str | None = None) -> dict
     return out
 
 
+class SourceError(quipu.QuipuError):
+    """The checkout named as the source could not be read; drift is unknown."""
+
+
+def source_resources(root) -> dict[str, str]:
+    """`queries/*.json` of a camayoc checkout, keyed as init-resources keys them.
+
+    Refuses a checkout with no query files, a file that is not a JSON query
+    manifest, or two files naming the same query: comparing against a partial
+    or ambiguous source would report a wrong drift count with confidence.
+    """
+    directory = Path(root) / 'queries'
+    files = sorted(directory.glob('*.json')) if directory.is_dir() else []
+    if not files:
+        raise SourceError(f'{directory} holds no query manifests; drift unknown')
+    out, names = {}, {}
+    for path in files:
+        try:
+            text = path.read_text(encoding='utf-8')
+            manifest = json.loads(text)
+            name = manifest['name']
+            if not isinstance(name, str) or not isinstance(manifest['template'], str):
+                raise TypeError
+        except (OSError, ValueError, KeyError, TypeError):
+            raise SourceError(f'{path} is not a readable query manifest; drift unknown') from None
+        if name in names:
+            raise SourceError(f'{path.name} and {names[name]} both define {name}; drift unknown')
+        names[name] = path.name
+        out[f'queries/{path.name}'] = text
+    return out
+
+
 def _params(params) -> list[tuple]:
     """Params as the store reports them: kind under `type`, absent default as None."""
     return [(p['name'], p.get('type') or p.get('kind'), bool(p.get('required')),
@@ -61,13 +98,15 @@ class Report:
     plane_ns: str = ''
     missing: list[str] = field(default_factory=list)
     differ: dict[str, list[str]] = field(default_factory=dict)
+    source: str = 'packaged'
 
     @property
     def clean(self) -> bool:
         return not self.missing and not self.differ
 
     def as_json(self) -> dict:
-        return {'checked': self.checked, 'plane_ns': self.plane_ns, 'missing': self.missing, 'differ': self.differ}
+        return {'checked': self.checked, 'plane_ns': self.plane_ns, 'source': self.source,
+                'missing': self.missing, 'differ': self.differ}
 
 
 def _served(client) -> dict[str, dict]:
@@ -156,6 +195,9 @@ def gauge_text(report: Report | None, now: float | None = None) -> str:
             '# HELP camayoc_stored_query_drift_plane_info Plane namespace the packaged queries were resolved for.',
             '# TYPE camayoc_stored_query_drift_plane_info gauge',
             f'camayoc_stored_query_drift_plane_info{{plane_ns="{report.plane_ns}"}} 1',
+            '# HELP camayoc_stored_query_drift_source_info What the served queries were compared with: packaged or checkout.',
+            '# TYPE camayoc_stored_query_drift_source_info gauge',
+            f'camayoc_stored_query_drift_source_info{{source="{report.source}"}} 1',
         ]
     return '\n'.join(lines) + '\n'
 
@@ -175,15 +217,20 @@ def write_textfile(path: Path, text: str) -> None:
 
 
 def run(action: str, *, textfile: str | None = None, as_json: bool = False, client=None,
-        plane_ns: str | None = None) -> int:
-    """`cy queries check|sync`. Exit 0 clean, 1 drift remains, 3 store unread (unknown)."""
-    client = client or quipu.Client()
+        plane_ns: str | None = None, source: str | None = None) -> int:
+    """`cy queries check|sync`. Exit 0 clean, 1 drift remains, 3 store or source unread (unknown)."""
     loaded: list[str] = []
     try:
+        plane_ns = plane_ns or planes.plane_ns()
+        expected = None
+        if source is not None:
+            expected = packaged(source_resources(source), plane_ns)
+        client = client or quipu.Client()
         if action == 'sync':
-            loaded, report = sync(client, plane_ns=plane_ns)
+            loaded, report = sync(client, expected, plane_ns)
         else:
-            report = check(client, plane_ns=plane_ns)
+            report = check(client, expected, plane_ns)
+        report.source = 'packaged' if source is None else 'checkout'
     except quipu.QuipuError as exc:
         if textfile:
             write_textfile(Path(textfile), gauge_text(None))
@@ -196,7 +243,7 @@ def run(action: str, *, textfile: str | None = None, as_json: bool = False, clie
     else:
         if loaded:
             print(f'loaded {len(loaded)}: {", ".join(loaded)}')
-        print(f'{report.checked} packaged (plane {report.plane_ns}); '
+        print(f'{report.checked} {report.source} (plane {report.plane_ns}); '
               f'{len(report.missing)} missing, {len(report.differ)} differ')
         for name in report.missing:
             print(f'  missing  {name}')
