@@ -11,6 +11,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import hmac
+import errno
 import http.client
 import importlib.util
 import json
@@ -879,6 +880,7 @@ class StopTheBatchTests(unittest.TestCase):
         spool = self.spool(3)
         # One delivery per write, so "the rest of the pass" is observable.
         spool.set_state(gi.BATCH_SIZE_STATE, 1)
+        # An interposed urlopen: connect completion is UNKNOWN to planes.
         with mock.patch.object(planes.urllib.request, "urlopen", fake_urlopen), \
                 mock.patch.object(planes.quipu_auth, "write_destination", destination):
             out = gi.drain_once(spool, actor="t", writer=gi.Writer(), now=10)
@@ -976,7 +978,7 @@ class StopTheBatchTests(unittest.TestCase):
                     self.assertEqual({kind: 1.0}, spool.state_prefix(gi.STOPPED_STATE))
                     self.assertEqual({"d0": 1, "d1": 0, "d2": 0}, attempts)  # tail untouched
 
-    def drive_real_urllib(self, connect=None, getresponse=None):
+    def drive_real_urllib(self, connect=None, getresponse=None, send_failure=None):
         """Like drive_real_post, but through REAL urllib.request.urlopen: only
         http.client.HTTPConnection's socket edges are replaced, so urllib's own
         request-phase wrapping (URLError) is what the drain sees."""
@@ -984,8 +986,12 @@ class StopTheBatchTests(unittest.TestCase):
         import planes
 
         class Sock:
+            def __init__(self, conn):
+                self.conn = conn
+
             def sendall(self, data):
-                pass
+                if send_failure is not None and getattr(self.conn, "_aegis_url", "").endswith("/episode"):
+                    raise send_failure            # AFTER the connection was established
 
             def close(self):
                 pass
@@ -998,10 +1004,22 @@ class StopTheBatchTests(unittest.TestCase):
             return real_request(conn, method, url, *args, **kwargs)
 
         def default_connect(conn):
-            conn.sock = Sock()
+            conn.sock = Sock(conn)
+
+        class Ok(FakeResponse):
+            status, code, reason, will_close = 200, 200, "OK", True
+            headers = msg = {}
+
+            def info(self):
+                return {}
+
+            def getheaders(self):
+                return []
 
         def default_getresponse(conn):
-            raise AssertionError("unexpected response read")
+            if getattr(conn, "_aegis_url", "").endswith("/episode"):
+                raise AssertionError("unexpected /episode response read")
+            return Ok()                       # the graph create/label calls succeed
 
         def headers(server, auth):
             return {"Authorization": "Bearer test"}
@@ -1023,6 +1041,21 @@ class StopTheBatchTests(unittest.TestCase):
         self.assertEqual({"retry": 3}, out)             # every delivery tried, none deferred
         self.assertEqual({}, spool.state_prefix(gi.STOPPED_STATE))
         self.assertEqual({}, spool.state_prefix(gi.STOP_HEAD_STATE))
+
+    def test_mid_send_failure_after_connect_stays_indeterminate(self):
+        # dearing ruling on edmo-8: once connected, a timeout or reset while SENDING
+        # is marked (the store may hold the request), through real urllib and a
+        # real socket edge (Sock.sendall), with only connect/sendall replaced.
+        for failure, kind in ((socket.timeout("send timed out"), "timeout"),
+                              (ConnectionResetError("reset mid-send"), "connection"),
+                              (BrokenPipeError("pipe"), "connection"),
+                              (OSError(errno.EHOSTUNREACH, "no route"), "connection")):
+            with self.subTest(failure=repr(failure)):
+                spool, out, episodes = self.drive_real_urllib(send_failure=failure)
+                self.assertEqual(1, len(episodes))
+                self.assertEqual({kind: 1.0}, spool.state_prefix(gi.STOPPED_STATE))
+                attempts = dict(spool.conn.execute("SELECT id, attempts FROM deliveries"))
+                self.assertEqual({"d0": 1, "d1": 0, "d2": 0}, attempts)
 
     def test_response_read_timeout_after_send_still_stops(self):
         class Ok(FakeResponse):
@@ -1054,10 +1087,12 @@ class StopTheBatchTests(unittest.TestCase):
     def test_transport_boundary_marks_only_sent_requests(self):
         import io
         cases = {
-            "timeout": [socket.timeout("read"), TimeoutError("read")],
+            "timeout": [socket.timeout("read"), TimeoutError("read"),
+                        urllib.error.URLError(socket.timeout("unknown stage"))],
             "server_error": [urllib.error.HTTPError("u", 503, "x", {}, io.BytesIO(b"")),
                              urllib.error.HTTPError("u", 500, "x", {}, io.BytesIO(b""))],
-            "connection": [ConnectionResetError("reset"), http.client.IncompleteRead(b"", 9)],
+            "connection": [ConnectionResetError("reset"), http.client.IncompleteRead(b"", 9),
+                           urllib.error.URLError(ConnectionResetError("unknown stage"))],
         }
         cases["timeout"].append(urllib.error.HTTPError("u", 408, "x", {}, io.BytesIO(b"")))
         for kind, excs in cases.items():
@@ -1077,7 +1112,7 @@ class StopTheBatchTests(unittest.TestCase):
         # point is that a pre-send failure never stops the pass or starts a streak.)
         for reason in (ConnectionRefusedError("refused"), socket.gaierror("no such host"),
                        OSError(errno.ENETUNREACH, "unreachable"), "refused",
-                       socket.timeout("connect"), ConnectionResetError("reset mid-send"),
+                       OSError(errno.EHOSTUNREACH, "no route"),
                        http.client.InvalidURL("bad endpoint"),
                        http.client.CannotSendRequest("idle")):
             with self.subTest(reason=repr(reason)):
