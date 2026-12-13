@@ -1,7 +1,7 @@
 # Build provenance ingress
 
-Status: implemented source and disposable native-mini acceptance; real release
-SBOM acceptance pending. No production store enrollment or deployment performed.
+Status: implemented and tested in a disposable native mini with a release
+wheel inventory enriched with one source archive checksum. No production store enrollment or deployment performed.
 
 `scripts/build_provenance.py` maps CycloneDX JSON 1.4–1.6 plus a release artifact's
 name, version and SHA-256 into deterministic RDF. Every listed component,
@@ -53,7 +53,7 @@ merge` passes its current authority, shapes and merge checks.
 The query files contain example graph IRIs and literal placeholders. Substitute
 the exact instance graph and escaped RDF literal values before running them.
 
-## Verification and remaining acceptance
+## Release acceptance
 
 `python3 -m unittest discover -s tests -p test_build_provenance.py -v` exercises
 mapping refusals and a disposable native mini lifecycle with loaded shapes,
@@ -62,9 +62,35 @@ merge and both answers at home after merge. The native test uses `QUIPU_PROVENAN
 separate native-mini CLI; a promised missing binary fails instead of skipping.
 Without either binary locally, the integration case is explicitly skipped.
 
-The public release `quipu-ai-v0.19.11` was inspected on 2026-12-05. Its asset list
-contains archive checksums and repository-pack provenance receipts, but no
-CycloneDX SBOM. A provenance receipt is not a substitute SBOM. Real-release
-acceptance needs a release-produced CycloneDX file carrying dependency SHA-256
-checksums, plus the corresponding artifact identity. This requirement remains
-open; the synthetic integration fixture does not establish it.
+The [Quipu 0.19.23 release](https://github.com/intigraph/quipu/releases/tag/quipu-ai-v0.19.23)
+includes a CycloneDX 1.5 inventory inside its CPython 3.11 Linux x86-64 wheel.
+The fixture retains all 359 components and the 358 supplied SHA-256 values.
+The wheel itself identifies the artifact by package name, version and the
+published wheel SHA-256.
+
+The raw SBOM fails ingress because its local `quipu-ai` component has no hash.
+The [wheel workflow](https://github.com/intigraph/quipu/blob/quipu-ai-v0.19.23/.github/workflows/python-bindings.yml)
+checks out the release tag and the [binding manifest](https://github.com/intigraph/quipu/blob/quipu-ai-v0.19.23/bindings/python/Cargo.toml)
+depends on the repository root by path. For this component only, the fixture
+uses the SHA-256 of the GitHub source archive for the tag's commit. This
+identifies a source snapshot. It makes no claim about a registry crate or the
+bytes of a build directory. The fixture builder pins both input files and
+projects the inventory to the fields needed for ingress. Production validation
+still rejects missing hashes.
+
+To reproduce the offline fixture, run the following
+in a scratch directory with `repo` set to the repository's absolute path.
+
+```sh
+release=https://github.com/intigraph/quipu/releases/download/quipu-ai-v0.19.23
+wheel=quipu_kg-0.19.23-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl
+curl -fsSL "$release/$wheel" -o release.whl
+curl -fsSL https://github.com/intigraph/quipu/archive/3dc43cb13c9419708634fc109324fe0516773902.tar.gz -o source.tar.gz
+fixture="$repo/tests/fixtures/build-provenance"
+python3 "$fixture/rebuild.py" release.whl source.tar.gz > inventory.json
+cmp inventory.json "$fixture/quipu-kg.cdx.json"
+```
+
+The native test checks all 359 dependency identities and the reverse lookup
+for `adler2` at its exact checksum. Both results must be empty at home before
+merge and identical to the lane answers after merge.
