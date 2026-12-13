@@ -789,6 +789,33 @@ class ReceiverTests(unittest.TestCase):
         finally:
             gi.MAX_PENDING = old
 
+    def test_a_raised_pending_cap_keeps_deliveries_past_the_default(self):
+        """A deployment may raise the cap with serve --max-pending: past the
+        built-in default the delivery is spooled (lag), and at the raised cap
+        the receiver still answers 503 instead of filling the disk."""
+        old = gi.MAX_PENDING
+        gi.MAX_PENDING = 1
+        try:
+            self.restart(max_pending=2)
+            self.assertEqual(202, self.post(delivery("pull_request.closed"))[0])
+            self.assertEqual(202, self.post(copy.deepcopy(delivery("push")))[0])  # past the default 1
+            self.assertEqual({"pending": 2}, self.spool.counts())
+            self.assertEqual(503, self.post(delivery("check_run.completed"))[0])  # at the raised cap
+        finally:
+            gi.MAX_PENDING = old
+
+    def test_the_pending_cap_is_bounded(self):
+        for bad in (0, -1, gi.MAX_PENDING_CEILING + 1):
+            with self.assertRaises(ValueError):
+                gi.make_handler(self.spool, SECRET, set(), "/h", self.wake, max_pending=bad)
+        out = subprocess.run([sys.executable, str(ROOT / "scripts/github_ingress.py"), "serve",
+                              "--no-drain", "--spool", ":memory:", "--secret-file", "/dev/null",
+                              "--repo", "intigraph/camayoc", "--actor", "t",
+                              "--max-pending", str(gi.MAX_PENDING_CEILING + 1)],
+                             capture_output=True, text=True, timeout=60)
+        self.assertEqual(2, out.returncode)
+        self.assertIn("--max-pending must be between", out.stderr)
+
     def test_full_spool_still_settles_actions_no_reader_needs(self):
         """aegis-okdh: at MAX_PENDING the receiver answered 503 to every
         delivery, and GitHub does not redeliver on its own. An Actions job's

@@ -82,6 +82,7 @@ GRAPH_NAME = "github"
 RETAIN_DAYS = 14  # minimum settled evidence window (aegis-ov41 / aegis-i76h)
 BODY_REPLAY_TTL = 2 * 86400  # independent bounded in-memory replay cache
 MAX_PENDING = 10000  # above this the receiver answers 503 instead of filling the disk
+MAX_PENDING_CEILING = 100000  # bound for serve --max-pending (~4 GB of spool)
 GROUP = "github"
 CLIENT = "camayoc-github-ingress"
 MAX_BODY = 5 * 1024 * 1024
@@ -1422,7 +1423,8 @@ def make_handler(spool: Spool, secret: bytes, repos: set[str], path: str, wake: 
                  events: set[str] | None = None, max_body: int | None = None,
                  limiter: RejectLimiter | None = None, metrics: Metrics | None = None,
                  deadline: float | None = None, bodies: SeenBodies | None = None,
-                 sources: SourceAllowlist | None = None, recruitment_inbox: bool = False):
+                 sources: SourceAllowlist | None = None, recruitment_inbox: bool = False,
+                 max_pending: int | None = None):
     """The webhook handler. `events` is the allowlist (None: the mapped events + ping).
 
     `deadline` bounds one whole connection (headers, body, answer) in wall-clock
@@ -1432,6 +1434,10 @@ def make_handler(spool: Spool, secret: bytes, repos: set[str], path: str, wake: 
     if events is None:
         events = set(load_mapping()[0]["events"]) | {"ping"}
     cap = MAX_BODY if max_body is None else max_body
+    # A deployment may raise the pending cap (disk, not correctness): at the cap
+    # GitHub gets 503 and the delivery is lost, below it the drain only lags.
+    if max_pending is not None and not 1 <= max_pending <= MAX_PENDING_CEILING:
+        raise ValueError(f"max_pending must be between 1 and {MAX_PENDING_CEILING}")
     limiter = limiter or RejectLimiter()
     metrics = metrics or Metrics()
     budget = REQUEST_DEADLINE if deadline is None else deadline
@@ -1563,8 +1569,9 @@ def make_handler(spool: Spool, secret: bytes, repos: set[str], path: str, wake: 
             # takes no pending slot, so it is never refused for a full spool
             # (aegis-okdh). The recruitment inbox still receives it unchanged.
             skip = receive_ignored(event, payload)
-            if (skip is None and spool.pending() >= MAX_PENDING or recruitment_inbox and
-                    spool.recruitment_pending() >= MAX_PENDING):
+            full = MAX_PENDING if max_pending is None else max_pending
+            if (skip is None and spool.pending() >= full or recruitment_inbox and
+                    spool.recruitment_pending() >= full):
                 return self._verdict("spool_full", 503, event, delivery)
             if self.expired:
                 return  # the deadline already closed this connection; spool nothing
@@ -1969,6 +1976,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="receive and spool only; hold no Quipu credential (run `drain --loop` separately)")
     s.add_argument("--max-body", type=int, default=MAX_BODY, help="bytes; larger bodies get 413 unread")
     s.add_argument("--max-concurrent", type=int, default=MAX_CONCURRENT)
+    s.add_argument("--max-pending", type=int, default=MAX_PENDING,
+                   help=f"pending deliveries before the receiver answers 503 (1..{MAX_PENDING_CEILING})")
     s.add_argument("--request-deadline", type=float, default=REQUEST_DEADLINE,
                    help="seconds for one whole request (headers, body, answer)")
     s.add_argument("--metrics-file", type=Path, help="node_exporter textfile for verdict counters")
@@ -2087,12 +2096,15 @@ def main(argv: list[str] | None = None) -> int:
         host, _, port = args.listen.rpartition(":")
         if args.max_body < 1 or args.max_concurrent < 1 or not 0 < args.request_deadline <= 60:
             ap.error("--max-body and --max-concurrent must be positive; --request-deadline in (0, 60]")
+        if not 1 <= args.max_pending <= MAX_PENDING_CEILING:
+            ap.error(f"--max-pending must be between 1 and {MAX_PENDING_CEILING}")
         metrics = Metrics(args.metrics_file)
         metrics.record("started")
         server = LimitedServer((host or "127.0.0.1", int(port)),
                                make_handler(spool, secret, repos, args.path, wake, max_body=args.max_body,
                                             metrics=metrics, deadline=args.request_deadline,
                                             recruitment_inbox=args.recruitment_inbox,
+                                            max_pending=args.max_pending,
                                             sources=(SourceAllowlist(args.source_allowlist, args.source_max_age)
                                                      if args.source_allowlist else None)),
                                max_concurrent=args.max_concurrent)
