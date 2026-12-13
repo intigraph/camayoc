@@ -334,7 +334,7 @@ the pattern of bobbin's <code>webhook-index.py</code>:</p>
 <p><strong>Authentication.</strong> The receiver reads <code>X-Hub-Signature-256</code>
 (<code>sha256=&lt;hex&gt;</code>, an HMAC-SHA256 of the exact body) and checks it with a
 constant-time compare before parsing any JSON. The secret comes from an
-owner-only file (<code>--secret-file</code>), which Ansible renders from Infisical. It
+owner-only file (<code>--secret-file</code>) supplied by the deployment. It
 is read once at startup. An empty or missing secret refuses every delivery,
 so the receiver fails closed. The secret never appears in logs, the spool
 or Quipu.</p>
@@ -429,16 +429,11 @@ alerts.</li>
 writes. <code>--spool-group-shared</code> makes the spool files 0660, so the directory's
 group decides who may share them.</li>
 </ul>
-<p><strong>Hosting.</strong> The receiver runs on the chaski host as a systemd user unit next
-to chaski. The order is GitHub, then Quipu, then chaski: facts land in Quipu
-before anything reacts. Chaski's <code>external_event.py</code> queues reactions; it does
-not write facts. The ingress is camayoc's job, as it is for CDEvents.</p>
-<p><strong>Reachability, measured.</strong> There is no public HTTPS route into the LAN today.
-The bobbin webhook takes Forgejo pushes inside the LAN only. goldblum's
-<code>bobbin_server</code> defaults say GitHub-sourced repositories are "pull-only (no
-webhook)". GitHub cannot reach traefik. The webhook path needs one outward
-change, which Steve approves (§7). Until then the poller is the only
-transport.</p>
+<p><strong>Hosting and reachability.</strong> The receiver accepts deliveries and the
+drain writes facts into Quipu before Chaski queues reactions. Chaski's
+<code>external_event.py</code> queues reactions without writing facts. The deployment
+owner selects the host and approves public exposure and registration (§7).
+Until the endpoint is reachable and verified, use the poller.</p>
 <h3 id="42-budgeted-poller-fallback-and-the-only-path-until-7"><a class="header" href="#42-budgeted-poller-fallback-and-the-only-path-until-7">4.2 Budgeted poller (fallback, and the only path until §7)</a></h3>
 <p><code>scripts/github_ingress.py poll</code> puts entries into the same spool as the
 receiver, and the same mapper drains them. It calls the API only through <code>gh</code>,
@@ -533,8 +528,8 @@ The spool's activity ledger therefore writes it once (§3).</p>
 </li>
 </ul>
 <h3 id="43-threads-outside-watched-repositories"><a class="header" href="#43-threads-outside-watched-repositories">4.3 Threads outside watched repositories</a></h3>
-<p>aegis-2no also covers threads in repositories Steve does not own, such as
-upstream issues where he commented. Webhooks cannot be registered there.
+<p>A user may participate in upstream threads without permission to register
+a webhook on the repository.
 Phase 2 adds a third poller source:
 <code>GET /notifications?participating=true</code> (ETag'd), which re-uses hydration to
 fetch the subject thread. That replaces the Gmail IMAP path. It is not in the
@@ -640,29 +635,22 @@ stay flat across N new deliveries.</li>
 </ol>
 </li>
 </ol>
-<h2 id="7-registration-steve-approves-not-done-here"><a class="header" href="#7-registration-steve-approves-not-done-here">7. Registration Steve approves (not done here)</a></h2>
-<p>Both of these are outward changes and wait for approval:</p>
-<ol>
-<li><strong>A public HTTPS route</strong> to the receiver, and only to its one path. There
-are two options. One is a Cloudflare Tunnel or a port-forwarded traefik
-entrypoint carrying only <code>PathPrefix(/hooks/github)</code>. The other is GitHub's
-webhook forwarding to an existing public host. The receiver checks every
-delivery's HMAC either way.</li>
-<li><strong>One webhook per watched repository.</strong> An org-level hook on <code>intigraph</code>
-works too, plus per-repo hooks for <code>scbrown/*</code>. Settings:
-<ul>
-<li>Payload URL: <code>https://&lt;public host&gt;/hooks/github</code></li>
-<li>Content type: <code>application/json</code></li>
-<li>Secret: a new random 32-byte value, stored in Infisical as
-<code>GITHUB_WEBHOOK_SECRET</code>. Ansible renders it to the receiver's secret
-file. It is never pasted anywhere else.</li>
-<li>SSL verification: on</li>
-<li>Events: Pushes, Pull requests, Pull request reviews, Pull request review
-comments, Issues, Issue comments, Check runs, Workflow runs, Releases.
-Not "send me everything": unmapped events would only be quarantined.</li>
-</ul>
-</li>
-</ol>
+<h2 id="7-webhook-registration-contract"><a class="header" href="#7-webhook-registration-contract">7. Webhook registration contract</a></h2>
+<p>Obtain approval for the endpoint and repository scope before registration.
+The registering principal needs permission to manage webhooks on the
+selected repositories. Keep that authority separate from the receiver's
+delivery verification and the drain's graph writes. If permissions or
+reachability are missing, use the budgeted poller (§4.2).</p>
+<p>Require HTTPS with certificate verification, the configured receiver path,
+JSON payloads and a shared signing secret. Subscribe only to mapped events.
+The deployment owns routing, secret provisioning and rotation. Keep secrets
+out of command arguments, logs and stored facts.</p>
+<p>Verify the contract with an allowed signed delivery and a replay. The first
+must reach the spool and produce the expected activity exactly once. A ping
+alone cannot prove this. Verify that a missing or invalid signature prevents
+ingestion, an out-of-scope repository produces no facts and a duplicate
+delivery cannot create another activity. Section 4.1 specifies the refusal
+and acknowledgement behavior.</p>
 <h2 id="8-stored-queries-written-with-the-producer"><a class="header" href="#8-stored-queries-written-with-the-producer">8. Stored queries (written with the producer)</a></h2>
 <p>All three run against a quipu 0.16.0 store built from the recorded deliveries
 (<code>tests/test_github_ingress.py</code>):</p>
