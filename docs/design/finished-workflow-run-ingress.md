@@ -47,7 +47,9 @@ The Quechua source `ns.ttl` declares `Verdict` and `outcome` (inspected
 already used by workflow window queries, for the finished verdict string.
 It does not instantiate governance attestation Verdicts or mint a local type.
 
-`dcterms:conformsTo` references the recruitment AgentType profile;
+`dcterms:conformsTo` references the recruitment AgentType profile.
+The jobs pack identifiers `st:task`, `st:review`, `st:merge` and `st:triage`
+are accepted only for their matching job kind.
 `dcterms:references` names the work item. Full item IRIs are preferred;
 local item names use the existing memory namespace resolver. The repo uses
 `schema:codeRepository`; the Shuttle digest uses `aegis:evidenceHash`.

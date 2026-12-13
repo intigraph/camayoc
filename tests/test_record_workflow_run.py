@@ -30,6 +30,16 @@ class Store:
 
 
 class WorkflowRunTests(unittest.TestCase):
+    def test_jobs_pack_agent_types_are_exact_and_kind_bound(self):
+        for kind in ('task', 'review', 'merge', 'triage'):
+            args = dict(ARGS, job_kind=kind, agent_type='st:' + kind)
+            outcome = wf.record(args, dry_run=True)
+            self.assertEqual(outcome.code, 0, outcome.lines)
+            self.assertIn('<http://purl.org/dc/terms/conformsTo> <st:' + kind + '>', outcome.data['turtle'])
+        for bad in ('st:review', 'st:other', 'st:task>', 'st:task/invented'):
+            self.assertEqual(wf.record(dict(ARGS, agent_type=bad), dry_run=True).code, 2)
+        self.assertEqual(wf.record(dict(ARGS, job_kind='other', agent_type='st:other'), dry_run=True).code, 2)
+
     def test_repeated_record_and_shuttle_export_merge_one_run(self):
         store = Store()
         result = wf.record(ARGS, client=store, env={'SHANTY_AGENT': 'tester'})
