@@ -656,7 +656,17 @@ and acknowledgement behavior.</p>
 (<code>tests/test_github_ingress.py</code>):</p>
 <ul>
 <li><code>camayoc_github_pr_current_state</code>: a PR's state, merged flag, head and draft
-flag, from its latest <code>pull_request.*</code> activity.</li>
+flag, from its latest <code>pull_request.*</code> activity. It takes the exact PR node
+IRI (<code>aegis:github.&lt;node_id&gt;</code>, the <code>node_id</code> every pull_request payload
+carries). It replaced a repo-and-number lookup that scanned every PR and, on
+a store with a few thousand PRs, timed out at 30 s.</li>
+<li><code>camayoc_github_open_pr_states</code>: the focus set for one repository (its node
+IRI): every PR whose latest <code>pull_request.*</code> activity leaves it open, with
+that activity's head and draft flag.</li>
+<li>Both order by GitHub event time as an instant (<code>occurredAt</code> cast to
+<code>xsd:dateTime</code>, so fractional seconds and UTC offsets order correctly), never
+by ingest order, and break a tie at one instant by the greater activity IRI.
+<code>LatestActivityOrderTests</code> ingests out of order to hold them to that.</li>
 <li><code>camayoc_github_default_branch_ci</code>: the latest <code>workflow_run.completed</code> per
 workflow on a branch. gh-ci-watch reads this instead of polling.</li>
 <li><code>camayoc_github_participating_threads</code>: threads where a login acted, or was
