@@ -1857,25 +1857,125 @@ class QuipuRoundTripTests(unittest.TestCase):
         return self.read(template)
 
     def test_stored_queries_answer(self):
-        state = self.stored("camayoc_github_pr_current_state", repo="intigraph/camayoc", number="177")
+        state = self.stored("camayoc_github_pr_current_state",
+                            pr="http://aegis.gastown.local/ontology/github.PR_kwDOTvaTnM8AAAABLF8ZkA")
         self.assertIn('"pull_request.closed"', state)
         self.assertIn("1 results", state)
-        ci = self.stored("camayoc_github_default_branch_ci", repo="intigraph/camayoc", branch="main")
-        self.assertIn('"ci"\t"success"', ci)
-        # The same PR (#177) by its exact node IRI: same latest activity, no repo/number scan.
-        by_node = self.stored("camayoc_github_pr_state_by_node",
-                              pr="http://aegis.gastown.local/ontology/github.PR_kwDOTvaTnM8AAAABLF8ZkA")
-        self.assertIn('"pull_request.closed"', by_node)
-        self.assertIn("1 results", by_node)
-        for line in state.splitlines():
-            if '"pull_request.closed"' in line:
-                self.assertIn(line.split("\t", 1)[1], by_node)
-        absent = self.stored("camayoc_github_pr_state_by_node",
+        absent = self.stored("camayoc_github_pr_current_state",
                              pr="http://aegis.gastown.local/ontology/github.PR_kwDOAbsentAbsent0000")
         self.assertIn("0 results", absent)
+        ci = self.stored("camayoc_github_default_branch_ci", repo="intigraph/camayoc", branch="main")
+        self.assertIn('"ci"\t"success"', ci)
         threads = self.stored("camayoc_github_participating_threads", login="donna-box")
         self.assertIn("github.PR_kwDOTvaTnM8AAAABKYAZcg", threads)
         self.assertIn("1 results", threads)
+
+
+ONT = "http://aegis.gastown.local/ontology/"
+
+
+def rows(out: str) -> list[list[str]]:
+    """The data rows of `quipu read` output (after the dashed rule, before the count)."""
+    lines = out.splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith("---")) + 1
+    return [line.split("\t") for line in lines[start:] if line.strip() and not line.endswith("results")]
+
+
+@requires_quipu
+class LatestActivityOrderTests(unittest.TestCase):
+    """Current state is the latest activity by GitHub event INSTANT, whatever the
+    ingest order, the UTC offset or the fractional seconds; ties are deterministic."""
+
+    REPO = ONT + "github.R_kgDOTvaTnA"
+
+    @classmethod
+    def pr_event(cls, action, node, number, head, draft, state, when, merged=False):
+        body = copy.deepcopy(delivery("pull_request.opened")["body"])
+        body["action"] = action
+        pr = body["pull_request"]
+        pr.update({"node_id": node, "number": number, "id": 900000 + number, "draft": draft,
+                   "state": state, "merged": merged, "created_at": when, "updated_at": when,
+                   "closed_at": when if state == "closed" else None})
+        pr["html_url"] = pr["html_url"].rsplit("/", 1)[0] + f"/{number}"
+        pr["head"]["sha"] = head
+        return gi.episode_for("pull_request", body, actor="tester")[0]
+
+    @classmethod
+    def setUpClass(cls):
+        h = lambda c: c * 40
+        e = cls.pr_event
+        A, B, C, D = (f"PR_kwDOTvaTnM8AAAAOrder{x}" for x in "ABCD")
+        # Each list is in INGEST order: newest or out-of-order first, oldest LAST.
+        cls.episodes = [
+            # A: the synchronize is the latest instant (11:10Z) but sorts FIRST lexically.
+            e("synchronize", A, 9001, h("2"), False, "open", "2026-10-28T06:10:00-05:00"),
+            e("edited", A, 9001, h("1"), False, "open", "2026-10-28T11:09:59.5Z"),
+            e("ready_for_review", A, 9001, h("1"), False, "open", "2026-10-28T10:05:00Z"),
+            e("opened", A, 9001, h("1"), True, "open", "2026-10-28T10:00:00Z"),
+            # B: closed, the closing activity ingested first.
+            e("closed", B, 9002, h("b"), False, "closed", "2026-10-28T10:20:00Z"),
+            e("opened", B, 9002, h("b"), False, "open", "2026-10-28T10:00:00Z"),
+            # C: a fractional second is later than the whole second (lexically it is earlier).
+            e("edited", C, 9003, h("c"), True, "open", "2026-10-28T10:00:00.5Z"),
+            e("opened", C, 9003, h("a"), False, "open", "2026-10-28T10:00:00Z"),
+            # D: two activities at one instant.
+            e("opened", D, 9004, h("d"), False, "open", "2026-10-28T10:00:00Z"),
+            e("edited", D, 9004, h("e"), False, "open", "2026-10-28T10:00:00Z"),
+        ]
+        cls.nodes = dict(zip("ABCD", (A, B, C, D)))
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.db = str(Path(cls.tmp.name) / "s.db")
+        subprocess.run([str(QUIPU), "graph", "create", GRAPH, "--db", cls.db], check=True, capture_output=True)
+        for i, body in enumerate(cls.episodes):
+            path = Path(cls.tmp.name) / f"ep{i}.json"
+            path.write_text(json.dumps(body))
+            subprocess.run([str(QUIPU), "episode", str(path), "--db", cls.db,
+                            "--timestamp", f"2026-10-28T12:00:{i:02d}Z",
+                            "--base-ns", ONT], capture_output=True, text=True, check=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def stored(self, name: str, **params: str) -> str:
+        template = json.loads((ROOT / "queries" / f"{name}.json").read_text())["template"]
+        for key, value in params.items():
+            template = template.replace("{" + key + "}", value)
+        out = subprocess.run([str(QUIPU), "read", template, "--db", self.db],
+                             capture_output=True, text=True, check=True).stdout
+        return out
+
+    def current(self, pr: str) -> list[str]:
+        got = rows(self.stored("camayoc_github_pr_current_state", pr=ONT + "github." + self.nodes[pr]))
+        self.assertEqual(1, len(got), got)
+        return got[0]
+
+    def test_latest_by_instant_not_ingest_or_lexical_order(self):
+        kind, at, state = self.current("A")[:3]
+        self.assertEqual(('"pull_request.synchronize"', '"open"'), (kind, state))
+        self.assertIn("2" * 40, self.current("A")[4])
+
+    def test_fractional_second_is_later(self):
+        self.assertEqual('"pull_request.edited"', self.current("C")[0])
+        self.assertIn("c" * 40, self.current("C")[4])
+
+    def test_closed_pr_reads_closed(self):
+        self.assertEqual(('"pull_request.closed"', '"closed"'), (self.current("B")[0], self.current("B")[2]))
+
+    def test_tie_is_deterministic(self):
+        first = self.current("D")
+        for _ in range(3):
+            self.assertEqual(first, self.current("D"))
+
+    def test_open_focus_set_agrees_with_current_state(self):
+        got = rows(self.stored("camayoc_github_open_pr_states", repo=self.REPO))
+        by_number = {r[1].split("^^")[0].strip('"'): r for r in got}
+        self.assertEqual({"9001", "9003", "9004"}, {n for n in by_number if n.startswith("900")}, got)
+        for letter, number in (("A", "9001"), ("C", "9003"), ("D", "9004")):
+            row = by_number[number]
+            current = self.current(letter)
+            self.assertEqual(current[0], row[3])  # kind
+            self.assertEqual(current[4], row[4])  # head
 
 
 if __name__ == "__main__":
