@@ -1862,6 +1862,17 @@ class QuipuRoundTripTests(unittest.TestCase):
         self.assertIn("1 results", state)
         ci = self.stored("camayoc_github_default_branch_ci", repo="intigraph/camayoc", branch="main")
         self.assertIn('"ci"\t"success"', ci)
+        # The same PR (#177) by its exact node IRI: same latest activity, no repo/number scan.
+        by_node = self.stored("camayoc_github_pr_state_by_node",
+                              pr="http://aegis.gastown.local/ontology/github.PR_kwDOTvaTnM8AAAABLF8ZkA")
+        self.assertIn('"pull_request.closed"', by_node)
+        self.assertIn("1 results", by_node)
+        for line in state.splitlines():
+            if '"pull_request.closed"' in line:
+                self.assertIn(line.split("\t", 1)[1], by_node)
+        absent = self.stored("camayoc_github_pr_state_by_node",
+                             pr="http://aegis.gastown.local/ontology/github.PR_kwDOAbsentAbsent0000")
+        self.assertIn("0 results", absent)
         threads = self.stored("camayoc_github_participating_threads", login="donna-box")
         self.assertIn("github.PR_kwDOTvaTnM8AAAABKYAZcg", threads)
         self.assertIn("1 results", threads)
