@@ -208,6 +208,29 @@ controls against disposable loopback Quipu using the same reviewed dependency as
 the existing integration job. A missing dependency or failed proof stops publication.
 The same proof runs on packaging pull requests without publication permissions.
 
+### Tag provenance
+
+Stable tags come only from the governed tag producer, which creates a
+lightweight ref through the forge's create-only ref API and journals each request
+first. A hand-cut tag does not replace its checks. Release preparation reads the
+tag's ref from the forge and refuses an annotated tag, since the producer never
+makes one. A lightweight tag pushed by hand still passes that check, so it does
+not prove who created the tag.
+
+`scripts/release_tag_provenance.py` reports every stable tag on the remote with
+no verified journal record for the same name and target:
+
+```bash
+python3 scripts/release_tag_provenance.py --journal JOURNAL_DIR --enforce-from vX.Y.Z
+```
+
+It exits 0 when every enforced tag is journaled, 1 with an `ALERT` listing each
+`annotated`, `unjournaled`, `target-mismatch`, `journal-pending` or
+`journal-invalid` tag, and 2 (`UNKNOWN`) when the journal or remote cannot be
+read. Tags below `--enforce-from` are still listed. A finding is about who made
+the tag, not about its content: it never says the target is wrong, and the check
+creates, moves or deletes no tag.
+
 Packaging reads an exact Git revision. Untracked files and modified checkout bytes
 never enter the bundle. Stable versions must agree with both metadata files, and
 the output directory must be empty. Repeating the same revision with the workflow's
