@@ -56,6 +56,16 @@ in the `v0.1.12` and `v0.1.13` `cy` wheels. The deployment-domain shapes have
 been in every source tag since `v0.1.3`; they are not in the wheel's package
 data. Removing files from `main` does not withdraw those releases.
 
+## Guard
+
+`tests/test_public_scope.py` refuses a personal interface on `main`. It
+rejects any declaration, generated surface, device helper or fixture
+directory for a domain on its explicit list of personal domains. It also
+rejects an interface TOML that declares one of those domains under another
+file name. The list names domains, not words, so general features such as
+agent jobs are unaffected. Extend the list when a new personal domain
+appears; never shorten it to admit one.
+
 ## Follow-up
 
 - **Extension path.** `cy` reads interface declarations only from its own
