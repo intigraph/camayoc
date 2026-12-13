@@ -24,7 +24,7 @@ import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
-from quipu_bin_guard import QUIPU, requires_quipu, requires_quipu_memory_server
+from quipu_bin_guard import QUIPU, QUIPU_GITHUB_SERVER, requires_quipu, requires_quipu_github_server
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -1746,16 +1746,25 @@ class SpoolPrivacyTests(unittest.TestCase):
         self.assertTrue(spool.activity_written(gi.episode_for("push", delivery("push")["body"], actor="t")[1]))
 
 
-@requires_quipu_memory_server
+@requires_quipu_github_server
 class RepositoryReferenceHttpTests(unittest.TestCase):
     def test_edge_only_references_keep_repository_rows_flat(self):
         from test_memory_write_safe_profiles import lab
-        with lab(base_ns="http://aegis.gastown.local/ontology/") as post:
+        with lab(base_ns="http://aegis.gastown.local/ontology/", server=QUIPU_GITHUB_SERVER) as post:
             self.assertEqual(200, post("/shapes", {"action": "load", "name": "github-test",
                              "turtle": (ROOT / "shapes/github.shapes.ttl").read_text()})[0])
             self.assertEqual(200, post("/graph/create", {"graph": GRAPH})[0])
             spool = gi.Spool(":memory:")
             repo_iri = "http://aegis.gastown.local/ontology/github.R_kgDOTvaTnA"
+            # The same well-formed endpoint must fail before its first assertion.
+            missing, _ = gi.episode_for("issue_comment", delivery("issue_comment.created")["body"],
+                                        actor="tester")
+            missing["nodes"] = [n for n in missing["nodes"] if n["type"] != "GitHubRepository"]
+            status, error = post("/episode", missing)
+            self.assertEqual(400, status, error)
+            self.assertIn("Class constraint", error)
+            self.assertIn("GitHubRepository", error)
+
             snapshots = []
             bodies = []
 
@@ -1791,6 +1800,8 @@ class RepositoryReferenceHttpTests(unittest.TestCase):
                              list(spool.conn.execute("SELECT id, reason FROM deliveries")))
             self.assertEqual(8, len(snapshots))
             self.assertEqual(8, len(snapshots[0]))
+            self.assertEqual(1, sum(row[0] == "http://www.w3.org/ns/prov#wasGeneratedBy"
+                                    for row in snapshots[0]))
             self.assertTrue(all(rows == snapshots[0] for rows in snapshots[1:]))
             self.assertEqual(1, sum(n["type"] == "GitHubRepository"
                                     for body in bodies for n in body["nodes"]))
