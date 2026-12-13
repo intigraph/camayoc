@@ -176,7 +176,7 @@ the pattern of bobbin's `webhook-index.py`:
 - **Authentication.** The receiver reads `X-Hub-Signature-256`
   (`sha256=<hex>`, an HMAC-SHA256 of the exact body) and checks it with a
   constant-time compare before parsing any JSON. The secret comes from an
-  owner-only file (`--secret-file`), which Ansible renders from Infisical. It
+  owner-only file (`--secret-file`) supplied by the deployment. It
   is read once at startup. An empty or missing secret refuses every delivery,
   so the receiver fails closed. The secret never appears in logs, the spool
   or Quipu.
@@ -262,17 +262,11 @@ filter, so the receiver narrows what it accepts itself:
   writes. `--spool-group-shared` makes the spool files 0660, so the directory's
   group decides who may share them.
 
-**Hosting.** The receiver runs on the chaski host as a systemd user unit next
-to chaski. The order is GitHub, then Quipu, then chaski: facts land in Quipu
-before anything reacts. Chaski's `external_event.py` queues reactions; it does
-not write facts. The ingress is camayoc's job, as it is for CDEvents.
-
-**Reachability, measured.** There is no public HTTPS route into the LAN today.
-The bobbin webhook takes Forgejo pushes inside the LAN only. goldblum's
-`bobbin_server` defaults say GitHub-sourced repositories are "pull-only (no
-webhook)". GitHub cannot reach traefik. The webhook path needs one outward
-change, which Steve approves (§7). Until then the poller is the only
-transport.
+**Hosting and reachability.** The receiver accepts deliveries and the
+drain writes facts into Quipu before Chaski queues reactions. Chaski's
+`external_event.py` queues reactions without writing facts. The deployment
+owner selects the host and approves public exposure and registration (§7).
+Until the endpoint is reachable and verified, use the poller.
 
 ### 4.2 Budgeted poller (fallback, and the only path until §7)
 
@@ -352,8 +346,8 @@ meters every call.
 
 ### 4.3 Threads outside watched repositories
 
-aegis-2no also covers threads in repositories Steve does not own, such as
-upstream issues where he commented. Webhooks cannot be registered there.
+A user may participate in upstream threads without permission to register
+a webhook on the repository.
 Phase 2 adds a third poller source:
 `GET /notifications?participating=true` (ETag'd), which re-uses hydration to
 fetch the subject thread. That replaces the Gmail IMAP path. It is not in the
@@ -448,26 +442,25 @@ first producer.
       and re-run the step 1 probe. Rows should fall to the distinct count and
       stay flat across N new deliveries.
 
-## 7. Registration Steve approves (not done here)
+## 7. Webhook registration contract
 
-Both of these are outward changes and wait for approval:
+Obtain approval for the endpoint and repository scope before registration.
+The registering principal needs permission to manage webhooks on the
+selected repositories. Keep that authority separate from the receiver's
+delivery verification and the drain's graph writes. If permissions or
+reachability are missing, use the budgeted poller (§4.2).
 
-1. **A public HTTPS route** to the receiver, and only to its one path. There
-   are two options. One is a Cloudflare Tunnel or a port-forwarded traefik
-   entrypoint carrying only `PathPrefix(/hooks/github)`. The other is GitHub's
-   webhook forwarding to an existing public host. The receiver checks every
-   delivery's HMAC either way.
-2. **One webhook per watched repository.** An org-level hook on `intigraph`
-   works too, plus per-repo hooks for `scbrown/*`. Settings:
-   - Payload URL: `https://<public host>/hooks/github`
-   - Content type: `application/json`
-   - Secret: a new random 32-byte value, stored in Infisical as
-     `GITHUB_WEBHOOK_SECRET`. Ansible renders it to the receiver's secret
-     file. It is never pasted anywhere else.
-   - SSL verification: on
-   - Events: Pushes, Pull requests, Pull request reviews, Pull request review
-     comments, Issues, Issue comments, Check runs, Workflow runs, Releases.
-     Not "send me everything": unmapped events would only be quarantined.
+Require HTTPS with certificate verification, the configured receiver path,
+JSON payloads and a shared signing secret. Subscribe only to mapped events.
+The deployment owns routing, secret provisioning and rotation. Keep secrets
+out of command arguments, logs and stored facts.
+
+Verify the contract with an allowed signed delivery and a replay. The first
+must reach the spool and produce the expected activity exactly once. A ping
+alone cannot prove this. Verify that a missing or invalid signature prevents
+ingestion, an out-of-scope repository produces no facts and a duplicate
+delivery cannot create another activity. Section 4.1 specifies the refusal
+and acknowledgement behavior.
 
 ## 8. Stored queries (written with the producer)
 
