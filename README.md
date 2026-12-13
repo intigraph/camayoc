@@ -111,6 +111,23 @@ gate: PROVEN — an untagged Decision refused, as it must be.
 camayoc: governed memory ready. Query first; record at the moment; tag honestly.
 ```
 
+Bootstrap registers camayoc's stored queries once. After you upgrade camayoc,
+run `cy queries sync` against the store: it loads only the queries that are
+missing or whose definition changed, then checks again. `cy queries check` is
+the read-only half. Its exit status is 0 when the store serves exactly the
+packaged definitions, 1 on drift and 3 when the store could not be read
+(including a malformed answer). With `--textfile PATH` it also writes
+Prometheus gauges: `camayoc_stored_queries{state="missing"|"differ"|"packaged"}`,
+`camayoc_stored_query_drift_check_success` (0 when the store could not be read;
+the counts are then omitted, so drift is unknown rather than zero),
+`camayoc_stored_query_drift_check_timestamp_seconds` and
+`camayoc_stored_query_drift_plane_info{plane_ns="..."}`.
+
+The cost queries' records-plane default depends on the plane namespace
+(`--plane-ns`, default `$CAMAYOC_PLANE_NS`). The sync that registers the queries
+and every check of the same store must use the same namespace; otherwise those
+queries read as drift on every check.
+
 The bootstrap started a Quipu server on a store in `.quipu/`, loaded the
 vocabulary, the shapes and the stored queries, and then tried to write a
 decision that does not say how it was learned. The store refused it. Every

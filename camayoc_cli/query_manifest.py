@@ -12,12 +12,17 @@ COST_QUERIES = {
 }
 
 
-def resolve(manifest):
-    """Return a copy with the configured observed plane as the cost-read default."""
+def resolve(manifest, plane_ns=None):
+    """Return a copy with the observed plane as the cost-read default.
+
+    The plane namespace is `plane_ns` when given, else the configured one
+    (CAMAYOC_PLANE_NS). Registration and drift checks must use the same one.
+    """
     result = json.loads(json.dumps(manifest))
     if result['name'] in COST_QUERIES:
+        records = (plane_ns + planes.ROUTES['observed']) if plane_ns else planes.plane_for('observed')
         for param in result['params']:
             if param['name'] == 'records':
-                param.update(required=False, default=planes.plane_for('observed'))
+                param.update(required=False, default=records)
     return result
 
