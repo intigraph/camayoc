@@ -85,3 +85,21 @@ The `external-cli` adapter runs host-local argv recipes with digest-only
 receipts; `interfaces/brief.toml` is the shipped example. Personal and
 household domains are not declared in this repository; see
 [the public scope review](../public-scope-review.md).
+
+## Host-local extensions
+
+Place domain TOML files under `interfaces/` in a trusted private repository.
+From the Camayoc checkout, generate the private repository's own data directory
+and capability files. Set the same environment variable for CLI and MCP.
+
+```sh
+export CAMAYOC_INTERFACE_ROOT=/absolute/path/to/private/repository
+just interface-tools --extension "$CAMAYOC_INTERFACE_ROOT"
+just interface-tools --extension "$CAMAYOC_INTERFACE_ROOT" --check
+```
+
+Keep the generated files private. The generator uses Camayoc's pinned profile.
+Choose unique lowercase alphanumeric domains starting with a letter. Shipped
+domains remain available and cannot be overridden. Each domain still needs
+its own host-local configuration to run or appear in MCP. Use local-graph for
+personal records and keep the store, shapes and configuration on the same Mac.

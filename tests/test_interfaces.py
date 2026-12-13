@@ -56,6 +56,24 @@ class InterfaceTests(unittest.TestCase):
     def reset(self):
         shutil.copyfile(ROOT / 'tests/fixtures/interfaces/sample.nt', self.data)
 
+    def test_extension(self):
+        (self.repo / 'interfaces').mkdir()
+        shutil.copy(interface_fixture.FIXTURES / 'sample.toml', self.repo / 'interfaces')
+        with patch.object(sys, 'argv', ['interface_tools', '--extension', str(self.repo)]):
+            self.assertEqual(0, interface_tools.main())
+        with patch.object(interfaces, 'DATA', ROOT / 'camayoc_cli/data'), patch.dict(
+                os.environ, CAMAYOC_INTERFACE_ROOT=str(self.repo)):
+            self.assertIn('brief', interfaces.definitions())
+            self.assertEqual(self.repo / 'camayoc_cli/data/sample.shapes.ttl', interfaces.resolve('sample').shapes)
+            self.assertIn('sample_list', {t['name'] for t in mcp.tools()})
+            self.test_cli_mcp_parity()
+            self.config.unlink()
+            self.assertNotIn('sample_list', {t['name'] for t in mcp.tools()})
+            self.assertNotEqual(0, mcp.call('sample_list', {}).code)
+        with patch.dict(os.environ, CAMAYOC_INTERFACE_ROOT=str(self.repo)):
+            with self.assertRaisesRegex(ValueError, 'duplicate'):
+                interfaces.definitions()
+
     def test_generated_surfaces_and_profile(self):
         for path, expected in interface_tools.generate().items():
             self.assertEqual(expected, path.read_text(), str(path))

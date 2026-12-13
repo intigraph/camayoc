@@ -16,7 +16,7 @@ Q = 'https://scbrown.github.io/quechua/ns#'
 def generate(root=ROOT):
     from rdflib import Graph, Namespace, URIRef, Literal, RDF, RDFS, XSD, BNode
     from pyshacl import validate
-    profile = root / 'vendor/quechua/capability.shapes.ttl'
+    profile = ROOT / 'vendor/quechua/capability.shapes.ttl'
     if hashlib.sha256(profile.read_bytes()).hexdigest() != PIN:
         raise ValueError('capability profile checksum differs from pinned upstream')
     domains, tools, outputs = {}, [], {}
@@ -99,13 +99,16 @@ def generate(root=ROOT):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--check', action='store_true')
+    ap.add_argument('--extension', type=Path, help='Generate from a private repository containing interfaces/*.toml')
     args = ap.parse_args()
+    root = args.extension or ROOT
     try:
-        for path, data in generate().items():
+        for path, data in generate(root).items():
             if args.check:
                 if not path.exists() or path.read_text() != data:
-                    raise ValueError(f'generated interface drift: {path.relative_to(ROOT)}')
+                    raise ValueError(f'generated interface drift: {path.relative_to(root)}')
             else:
+                path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(data)
     except (ValueError, KeyError) as exc:
         print(f'REFUSED: {exc}', file=sys.stderr)

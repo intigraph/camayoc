@@ -4,6 +4,7 @@ import argparse
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import re
 try:
@@ -16,8 +17,36 @@ from . import local_graph as adapter
 DATA = Path(__file__).with_name('data')
 
 
+def catalog():
+    domains, tools, sources = {}, [], {}
+    folders = [DATA]
+    extension = os.environ.get('CAMAYOC_INTERFACE_ROOT')
+    if extension:
+        root = Path(extension).expanduser()
+        if not root.is_absolute():
+            raise ValueError('CAMAYOC_INTERFACE_ROOT must be absolute')
+        folders.append(root / 'camayoc_cli/data')
+    for folder in folders:
+        declarations = json.loads((folder / 'interfaces.json').read_text())
+        generated = json.loads((folder / 'interface-mcp-tools.json').read_text())['tools']
+        expected = []
+        for name, domain in declarations.items():
+            if name in domains or not re.fullmatch('[a-z][a-z0-9]*', name) or domain['name'] != name:
+                raise ValueError('invalid or duplicate interface domain')
+            for command in domain['commands']:
+                if not re.fullmatch(name + r'\.[a-z][a-z0-9-]*', command['name']):
+                    raise ValueError('invalid interface command name')
+                expected.append(command['name'].replace('.', '_').replace('-', '_'))
+            sources[name] = folder
+        if expected != [t['name'] for t in generated] or len(expected) != len(set(expected)):
+            raise ValueError('inconsistent interface tools')
+        domains.update(declarations)
+        tools.extend(generated)
+    return domains, tools, sources
+
+
 def definitions():
-    return json.loads((DATA / 'interfaces.json').read_text())
+    return catalog()[0]
 
 
 def enabled():
@@ -54,7 +83,8 @@ def add_parsers(sub):
 def resolve(name):
     if tomllib is None:
         raise adapter.Refused('interface commands need Python 3.11+ for the host-local TOML config')
-    declaration = definitions()[name]
+    domains, _, sources = catalog()
+    declaration = domains[name]
     config = Path.home() / '.config/camayoc/interfaces' / (name + '.toml')
     if not config.is_file():
         raise adapter.Refused(f'host-local config required: {config}')
@@ -78,7 +108,7 @@ def resolve(name):
         check(val)
         cfg[key] = val
     # Public generated shapes are default; local shapes support existing stores.
-    cfg['shapes'] = str((repo / local['shapes']).resolve()) if local.get('shapes') else str(DATA / f'{name}.shapes.ttl')
+    cfg['shapes'] = str((repo / local['shapes']).resolve()) if local.get('shapes') else str(sources[name] / f'{name}.shapes.ttl')
     cfg['field_map'] = local.get('field_map', {})
     cfg['kinds'] = json.loads(json.dumps(declaration['kinds']))
     for kind, defaults in local.get('defaults', {}).items():

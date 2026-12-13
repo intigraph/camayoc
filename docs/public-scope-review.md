@@ -41,10 +41,8 @@ data. Removing files from `main` does not withdraw those releases.
 
 ## Follow-up
 
-- **Extension path.** `cy` reads interface declarations only from its own
-  package data, so a personal repository cannot yet add a domain. Loading
-  declarations from a host-local or pendant-carried source is the remaining
-  work that lets personal domains return outside this repository.
+- **Extension path.** The [local generator](design/interfaces-v0.md) now
+  accepts a separate repository for personal domains.
 - **Deployment domain move.** Run the staged plan, re-pin the deployment, then
   remove `shapes/aegis/` and its dependants here in a separate change.
 - **History.** Whether git history needs rewriting is a separate decision for
