@@ -32,6 +32,7 @@ except ModuleNotFoundError:
     from scripts import quipu_auth
 
 import argparse
+import http.client
 import json
 import os
 import re
@@ -104,7 +105,19 @@ ROUTES: dict[str, str] = {
 
 
 class PlaneError(RuntimeError):
-    """A plane operation failed. Never swallowed into a silent ROOT write."""
+    """A plane operation failed. Never swallowed into a silent ROOT write.
+
+    ``transport`` is set only by ``_post`` for a failure of the request itself
+    after it was sent ("timeout", "server_error" or "connection"): the store may
+    or may not have applied it. Failures before the send leave it ``None``.
+    """
+
+    transport: str | None = None
+
+
+def _transport(exc: PlaneError, kind: str) -> PlaneError:
+    exc.transport = kind
+    return exc
 
 
 _UNSAFE_HEADER = re.compile(r"[^\x21-\x7e ]")
@@ -237,19 +250,32 @@ def _post(path: str, body: dict, *, client: str, form: bool = False,
                 "Writes must NOT fall back to ROOT: an unlabelled plane is "
                 "quarantine's appearance without its substance."
             ) from e
-        raise PlaneError(f"{path} failed: HTTP {e.code} {e.read()[:200]!r}") from e
+        failure = PlaneError(f"{path} failed: HTTP {e.code} {e.read()[:200]!r}")
+        if e.code == 408:
+            _transport(failure, "timeout")
+        elif e.code >= 500:
+            _transport(failure, "server_error")
+        raise failure from e
     except urllib.error.URLError as e:
         # Distinguished from a refusal on purpose: "could not look" is not
         # "the plane is absent".
-        raise PlaneError(f"{path} unreachable: {e.reason} — this is not evidence about the plane") from e
+        timed_out = isinstance(e.reason, (TimeoutError, socket.timeout))
+        raise _transport(PlaneError(f"{path} unreachable: {e.reason} — this is not evidence about the plane"),
+                         "timeout" if timed_out else "connection") from e
+    except http.client.HTTPException as e:
+        # A truncated or malformed response (IncompleteRead, RemoteDisconnected
+        # is an OSError) after the request was sent: INDETERMINATE, like a timeout.
+        raise _transport(PlaneError(
+            f"{path} gave a broken answer ({type(e).__name__}); the request may have been "
+            "applied — verify by reading back before retrying"), "connection") from e
     except (TimeoutError, OSError) as e:
         # A timeout while READING the response is not a URLError, and used to
         # escape uncaught. For a write it is INDETERMINATE: the store may have
         # committed (aegis-4c3ppi chunk 02: client timeout, all 100 triples landed).
-        raise PlaneError(
+        raise _transport(PlaneError(
             f"{path} gave no answer ({type(e).__name__}: {e}); the request may have been "
             "applied — verify by reading back before retrying"
-        ) from e
+        ), "timeout" if isinstance(e, (TimeoutError, socket.timeout)) else "connection") from e
 
 
 def ensure_planes(timestamp: str) -> list[dict]:

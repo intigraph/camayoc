@@ -15,12 +15,14 @@ import http.client
 import importlib.util
 import json
 import re
+import socket
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import threading
 import unittest
+import urllib.error
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
@@ -584,6 +586,236 @@ class ReplayTests(unittest.TestCase):
         spool = gi.Spool(":memory:")
         spool.add("d1", "push", delivery("push")["body"])
         self.assertEqual({"foreign": 1}, gi.drain_once(spool, actor="t", writer=Collect(), repos={"other/repo"}))
+
+
+def plane_error():
+    import planes  # deferred like the module under test
+    return planes.PlaneError
+
+
+def sent_and_lost(kind="timeout"):
+    """What planes._post raises for a SENT request that got no usable answer."""
+    import planes
+    exc = planes.PlaneError("/episode gave no answer; the request may have been applied")
+    exc.transport = kind
+    return exc
+
+
+class FakeResponse:
+    def __init__(self, raw=b"{}", exc=None):
+        self.raw, self.exc = raw, exc
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self, *args):
+        if self.exc is not None:
+            raise self.exc
+        return self.raw
+
+
+class StopTheBatchTests(unittest.TestCase):
+    """aegis-4fl: an indeterminate /episode write stops the pass; offline only."""
+
+    def spool(self, count=6):
+        spool = gi.Spool(":memory:")
+        for i in range(count):
+            payload = copy.deepcopy(delivery("check_run.completed")["body"])
+            payload["check_run"]["node_id"] = f"CR_stop_{i}"
+            payload["check_run"]["id"] = 2000 + i
+            spool.add(f"d{i}", "check_run", payload, now=i)  # received order = d0, d1, ...
+        return spool
+
+    class Store:
+        """An offline store with Quipu's measured semantics: an identical episode
+        re-sent after commit is a no-op (qp 0.19.23 2e91bda4: 0 facts, tx 0)."""
+
+        def __init__(self, plan):
+            self.plan = list(plan)   # per call: "ok", "lost" (timeout before commit),
+            self.committed = {}      # "late" (commits, then the client times out), "refuse"
+            self.sends = []          # (canonical body, step) for every request sent
+
+        def __call__(self, body):
+            step = self.plan.pop(0) if self.plan else "ok"
+            canonical = json.dumps(body, sort_keys=True)
+            self.sends.append((canonical, step))
+            if step == "refuse":
+                raise gi.EpisodeRefused("HTTP 400 refused")
+            if step in ("ok", "late"):
+                # A re-send of committed bytes changes nothing; different bytes would.
+                self.committed.setdefault(body["name"], canonical)
+                if self.committed[body["name"]] != canonical:
+                    raise AssertionError(f"{body['name']} re-sent with different content")
+            if step in ("lost", "late"):
+                raise sent_and_lost()
+
+    def test_timeout_before_commit_stops_pass_and_nothing_is_lost(self):
+        spool, store = self.spool(), self.Store(["ok", "lost"])
+        out = gi.drain_once(spool, actor="t", writer=store, now=10)
+        self.assertEqual({"written": 1, "retry": 1, "stopped": 1, "deferred": 4}, out)
+        self.assertEqual(2, len(store.sends))           # no doomed sends after the stall
+        attempts = dict(spool.conn.execute("SELECT id, attempts FROM deliveries"))
+        self.assertEqual({"d0": 0, "d1": 1, "d2": 0, "d3": 0, "d4": 0, "d5": 0}, attempts)
+        self.assertEqual({"written": 1, "pending": 5}, spool.counts())
+        self.assertEqual(1, spool.get_state(gi.STOPPED_STATE + "timeout"))
+        out = gi.drain_once(spool, actor="t", writer=store, now=1000)
+        self.assertEqual({"written": 5}, out)
+        self.assertEqual({"written": 6}, spool.counts())
+        self.assertEqual(7, len(store.sends))           # 6 deliveries + exactly 1 re-send
+        self.assertEqual(6, len(store.committed))
+
+    def test_timeout_after_commit_resend_is_identical_and_never_repeated(self):
+        spool, store = self.spool(2), self.Store(["late"])
+        self.assertEqual({"retry": 1, "stopped": 1, "deferred": 1},
+                         gi.drain_once(spool, actor="t", writer=store, now=10))
+        self.assertEqual(1, len(store.sends))
+        self.assertEqual({"written": 2}, gi.drain_once(spool, actor="t", writer=store, now=1000))
+        self.assertEqual(3, len(store.sends))           # the late write once more, its peer once
+        first, resend = store.sends[0][0], store.sends[1][0]
+        self.assertEqual(first, resend)                 # byte-identical re-send: a store no-op
+        self.assertEqual(2, len(store.committed))
+        self.assertEqual({"written": 2}, spool.counts())
+        self.assertEqual({}, gi.drain_once(spool, actor="t", writer=store, now=5000))
+        self.assertEqual(3, len(store.sends))           # nothing is sent again after it lands
+
+    def test_refusal_mid_batch_is_quarantined_and_the_pass_continues(self):
+        # A full (non-elided) body is the only one a refusal can judge permanent.
+        spool, store = self.spool(4), self.Store(["refuse", "ok", "ok", "ok"])
+        self.assertEqual({"written": 3, "refused": 1}, gi.drain_once(spool, actor="t", writer=store, now=10))
+        self.assertEqual({"written": 3, "quarantined": 1}, spool.counts())
+        self.assertEqual({}, spool.state_prefix(gi.STOPPED_STATE))
+
+    def test_poison_head_is_set_aside_after_three_consecutive_stops(self):
+        spool = self.spool(3)
+
+        def writer(body):
+            if "CR_stop_0" in json.dumps(body):
+                raise sent_and_lost()
+        now = 10
+        for loop in range(3):
+            out = gi.drain_once(spool, actor="t", writer=writer, now=now)
+            self.assertEqual(loop + 1, spool.get_state(gi.STOPPED_STATE + "timeout"))
+            self.assertEqual(2, out["deferred"])
+            self.assertEqual(loop == 2, out.get("set_aside") == 1)
+            now += 1000                                   # past every backoff
+        d0 = spool.conn.execute("SELECT state, attempts, next_at, reason FROM deliveries WHERE id='d0'").fetchone()
+        self.assertEqual("pending", d0[0])                # set aside, never lost
+        self.assertEqual(3, d0[1])                        # every attempt counted once
+        self.assertGreaterEqual(d0[2], now - 1000 + gi.SET_ASIDE_SECONDS)
+        self.assertIn("set aside", d0[3])
+        self.assertEqual({}, spool.state_prefix(gi.STOP_HEAD_STATE))
+        # The drain is no longer wedged: the others land on the next loop.
+        self.assertEqual({"written": 2}, gi.drain_once(spool, actor="t", writer=writer, now=now))
+
+    def test_streak_resets_when_a_pass_does_not_stop(self):
+        spool = self.spool(2)
+        store = self.Store(["lost", "ok", "ok"])
+        gi.drain_once(spool, actor="t", writer=store, now=10)
+        self.assertEqual({"d0": 1.0}, spool.state_prefix(gi.STOP_HEAD_STATE))
+        gi.drain_once(spool, actor="t", writer=store, now=1000)
+        self.assertEqual({}, spool.state_prefix(gi.STOP_HEAD_STATE))
+
+    def test_local_errors_before_any_send_never_stop_the_pass(self):
+        # Review finding 1: a local OSError (or one wrapped in PlaneError) is not
+        # an ambiguous write. Every delivery retries; nothing stops or is set aside.
+        for exc in (FileNotFoundError("credential file"), PermissionError("state dir"),
+                    OSError("local"), plane_error()("wrapped local")):
+            with self.subTest(exc=type(exc).__name__):
+                spool, sends = self.spool(3), []
+
+                def writer(body, exc=exc):
+                    sends.append(body["name"])
+                    if isinstance(exc, plane_error()):
+                        raise exc from PermissionError("before send")
+                    raise exc
+                self.assertEqual({"retry": 3}, gi.drain_once(spool, actor="t", writer=writer, now=10))
+                self.assertEqual(3, len(sends))
+                self.assertEqual({}, spool.state_prefix(gi.STOPPED_STATE))
+                self.assertEqual({}, spool.state_prefix(gi.STOP_HEAD_STATE))
+
+    def drive_real_post(self, urlopen, presend=None):
+        """Drain 3 deliveries through the real Writer and planes._post, offline."""
+        from unittest import mock
+        import planes
+        sends = []
+
+        def fake_urlopen(req, timeout=None):
+            sends.append(req.full_url.rsplit("/", 1)[-1])
+            return urlopen(req)
+
+        def headers(server, auth):
+            if presend is not None:
+                raise presend
+            return {"Authorization": "Bearer test"}
+        spool = self.spool(3)  # the pinned drain writes one delivery per request
+        with mock.patch.object(planes.urllib.request, "urlopen", fake_urlopen), \
+                mock.patch.object(planes.quipu_auth, "write_headers", headers):
+            out = gi.drain_once(spool, actor="t", writer=gi.Writer(), now=10)
+        return spool, out, [s for s in sends if s == "episode"]
+
+    def test_truncated_response_after_send_stops_the_pass(self):
+        # Review finding 2: IncompleteRead is an HTTPException, outside OSError.
+        def urlopen(req):
+            if req.full_url.endswith("/episode"):
+                return FakeResponse(exc=http.client.IncompleteRead(b"{", 40))
+            return FakeResponse()
+        spool, out, episodes = self.drive_real_post(urlopen)
+        self.assertEqual(1, len(episodes))                # one send, then stop
+        self.assertEqual({"retry": 1, "stopped": 1, "deferred": 2}, out)
+        self.assertEqual({"connection": 1.0}, spool.state_prefix(gi.STOPPED_STATE))
+        attempts = dict(spool.conn.execute("SELECT id, attempts FROM deliveries"))
+        self.assertEqual({"d0": 1, "d1": 0, "d2": 0}, attempts)  # the tail untouched
+
+    def test_transport_boundary_marks_only_sent_requests(self):
+        import io
+        cases = {
+            "timeout": [socket.timeout("read"), TimeoutError("read"),
+                        urllib.error.URLError(socket.timeout("connect"))],
+            "server_error": [urllib.error.HTTPError("u", 503, "x", {}, io.BytesIO(b"")),
+                             urllib.error.HTTPError("u", 500, "x", {}, io.BytesIO(b""))],
+            "connection": [ConnectionResetError("reset"), urllib.error.URLError("refused"),
+                           http.client.IncompleteRead(b"", 9)],
+        }
+        cases["timeout"].append(urllib.error.HTTPError("u", 408, "x", {}, io.BytesIO(b"")))
+        for kind, excs in cases.items():
+            for exc in excs:
+                with self.subTest(exc=repr(exc)):
+                    def urlopen(req, exc=exc):
+                        if req.full_url.endswith("/episode"):
+                            raise exc
+                        return FakeResponse()
+                    spool, out, episodes = self.drive_real_post(urlopen)
+                    self.assertEqual(1, len(episodes))
+                    self.assertEqual({kind: 1.0}, spool.state_prefix(gi.STOPPED_STATE))
+        for code in (401, 403, 404, 429):
+            with self.subTest(code=code):
+                def urlopen(req, code=code):
+                    if req.full_url.endswith("/episode"):
+                        raise urllib.error.HTTPError("u", code, "x", {}, io.BytesIO(b""))
+                    return FakeResponse()
+                spool, out, episodes = self.drive_real_post(urlopen)
+                self.assertEqual(3, len(episodes))        # no stop: every delivery tried
+                self.assertEqual({}, spool.state_prefix(gi.STOPPED_STATE))
+        # A local failure before the request leaves is never marked.
+        spool, out, episodes = self.drive_real_post(lambda req: FakeResponse(),
+                                                    presend=PermissionError("credential"))
+        self.assertEqual({}, spool.state_prefix(gi.STOPPED_STATE))
+        self.assertIsNone(gi.stop_reason(RuntimeError("x")))
+
+    def test_stopped_counter_is_exported(self):
+        import github_ingress_spool_metrics as metrics
+        self.assertEqual(gi.STOPPED_STATE, metrics.STOPPED_STATE)
+        spool, store = self.spool(2), self.Store(["lost"])
+        gi.drain_once(spool, actor="t", writer=store, now=10)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "spool.prom"
+            gi.publish_spool_metrics(spool, path, now=11)
+            text = path.read_text()
+        self.assertIn("# TYPE camayoc_github_ingress_drain_batches_stopped_total counter", text)
+        self.assertIn('camayoc_github_ingress_drain_batches_stopped_total{reason="timeout"} 1\n', text)
 
 
 class SignatureTests(unittest.TestCase):
