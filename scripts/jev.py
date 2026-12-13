@@ -26,7 +26,7 @@ carries `aegis:sourceKind "inferred"` and lands in the quarantine plane. Jev
 never promotes.
 
 Usage (ad hoc probe; `--dry-run` prints the request and sends nothing):
-    export TYPESAFE_API_KEY=$(cd ~/workspace/goldblum && just infisical get TYPESAFE_API_KEY)
+    export TYPESAFE_API_KEY_FILE="$HOME/.config/jev/api_key"
     python3 scripts/jev.py noul --state "Ticket: my card was charged twice" \\
         --ask "Does this message request a refund?"
     python3 scripts/jev.py choice --state "..." --ask "Which team handles this?" \\

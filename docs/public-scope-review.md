@@ -30,6 +30,7 @@ Each hit was read and given one verdict below.
 | Brief interface | `interfaces/brief.toml` | General: pins a release of a Quipu-stack component | Kept as the shipped external-cli example. |
 | Jobs pack | `packs/jobs/`, `competency/jobs.md`, `scripts/repository_jobs.py`, `tests/test_jobs_pack.py` | General: ephemeral agent job kinds and their verdict contracts, not job search | Kept. |
 | Deployment domain | `shapes/aegis/` (including `personal-media.shapes.ttl` and `homelab-infra.shapes.ttl`), `competency/aegis-*`, `scripts/build_aegis_compatibility.py`, `tests/test_aegis_*`, the upstream fixtures for that domain under `tests/fixtures/`, personal-media rows in `namespaces/intigraph/mapping.json`, the `FamilyMember`, `Movie` and `plexId` terms in `governance/`, and the shapes-split design note | Personal or deployment-specific | **Deferred.** A deployment pins these shape files by commit and sha256. They need a new home and a re-pin first; the domain removal plan in `docs/` describes the staged move. |
+| Jev examples and secret detection fixtures | Personal workflow references and deployment-specific examples | Removed the job-search example, documented portable key configuration and substituted synthetic paths in the tests. |
 | Generic uses of "family" | windows, liveness, diagram fonts | Not personal (stream families, question families, font families) | None. |
 
 ## Releases that contain removed files

@@ -15,7 +15,7 @@ question id or "none-of-these". For each arm it reports:
 Then every miss, with what the arm picked and at what probability, because a
 benchmark that hides its misses is a press release.
 
-    export TYPESAFE_API_KEY=$(cd ~/workspace/goldblum && just infisical get TYPESAFE_API_KEY)
+    export TYPESAFE_API_KEY_FILE="$HOME/.config/jev/api_key"
     python3 scripts/jev_bench.py bench/competency-coverage.jsonl            # both arms
     python3 scripts/jev_bench.py bench/competency-coverage.jsonl --arm lexical
 """
