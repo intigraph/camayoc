@@ -143,6 +143,15 @@ def build_parser() -> argparse.ArgumentParser:
                         ("session-end", "flush captures and promote this session's candidates")):
         hook_sub.add_parser(event, help=f"memory capture: {what} (hook JSON on stdin; always exits 0, prints nothing)")
 
+    qs = sub.add_parser("queries", help="compare (check) or re-register (sync) camayoc's stored queries")
+    qs.add_argument("queries_action", choices=("check", "sync"),
+                    help="check: packaged vs served, read only; sync: load the missing/different ones, then check")
+    qs.add_argument("--textfile", metavar="PATH", help="also write the drift gauge (node-exporter textfile)")
+    qs.add_argument("--plane-ns", metavar="IRI",
+                    help="plane namespace the cost queries' records default resolves in (default "
+                         "$CAMAYOC_PLANE_NS); the registering sync and every check must use the same one")
+    qs.add_argument("--json", action="store_true")
+
     pr = sub.add_parser("prime", help="agent primer and live state (stack-prime/1)")
     pr.add_argument("--brief", action="store_true")
     pr.add_argument("--json", action="store_true")
@@ -230,6 +239,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "promote" and args.mode == "adapter":
         from . import promote
         return promote.main_adapter(describe=args.describe)
+    if args.command == "queries":
+        from . import query_drift
+        return query_drift.run(args.queries_action, textfile=args.textfile, as_json=args.json,
+                               plane_ns=args.plane_ns)
     if args.command == "prime":
         return prime.run(brief=args.brief, as_json=args.json, static=args.static, section=args.section)
     try:

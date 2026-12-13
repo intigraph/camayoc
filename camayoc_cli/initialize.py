@@ -105,6 +105,13 @@ def load_vocabulary(client, text, source):
                                       'turtle': text})
 
 
+def register_queries(client, resources, plane_ns=None):
+    """Load every packaged stored query, resolved for the plane namespace."""
+    for path, text in resources.items():
+        if path.startswith('queries/'):
+            checked(client, '/queries', query_manifest.resolve(json.loads(text), plane_ns))
+
+
 def run(person, agent, project=None):
     # Validate all names before starting or writing anything.
     identities = [(memory.to_iri(person), 'Person', person),
@@ -138,9 +145,7 @@ def run(person, agent, project=None):
         checked(client, '/graph/label', {'graph': graph, 'timestamp': now, 'actor': 'camayoc-init',
             'kind': 'knowledge', 'trust': {'iri': planes.plane_ns() + 'trust/' + trust,
             'chain': planes.plane_ns() + 'chain/provenance', 'rank': rank}})
-    for path, text in resources.items():
-        if path.startswith('queries/'):
-            checked(client, '/queries', query_manifest.resolve(json.loads(text)))
+    register_queries(client, resources)
     for iri, kind, label in identities:
         client.knot(f'{memory.iri_ref(iri)} a <{a}{kind}> ; '
                     f'<http://www.w3.org/2000/01/rdf-schema#label> {memory.lit(label)} ; '
