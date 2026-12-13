@@ -6,6 +6,8 @@ on:
       - '.claude-plugin/plugin.json'
       - '.claude-plugin/marketplace.json'
       - '.github/workflows/release*.yml'
+      - 'scripts/release_preparation.py'
+      - 'tests/test_release_preparation.py'
       - 'scripts/package_release.py'
       - 'tests/test_package_release.py'
       - 'scripts/build_release_wheel.py'
