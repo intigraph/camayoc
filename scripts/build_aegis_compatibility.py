@@ -1,11 +1,12 @@
 """Build an offline, lossless source candidate; never load or rewrite a store."""
 import argparse
+from collections import Counter
 import hashlib
 import json
 from pathlib import Path
 
-from rdflib import Graph, RDF, SH, URIRef
-from rdflib.compare import isomorphic, to_canonical_graph
+from rdflib import BNode, Graph, RDF, SH, URIRef
+from rdflib.compare import to_canonical_graph
 
 ENGINE_SHAPE = "http://aegis.gastown.local/ontology/InternalIdentifierPatternShape"
 ENGINE_CLAIM = {
@@ -15,6 +16,35 @@ ENGINE_CLAIM = {
     "symbol": "outward_scrub_patterns",
     "reads_class": "http://aegis.gastown.local/ontology/InternalIdentifierPattern",
 }
+
+
+def graph_signature(graph):
+    """Compare modulo blank-node names without canonicalizing the whole union.
+
+    Only blank nodes can be renamed. Each connected group of them must move
+    together, including every edge to a fixed RDF term. Count equal components
+    separately so two identical constraints cannot collapse into one.
+    """
+    ground = set()
+    incident = {}
+    for triple in graph:
+        blanks = [term for term in triple if isinstance(term, BNode)]
+        if not blanks:
+            ground.add(triple)
+        for node in blanks:
+            incident.setdefault(node, []).append(triple)
+
+    components = Counter()
+    while incident:
+        pending = {next(iter(incident))}
+        component = Graph()
+        while pending:
+            node = pending.pop()
+            for triple in incident.pop(node):
+                component.add(triple)
+                pending.update(term for term in triple if term in incident)
+        components[frozenset(to_canonical_graph(component))] += 1
+    return ground, components
 
 
 def compatibility_bundle(root, source):
@@ -83,14 +113,15 @@ def compatibility_bundle(root, source):
     artifacts["shared-vocabulary.ttl"] = canonical_bytes(vocabulary)
     records.append({"path": "shared-vocabulary.ttl", "role": "shared-declarations-candidate",
                     "node_shapes": 0})
-    if not isomorphic(combined, original):
+    expected_graph = graph_signature(original)
+    if graph_signature(combined) != expected_graph:
         raise ValueError("recombined constraints are not RDF-isomorphic to pinned source")
 
     # Check the serialized files too: independent parsing must not lose or fuse blank nodes.
     decoded = Graph()
     for content in artifacts.values():
         decoded += Graph().parse(data=content, format="turtle")
-    if not isomorphic(decoded, original):
+    if graph_signature(decoded) != expected_graph:
         raise ValueError("serialized bundle does not preserve the source graph")
     for record in records:
         content = artifacts[record["path"]]
