@@ -47,18 +47,22 @@ def ns() -> str:
 
 
 ENV_INSTANCE_BASE = "CAMAYOC_INSTANCE_BASE"
+#: Where new memory subjects are minted when no base is configured. It is not
+#: the vocabulary namespace, so an unconfigured cy no longer mints records in
+#: the legacy ontology namespace; reads still find records minted there.
+DEFAULT_INSTANCE_BASE = "https://camayoc.local/mem/"
 
 
 def instance_base() -> str:
     """Base for new memory subject IRIs (versions, keys, topics, captures).
 
-    Defaults to the vocabulary namespace, so an unconfigured deployment mints
-    exactly what it did before. A deployment moving its records off that
-    namespace sets CAMAYOC_INSTANCE_BASE to an absolute IRI ending in '/' or '#'.
+    Defaults to DEFAULT_INSTANCE_BASE. A deployment sets CAMAYOC_INSTANCE_BASE
+    to an absolute IRI ending in '/' or '#' to choose another; setting it to
+    the vocabulary namespace restores the legacy minting.
     """
     raw = os.environ.get(ENV_INSTANCE_BASE, "").strip()
     if not raw:
-        return ns()
+        return DEFAULT_INSTANCE_BASE
     if not _IRI.match(raw) or not raw.endswith(("/", "#")):
         raise BadInput(raw)
     return raw
