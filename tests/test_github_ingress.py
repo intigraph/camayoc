@@ -14,7 +14,9 @@ import hmac
 import http.client
 import importlib.util
 import json
+import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -24,7 +26,17 @@ import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
-from quipu_bin_guard import QUIPU, requires_quipu, requires_quipu_memory_server
+from quipu_bin_guard import QUIPU, requires_quipu, requires_quipu_memory_server, _guard
+
+# Event-time ordering needs xsd:dateTime casts that compare by INSTANT (UTC offset, fractional
+# seconds). The pinned QUIPU_BIN (0.14.1) orders those two cases wrongly; the live server and the
+# 0.19.11 CLI the integration job already fetches (QUIPU_PROVENANCE_BIN) do not. So the ordering
+# tests run on that CLI, under the same promise rule as every other quipu gate (quipu_bin_guard).
+QUIPU_ORDER = os.environ.get("QUIPU_PROVENANCE_BIN") or shutil.which("quipu")
+
+
+def requires_order_cli(target):
+    return _guard(target, QUIPU_ORDER, "QUIPU_PROVENANCE_BIN", "quipu")
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -1881,7 +1893,7 @@ def rows(out: str) -> list[list[str]]:
     return [line.split("\t") for line in lines[start:] if line.strip() and not line.endswith("results")]
 
 
-@requires_quipu
+@requires_order_cli
 class LatestActivityOrderTests(unittest.TestCase):
     """Current state is the latest activity by GitHub event INSTANT, whatever the
     ingest order, the UTC offset or the fractional seconds; ties are deterministic."""
@@ -1925,11 +1937,11 @@ class LatestActivityOrderTests(unittest.TestCase):
         cls.nodes = dict(zip("ABCD", (A, B, C, D)))
         cls.tmp = tempfile.TemporaryDirectory()
         cls.db = str(Path(cls.tmp.name) / "s.db")
-        subprocess.run([str(QUIPU), "graph", "create", GRAPH, "--db", cls.db], check=True, capture_output=True)
+        subprocess.run([str(QUIPU_ORDER), "graph", "create", GRAPH, "--db", cls.db], check=True, capture_output=True)
         for i, body in enumerate(cls.episodes):
             path = Path(cls.tmp.name) / f"ep{i}.json"
             path.write_text(json.dumps(body))
-            subprocess.run([str(QUIPU), "episode", str(path), "--db", cls.db,
+            subprocess.run([str(QUIPU_ORDER), "episode", str(path), "--db", cls.db,
                             "--timestamp", f"2026-10-28T12:00:{i:02d}Z",
                             "--base-ns", ONT], capture_output=True, text=True, check=True)
 
@@ -1941,7 +1953,7 @@ class LatestActivityOrderTests(unittest.TestCase):
         template = json.loads((ROOT / "queries" / f"{name}.json").read_text())["template"]
         for key, value in params.items():
             template = template.replace("{" + key + "}", value)
-        out = subprocess.run([str(QUIPU), "read", template, "--db", self.db],
+        out = subprocess.run([str(QUIPU_ORDER), "read", template, "--db", self.db],
                              capture_output=True, text=True, check=True).stdout
         return out
 
