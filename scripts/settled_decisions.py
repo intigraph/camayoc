@@ -100,11 +100,8 @@ MAX_NOULS_PER_REQUEST = 50
 JEV_ADVISORY = 0.50
 JEV_ESCALATE = 0.80
 
-#: The abstain direction is stated INSIDE the question. hammond's job-patrol
-#: measurement (aegis-4hhqoe) produced a false positive from a noul asked about
-#: a fact the state did not mention, fixed by telling it what to answer when
-#: the state is silent. A noul with no abstain direction reads absence as
-#: whatever is most probable in general, which is not what we are asking.
+#: State the abstention rule in the question. Without it, a noul can infer
+#: a match from the topic alone when the state omits the deciding facts.
 JEV_INSTRUCTIONS = (
     "The state is a NEW decision somebody is about to record. Below is ONE "
     "decision that has already been settled. Answer yes only if the new "

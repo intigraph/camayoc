@@ -89,7 +89,7 @@ is a scorer selection plus a benchmark against the lexical arm on the same
 inputs. Report agreement, confidence distribution, and the NO COVERAGE rate.
 
 **Built 2026-09-21 (slot 2, question mapping):** `scripts/jev.py` is the only Jev client (bearer
-key from `TYPESAFE_API_KEY`; no key -> `JevUnavailable`, never a silent
+key from the environment or a file; no key -> `JevUnavailable`, never a silent
 fallback). `competency.py --method jev` poses ONE `choice` per asked question
 with the 91 suite questions plus a reserved `none-of-these` option; the verdict
 carries `method: jev-latest-choice-v1`, `semantic: true`, the instructions, the
@@ -100,16 +100,15 @@ model, the confidence, the none probability, and `abstained`, which forces
 Run it:
 
 ```bash
-export TYPESAFE_API_KEY=...   # from your secret store
+export TYPESAFE_API_KEY_FILE="$HOME/.config/jev/api_key"
 python3 scripts/competency.py --method jev "what did we decide about the build-host reboot?"
 python3 scripts/competency.py --method lexical "what did we decide about the build-host reboot?"
 ```
 
 ## 6. Blockers before any of it
 
-- ~~Jev API access (waitlist)~~ Account exists (2026-09-20). The key lives in
-  Infisical as `TYPESAFE_API_KEY` (aegis-6016ma rule); scripts read it from the
-  environment only.
+- Live calls require a Jev API key. Point `TYPESAFE_API_KEY_FILE` at a
+  private key file. An explicit `TYPESAFE_API_KEY` takes precedence.
 - ~~Egress~~ Measured 2026-09-21: `POST api.typesafe.ai/v1/systemone` answers
   403 (reachable, unauthenticated) in 0.24 s from both crew hosts. The database host
   is still unmeasured.
@@ -139,10 +138,9 @@ places than camayoc. Each row is a bead under the epic named at the bottom.
 | bobbin | retrieval floor: does this chunk answer the query | `noul` per chunk | strong | aegis-xd2nko (insufficient context) |
 | yupana | grounded-predicate evaluator for edit policies | `noul` per predicate | strong | aegis-vwvjwl |
 | shantytown | board hygiene: route by domain, duplicate?, escalation severity | `choice` / `noul` / `score` | strong (volume) | aegis-cvd2xu context |
-| homelab ops | alert triage: severity + owner; governor stop deliberate-or-fault | `score` + `choice` | good | — |
+| monitoring | assign alert severity and owner | `score` + `choice` | good | — |
 | NeuralAmplifier | grounding-fact rank, tier routing, semantic guard | `score` / `choice` / `noul` | good | na-htm |
 | evals | rubric judge for NA evals and quipu conformance | `score` | good | — |
-| resume (hammond) | recruiter inbound disposition | `choice` + `noul`s | immediate | job-patrol skill |
 
 **Never:** inside quipu (no model in the store), plane routing by `sourceKind`,
 promotion itself. Jev ranks and flags; humans and deterministic code decide.
