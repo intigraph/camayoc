@@ -190,10 +190,11 @@ class SuiteTotalTests(unittest.TestCase):
         # Infrastructure adds four unwritten questions and one admission gap.
         # Discussion participation adds one profile/query activation gap.
         self.assertEqual(14, figures["slices"])
-        self.assertEqual(132, figures["total"])
+        # Finished workflow-run metadata adds one expressible, unwritten query.
+        self.assertEqual(133, figures["total"])
         self.assertEqual(44, figures["covered"])
         # Brief adds four offline command questions, without installed receipt queries.
-        self.assertEqual(40, figures["unwritten"])
+        self.assertEqual(41, figures["unwritten"])
         self.assertEqual(48, figures["gaps"])
 
     def test_the_three_states_account_for_every_question(self):

@@ -91,3 +91,13 @@ and cannot evaluate an ed25519 signature against it. 14's freeze half is
 replayable and its thaw half is not. The questions stay as they are — they
 are the right questions, and camayoc is the wrong place to answer some of
 them from, which is exactly what a competency suite is for.
+
+## Finished ephemeral jobs
+
+15. For a finished Shuttle run, which job kind, recruitment AgentType,
+    workflow name and version, work item, repo and exact head SHA produced
+    its verdict, turns, duration and Shuttle digest? Can recording it twice
+    and then exporting it from Shuttle still identify exactly one run in
+    its start-month window? The ingress test is
+    `tests/test_record_workflow_run.py`; metadata uses existing schema.org
+    PropertyValue terms rather than minting job-specific predicates.
