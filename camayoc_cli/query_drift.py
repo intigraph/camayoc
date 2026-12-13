@@ -21,20 +21,25 @@ from pathlib import Path
 import tempfile
 import time
 
-from . import quipu, query_manifest
+from . import planes, quipu, query_manifest
 
 RESOURCES = Path(__file__).parent / 'data/init-resources.json'
 FIELDS = ('template', 'params', 'dataset', 'description')
 
 
-def packaged(resources: dict | None = None) -> dict[str, dict]:
-    """Every packaged stored query, by name, resolved as `cy init` resolves it."""
+def packaged(resources: dict | None = None, plane_ns: str | None = None) -> dict[str, dict]:
+    """Every packaged stored query, by name, resolved as `cy init` resolves it.
+
+    `plane_ns` (default: the configured CAMAYOC_PLANE_NS) fixes the records-plane
+    default of the cost queries. The registering sync and every check of the same
+    store must use the same namespace, or the cost queries read as drift forever.
+    """
     if resources is None:
         resources = json.loads(RESOURCES.read_text(encoding='utf-8'))
     out = {}
     for path, text in sorted(resources.items()):
         if path.startswith('queries/'):
-            manifest = query_manifest.resolve(json.loads(text))
+            manifest = query_manifest.resolve(json.loads(text), plane_ns)
             out[manifest['name']] = manifest
     return out
 
@@ -53,6 +58,7 @@ def _shape(entry: dict, template: str | None) -> dict:
 @dataclass
 class Report:
     checked: int = 0
+    plane_ns: str = ''
     missing: list[str] = field(default_factory=list)
     differ: dict[str, list[str]] = field(default_factory=dict)
 
@@ -61,28 +67,45 @@ class Report:
         return not self.missing and not self.differ
 
     def as_json(self) -> dict:
-        return {'checked': self.checked, 'missing': self.missing, 'differ': self.differ}
+        return {'checked': self.checked, 'plane_ns': self.plane_ns, 'missing': self.missing, 'differ': self.differ}
 
 
 def _served(client) -> dict[str, dict]:
     listed = client._request('/queries', {'action': 'list'})
     if not isinstance(listed, dict) or not isinstance(listed.get('queries'), list):
         raise quipu.QuipuError('/queries list returned no query list; drift unknown')
-    return {entry['name']: entry for entry in listed['queries'] if isinstance(entry, dict)}
+    served = {}
+    for entry in listed['queries']:
+        if not isinstance(entry, dict) or not isinstance(entry.get('name'), str):
+            raise quipu.QuipuError('/queries list returned an entry without a name; drift unknown')
+        served[entry['name']] = entry
+    return served
 
 
-def check(client, expected: dict[str, dict] | None = None) -> Report:
-    """Compare the packaged queries with the served ones. Raises on any unread answer."""
-    expected = packaged() if expected is None else expected
+class Unread(quipu.QuipuError):
+    """The store's answer could not be read; drift is unknown."""
+
+
+def _guarded(step):
+    """Run one check/sync step; any malformed answer is an unread store, never drift."""
+    try:
+        return step()
+    except quipu.QuipuError:
+        raise
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise Unread(f'unreadable /queries answer ({type(exc).__name__}); drift unknown') from None
+
+
+def _check(client, expected: dict[str, dict], plane_ns: str) -> Report:
     served = _served(client)
-    report = Report(checked=len(expected))
+    report = Report(checked=len(expected), plane_ns=plane_ns)
     for name, manifest in sorted(expected.items()):
         if name not in served:
             report.missing.append(name)
             continue
         got = client._request('/queries', {'action': 'get', 'name': name})
         if not isinstance(got, dict) or not isinstance(got.get('template'), str):
-            raise quipu.QuipuError(f'/queries get {name} returned no template; drift unknown')
+            raise Unread(f'/queries get {name} returned no template; drift unknown')
         want = _shape(manifest, manifest['template'])
         have = _shape(got.get('query') or served[name], got['template'])
         fields = [f for f in FIELDS if want[f] != have[f]]
@@ -91,17 +114,26 @@ def check(client, expected: dict[str, dict] | None = None) -> Report:
     return report
 
 
-def sync(client, expected: dict[str, dict] | None = None) -> tuple[list[str], Report]:
+def check(client, expected: dict[str, dict] | None = None, plane_ns: str | None = None) -> Report:
+    """Compare the packaged queries with the served ones. Raises QuipuError on any unread answer."""
+    plane_ns = plane_ns or planes.plane_ns()
+    expected = packaged(plane_ns=plane_ns) if expected is None else expected
+    return _guarded(lambda: _check(client, expected, plane_ns))
+
+
+def sync(client, expected: dict[str, dict] | None = None,
+         plane_ns: str | None = None) -> tuple[list[str], Report]:
     """Load the missing and differing queries, then check again. Returns (loaded, after)."""
-    expected = packaged() if expected is None else expected
-    before = check(client, expected)
+    plane_ns = plane_ns or planes.plane_ns()
+    expected = packaged(plane_ns=plane_ns) if expected is None else expected
+    before = check(client, expected, plane_ns)
     loaded = []
     for name in [*before.missing, *before.differ]:
-        result = client._request('/queries', expected[name])
+        result = _guarded(lambda name=name: client._request('/queries', expected[name]))
         if not isinstance(result, dict) or result.get('error') or result.get('loaded') != name:
-            raise quipu.QuipuError(f'/queries load {name} was not confirmed; registration unproved')
+            raise Unread(f'/queries load {name} was not confirmed; registration unproved')
         loaded.append(name)
-    return sorted(loaded), check(client, expected)
+    return sorted(loaded), check(client, expected, plane_ns)
 
 
 def gauge_text(report: Report | None, now: float | None = None) -> str:
@@ -121,6 +153,9 @@ def gauge_text(report: Report | None, now: float | None = None) -> str:
             f'camayoc_stored_queries{{state="missing"}} {len(report.missing)}',
             f'camayoc_stored_queries{{state="differ"}} {len(report.differ)}',
             f'camayoc_stored_queries{{state="packaged"}} {report.checked}',
+            '# HELP camayoc_stored_query_drift_plane_info Plane namespace the packaged queries were resolved for.',
+            '# TYPE camayoc_stored_query_drift_plane_info gauge',
+            f'camayoc_stored_query_drift_plane_info{{plane_ns="{report.plane_ns}"}} 1',
         ]
     return '\n'.join(lines) + '\n'
 
@@ -139,15 +174,16 @@ def write_textfile(path: Path, text: str) -> None:
         raise
 
 
-def run(action: str, *, textfile: str | None = None, as_json: bool = False, client=None) -> int:
+def run(action: str, *, textfile: str | None = None, as_json: bool = False, client=None,
+        plane_ns: str | None = None) -> int:
     """`cy queries check|sync`. Exit 0 clean, 1 drift remains, 3 store unread (unknown)."""
     client = client or quipu.Client()
     loaded: list[str] = []
     try:
         if action == 'sync':
-            loaded, report = sync(client)
+            loaded, report = sync(client, plane_ns=plane_ns)
         else:
-            report = check(client)
+            report = check(client, plane_ns=plane_ns)
     except quipu.QuipuError as exc:
         if textfile:
             write_textfile(Path(textfile), gauge_text(None))
@@ -160,7 +196,8 @@ def run(action: str, *, textfile: str | None = None, as_json: bool = False, clie
     else:
         if loaded:
             print(f'loaded {len(loaded)}: {", ".join(loaded)}')
-        print(f'{report.checked} packaged; {len(report.missing)} missing, {len(report.differ)} differ')
+        print(f'{report.checked} packaged (plane {report.plane_ns}); '
+              f'{len(report.missing)} missing, {len(report.differ)} differ')
         for name in report.missing:
             print(f'  missing  {name}')
         for name, fields in sorted(report.differ.items()):

@@ -1,14 +1,18 @@
 """Stored-query drift: packaged vs served, the sync that clears it, and the gauge."""
 import copy
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from camayoc_cli import query_drift, quipu  # noqa: E402
+from camayoc_cli import initialize, query_drift, quipu  # noqa: E402
 
 
 def manifest(name, template='SELECT ?s WHERE { ?s ?p ?o }', default=None):
@@ -97,10 +101,72 @@ class QueryDriftTest(unittest.TestCase):
         self.assertIn('camayoc_stored_queries{state="differ"} 1', text)
         self.assertIn('camayoc_stored_query_drift_check_success 1', text)
 
-    def test_the_packaged_set_is_what_init_registers(self):
+    def test_the_packaged_set_is_exactly_what_init_registers(self):
+        """Drive init's own registration and compare every body it sends."""
         resources = json.loads(query_drift.RESOURCES.read_text())
-        names = {json.loads(t)['name'] for p, t in resources.items() if p.startswith('queries/')}
-        self.assertEqual(set(query_drift.packaged()), names)
+        plane = 'https://planes.test/ns/'
+        store = FakeStore()
+        initialize.register_queries(store, resources, plane)
+        sent = {name: store.rows[name] for name in store.loads}
+        self.assertEqual(len(store.loads), len(sent))
+        self.assertEqual(sent, query_drift.packaged(resources, plane))
+        self.assertTrue(query_drift.check(store, plane_ns=plane).clean)
+
+    def test_the_plane_namespace_is_part_of_the_definition(self):
+        resources = json.loads(query_drift.RESOURCES.read_text())
+        store = FakeStore()
+        initialize.register_queries(store, resources, 'https://planes.test/a/')
+        report = query_drift.check(store, plane_ns='https://planes.test/b/')
+        self.assertTrue(report.differ)
+        from camayoc_cli import query_manifest
+        self.assertEqual(set(report.differ), query_manifest.COST_QUERIES & set(query_drift.packaged(resources)))
+        self.assertEqual({tuple(v) for v in report.differ.values()}, {('params',)})
+        self.assertEqual(report.plane_ns, 'https://planes.test/b/')
+
+    def assert_unknown(self, client):
+        with tempfile.TemporaryDirectory() as tmp:
+            prom = Path(tmp) / 'drift.prom'
+            with mock.patch('sys.stderr'):
+                code = query_drift.run('sync', textfile=str(prom), client=client)
+            text = prom.read_text()
+        self.assertEqual(code, 3)
+        self.assertIn('camayoc_stored_query_drift_check_success 0', text)
+        self.assertNotIn('camayoc_stored_queries{', text)
+
+    def test_a_store_answering_200_with_non_json_is_unknown(self):
+        class NotJson(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers['Content-Length'] or 0))
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/html')
+                self.end_headers()
+                self.wfile.write(b'<html>proxy error page</html>')
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer(('127.0.0.1', 0), NotJson)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with mock.patch.dict(os.environ, {'QUIPU_AUTH_TOKEN': ''}):
+                self.assert_unknown(quipu.Client(f'http://127.0.0.1:{server.server_port}', timeout=5))
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_a_list_entry_without_a_name_is_unknown(self):
+        store = FakeStore(*EXPECTED.values())
+        real = store._request
+        store._request = lambda path, body: ({'queries': [{'description': 'x'}]}
+                                             if body['action'] == 'list' else real(path, body))
+        self.assert_unknown(store)
+
+    def test_an_unconfirmed_load_is_unknown_not_drift(self):
+        store = FakeStore(manifest('b'))
+        real = store._request
+        store._request = lambda path, body: ({'loaded': 'other'} if body['action'] == 'load'
+                                             else real(path, body))
+        self.assert_unknown(store)
 
 
 if __name__ == '__main__':
