@@ -141,7 +141,21 @@ def call(name, arguments):
                 typ = list if spec.get('many') or spec.get('repeat') else bool if spec.get('type') == 'boolean' else str
                 if not isinstance(value, typ) or isinstance(value, list) and not all(isinstance(v, str) for v in value):
                     raise adapter.Refused(f'invalid parameter {key}')
+                if spec.get('pattern') and not re.fullmatch(spec['pattern'], value):
+                    raise adapter.Refused(f'invalid parameter {key}')
             values[key] = value
+        if command['runsVia'] != 'local-graph':
+            from . import pendants
+            if (declaration.get('private') is not False or 'graph' in declaration or 'kinds' in declaration
+                    or command['reach'] != 'read' or command['records'] != 'none'):
+                raise adapter.Refused('outbound calls require public read commands')
+            if tomllib is None:
+                raise adapter.Refused('interface commands need Python 3.11+')
+            config = Path.home() / '.config/camayoc/interfaces' / (domain_name + '.toml')
+            local = tomllib.loads(config.read_text())
+            if set(local) != {'commands'}:
+                raise adapter.Refused('expected outbound command configuration only')
+            return pendants.call(command, values, local['commands'][verb])
         dom = resolve(domain_name)
         args = argparse.Namespace(**values)
         if verb in declaration.get('views', {}):

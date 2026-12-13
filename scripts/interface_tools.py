@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 from pathlib import Path
 import sys
 import tomllib
@@ -13,22 +14,59 @@ PIN = 'b132da422abcf7d5ad08319bf7c0ce23254e6299fe4de12bf3de979b11d2558d'
 Q = 'https://scbrown.github.io/quechua/ns#'
 
 
-def generate(root=ROOT):
+def validate_adapter(domain, command):
+    via = command['runsVia']
+    if not command.get('records'):
+        raise ValueError('declare what the command records')
+    if via in ('external-cli', 'local-graph'):
+        return
+    if via not in ('stored-query', 'http', 'mcp', 'pendant'):
+        raise ValueError('unknown command adapter')
+    if domain.get('private') is not False or 'graph' in domain or 'kinds' in domain:
+        raise ValueError('outbound adapters require an explicitly public domain')
+    if command['reach'] != 'read' or command['records'] != 'none':
+        raise ValueError('outbound commands support read and records = "none" only')
+    recipe = command['recipe'] if via == 'pendant' else command
+    kind = recipe['kind'] if via == 'pendant' else via
+    required = {'stored-query': 'query', 'mcp': 'tool', 'bobbin-bundle': 'tool',
+                'memory-recall': 'entity', 'construct': 'sparql'}
+    if via == 'pendant' and kind not in ('stored-query', 'bobbin-bundle', 'memory-recall',
+                                         'construct', 'search-neighbours'):
+        raise ValueError('unknown pendant recipe')
+    if kind in required and not isinstance(recipe.get(required[kind]), str):
+        raise ValueError('missing recipe field ' + required[kind])
+    params = command.get('parameters', {})
+    if kind == 'construct' and (params or not re.match(r'(?i)^\s*CONSTRUCT\b', recipe['sparql'])):
+        raise ValueError('expected a fixed CONSTRUCT query')
+    if kind == 'search-neighbours' and set(params) != {'query'}:
+        raise ValueError('search-neighbours takes query')
+
+
+def generate(root=ROOT, *, export=None):
+
     from rdflib import Graph, Namespace, URIRef, Literal, RDF, RDFS, XSD, BNode
     from pyshacl import validate
     profile = ROOT / 'vendor/quechua/capability.shapes.ttl'
     if hashlib.sha256(profile.read_bytes()).hexdigest() != PIN:
         raise ValueError('capability profile checksum differs from pinned upstream')
     domains, tools, outputs = {}, [], {}
-    for path in sorted((root / 'interfaces').glob('*.toml')):
-        d = tomllib.loads(path.read_text())
+    if export is None:
+        sources = [(path.stem, path.read_text()) for path in sorted((root / 'interfaces').glob('*.toml'))]
+    else:
+        result = json.loads(export.read_text())
+        if result.get('truncated') or result.get('partial') or not result['rows']:
+            raise ValueError('incomplete Quipu declaration export')
+        sources = sorted((row['domain'], row['toml']) for row in result['rows'])
+    for stem, source in sources:
+        d = tomllib.loads(source)
         name = d['name']
-        if name != path.stem or name in domains:
+        if name != stem or name in domains or not re.fullmatch('[a-z][a-z0-9]*', name):
             raise ValueError('domain name must match its unique filename')
         g, shapes = Graph(), Graph()
         q, sh = Namespace(Q), Namespace('http://www.w3.org/ns/shacl#')
         for c in d['commands']:
-            if not c['name'].startswith(name + '.'):
+            validate_adapter(d, c)
+            if not re.fullmatch(name + r'\.[a-z][a-z0-9-]*', c['name']):
                 raise ValueError('command must belong to its domain')
             node = URIRef('urn:camayoc:command:' + c['name'])
             g.add((node, RDF.type, q.Command))
@@ -65,7 +103,7 @@ def generate(root=ROOT):
                     required.append(p)
             tools.append({'name': c['name'].replace('.', '_').replace('-', '_'), 'description': c['summary'] + (' (not yet tested on this device)' if c.get('tested') is False else ''),
                           'inputSchema': {'type': 'object', 'properties': props, 'required': required, 'additionalProperties': False},
-                          'annotations': {'readOnlyHint': c['reach'] == 'read', 'destructiveHint': c.get('irreversible', False), 'openWorldHint': c['runsVia'] == 'external-cli'},
+                          'annotations': {'readOnlyHint': c['reach'] == 'read', 'destructiveHint': c.get('irreversible', False), 'openWorldHint': c['runsVia'] != 'local-graph'},
                           '_meta': {k: c[k] for k in ('reach', 'runsVia', 'records', 'irreversible', 'undoneBy', 'tested') if k in c}})
         conforms, report, text = validate(g, shacl_graph=Graph().parse(profile))
         if not conforms:
@@ -100,10 +138,13 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--check', action='store_true')
     ap.add_argument('--extension', type=Path, help='Generate from a private repository containing interfaces/*.toml')
+    ap.add_argument('--quipu-export', type=Path, help='Reviewed Quipu query result with domain and toml columns')
     args = ap.parse_args()
+    if args.quipu_export and not args.extension:
+        ap.error('--quipu-export requires --extension')
     root = args.extension or ROOT
     try:
-        for path, data in generate(root).items():
+        for path, data in generate(root, export=args.quipu_export).items():
             if args.check:
                 if not path.exists() or path.read_text() != data:
                     raise ValueError(f'generated interface drift: {path.relative_to(root)}')

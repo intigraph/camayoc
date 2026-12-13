@@ -199,6 +199,12 @@ class Client:
             raise QuipuError("entity lookup incomplete; nothing registered")
         return result.get("rows", [])
 
+    def construct(self, sparql: str) -> dict:
+        result = self._request("/query", {"query": sparql, "verbose": True})
+        if result.get("truncated") or not isinstance(result.get("triples"), list):
+            raise QuipuError("incomplete CONSTRUCT response")
+        return result
+
     def ask(self, name: str, params: dict) -> dict:
         return self._request("/ask", {"name": name, "params": params})
 
