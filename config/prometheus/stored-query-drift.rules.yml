@@ -1,0 +1,48 @@
+# Alerts on the stored-query drift gauge that `cy queries check|sync --textfile`
+# writes (README, "Keeping stored queries current"). The deployment that runs
+# the check loads this file; camayoc owns what the gauge means.
+#
+# Drift is missing + differ: a stored query the store does not serve, or serves
+# with a definition other than the source's. Either answers confidently with
+# the wrong scope, so it alerts once it has outlived one delivery (1 h).
+# A check that could not read the store or the source writes success 0 and no
+# counts: that is UNKNOWN, alerted separately, and never read as zero.
+groups:
+  - name: camayoc-stored-query-drift
+    rules:
+      - alert: CamayocStoredQueryDrift
+        expr: sum by (instance, job) (camayoc_stored_queries{state=~"missing|differ"}) > 0
+        for: 1h
+        labels:
+          severity: warning
+          service: camayoc
+        annotations:
+          summary: Quipu serves camayoc stored queries that differ from their source
+          description: >-
+            {{ $value }} camayoc stored queries are missing or differ from their
+            source for more than 1 h. Run `cy queries check` for the names; the
+            delivery step `cy queries sync` registers them.
+      - alert: CamayocStoredQueryDriftUnknown
+        expr: camayoc_stored_query_drift_check_success == 0
+        for: 1h
+        labels:
+          severity: warning
+          service: camayoc
+        annotations:
+          summary: The camayoc stored-query drift check cannot read its store or source
+          description: >-
+            The drift check has failed for more than 1 h, so drift is unknown,
+            not zero. Its stderr names the unread store or source.
+      - alert: CamayocStoredQueryDriftCheckStale
+        expr: >-
+          absent(camayoc_stored_query_drift_check_timestamp_seconds)
+          or time() - camayoc_stored_query_drift_check_timestamp_seconds > 7200
+        for: 15m
+        labels:
+          severity: warning
+          service: camayoc
+        annotations:
+          summary: The camayoc stored-query drift check has not run for 2 h
+          description: >-
+            The drift check has not written its gauge for 2 h, or never has; a
+            gauge that stopped updating reports a stale count as current.
