@@ -1081,22 +1081,19 @@ SET_ASIDE_SECONDS = 3600
 def stop_reason(exc: BaseException) -> str | None:
     """Why an /episode write is INDETERMINATE enough to stop the pass, or None.
 
-    aegis-4fl: after a client timeout, a reset connection, a 5xx or a 408, the
-    rest of the pass would only queue more doomed requests at a store that just
-    failed to answer. A definite refusal (EpisodeRefused) never reaches here, and
-    any other failure (401/403/404/429, a local error) keeps today's per-delivery
-    retry and lets the pass continue."""
+    aegis-4fl: after a client timeout, a broken connection or response, a 5xx
+    or a 408, the rest of the pass would only queue more doomed requests at a
+    store that just failed to answer. Only the transport boundary
+    (planes._post) can tell a failure of a SENT request from a local error
+    raised before any send, so only its ``transport`` mark counts. A definite
+    refusal (EpisodeRefused) never reaches here; 401/403/404/429 and local
+    errors keep today's per-delivery retry and let the pass continue."""
     seen = set()
     while exc is not None and id(exc) not in seen:
         seen.add(id(exc))
-        if isinstance(exc, urllib.error.HTTPError):
-            if exc.code == 408:
-                return "timeout"
-            return "server_error" if exc.code >= 500 else None
-        if isinstance(exc, (TimeoutError, socket.timeout)):
-            return "timeout"
-        if isinstance(exc, (ConnectionError, urllib.error.URLError, OSError)):
-            return "connection"
+        kind = getattr(exc, "transport", None)
+        if kind in ("timeout", "server_error", "connection"):
+            return kind
         exc = exc.__cause__ or exc.__context__
     return None
 
