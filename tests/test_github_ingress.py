@@ -776,7 +776,7 @@ class StopTheBatchTests(unittest.TestCase):
                         urllib.error.URLError(socket.timeout("connect"))],
             "server_error": [urllib.error.HTTPError("u", 503, "x", {}, io.BytesIO(b"")),
                              urllib.error.HTTPError("u", 500, "x", {}, io.BytesIO(b""))],
-            "connection": [ConnectionResetError("reset"), urllib.error.URLError("refused"),
+            "connection": [ConnectionResetError("reset"), urllib.error.URLError(ConnectionResetError("reset")),
                            http.client.IncompleteRead(b"", 9)],
         }
         cases["timeout"].append(urllib.error.HTTPError("u", 408, "x", {}, io.BytesIO(b"")))
@@ -790,6 +790,20 @@ class StopTheBatchTests(unittest.TestCase):
                     spool, out, episodes = self.drive_real_post(urlopen)
                     self.assertEqual(1, len(episodes))
                     self.assertEqual({kind: 1.0}, spool.state_prefix(gi.STOPPED_STATE))
+        # Review: a refused, unresolvable or unreachable connection sent nothing.
+        # That is DETERMINATE: no stop, every delivery is tried and retried.
+        import errno
+        for reason in (ConnectionRefusedError("refused"), socket.gaierror("no such host"),
+                       OSError(errno.ENETUNREACH, "unreachable"), "refused"):
+            with self.subTest(reason=repr(reason)):
+                def urlopen(req, reason=reason):
+                    if req.full_url.endswith("/episode"):
+                        raise urllib.error.URLError(reason)
+                    return FakeResponse()
+                spool, out, episodes = self.drive_real_post(urlopen)
+                self.assertEqual(3, len(episodes))
+                self.assertEqual({"retry": 3}, out)
+                self.assertEqual({}, spool.state_prefix(gi.STOPPED_STATE))
         for code in (401, 403, 404, 429):
             with self.subTest(code=code):
                 def urlopen(req, code=code):
