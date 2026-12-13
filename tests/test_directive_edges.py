@@ -67,6 +67,12 @@ class FakeQuipu:
         if "traceabilityDueAt" in q:
             return {"rows": []}
         triples = self.g.get(graph, set())
+        if "SELECT ?principal" in q:
+            subject, predicate = re.search(r"\{ <([^>]+)> <([^>]+)> \?value", q).groups()
+            assert 'BIND(IF(isIRI(?value), STR(?value), "") AS ?principal)' in q
+            assert q.endswith("LIMIT 2")
+            return {"rows": [{"principal": o if isinstance(o, str) else ""}
+                             for s, p, o in triples if (s, p) == (subject, predicate)][:2]}
         if de.WELL_FORMED in q or de.MALFORMED in q:
             good = de.WELL_FORMED in q
             match = re.search(r"\{ (\?s|<[^>]+>) <([^>]+)> \?o", q)
@@ -153,14 +159,42 @@ class Judge(unittest.TestCase):
         self.assertIsNone(de.judge(q, "new", NOW)["owner"])
         q.add(A + "new", A + "trackedBy", TRACKER)
         self.assertIsNone(de.judge(q, "new", NOW)["owner"])
-        from unittest.mock import patch
-        with patch.object(bb, "current_assignee", return_value="alex") as assignee:
-            self.assertEqual(de.judge(q, "new", NOW)["owner"], "alex")
-            q.add(A + "second-work", "a", A + "WorkItem")
-            q.add(A + "new", A + "trackedBy", A + "second-work")
-            assignee.reset_mock()
-            self.assertIsNone(de.judge(q, "new", NOW)["owner"])
-            assignee.assert_not_called()
+        q.add(TRACKER, A + "assignedTo", A + "alex", de.DECLARED)
+        self.assertIsNone(de.judge(q, "new", NOW)["owner"])
+        q.add(A + "alex", "a", A + "Principal")
+        self.assertEqual(de.judge(q, "new", NOW)["owner"], "alex")
+        q.add(A + "second-work", "a", A + "WorkItem")
+        q.add(A + "new", A + "trackedBy", A + "second-work")
+        self.assertIsNone(de.judge(q, "new", NOW)["owner"])
+
+    def test_board_assignment_requires_matching_type_graph_and_principal(self):
+        graph = bb.graphs()[-1]
+        item = bb.SEED_ITEM + "example-work"
+        agent = bb.SCHEMA + "agent"
+        for bad in ("alex", "https://example.org/alex", bb.SEED_PRINCIPAL,
+                    bb.SEED_PRINCIPAL + "alex%2Fother", ("literal", bb.SEED_PRINCIPAL + "alex")):
+            with self.subTest(bad=bad):
+                q = board()
+                q.g[graph] = set()
+                q.add(A + "new", de.ABOUT_WORK_ITEM, A + "example-work")
+                q.add(item, agent, bb.SEED_PRINCIPAL + "alex", de.INFERRED)
+                q.add(item, agent, bb.SEED_PRINCIPAL + "alex", de.DECLARED)
+                q.add(item, agent, bad, graph)
+                q.add(item, "a", bb.SCHEMA + "Action", graph)
+                self.assertIsNone(de.judge(q, "new", NOW)["owner"])
+                q.add(item, agent, bb.SEED_PRINCIPAL + "alex", graph)
+                self.assertIsNone(de.judge(q, "new", NOW)["owner"])
+
+    def test_failed_assignment_read_propagates(self):
+        q = board()
+
+        def post(endpoint, body):
+            if "SELECT ?principal" in body["query"]:
+                return {"rows": [], "truncated": True}
+            return q(endpoint, body)
+
+        with self.assertRaisesRegex(ValueError, "unproven"):
+            de.judge(post, "old", NOW, isolate_deadline=True)
 
     def test_adapters_subscribe_to_public_tracking_changes(self):
         import change_adapter
@@ -482,6 +516,34 @@ class AdapterProtocol(unittest.TestCase):
         for kind in ("directive", "directive-lapse"):
             out = self.ca.evaluate(kind, q, {"now": self.now, "items": [pol]})
             self.assertEqual(out["records"], [], kind)
+
+    def test_owner_in_both_views_and_lapse_fallback(self):
+        graph = bb.graphs()[-1]
+        item = bb.SEED_ITEM + "example-work"
+        q = board()
+        q.g[graph] = set()
+        q.add(item, bb.SCHEMA + "agent", bb.SEED_PRINCIPAL + "alex", graph)
+        q.add(A + "new", A + "trackedBy", item, de.INFERRED)
+        request = {"now": self.now, "items": ["new"]}
+        for kind, traced in (("directive", de.TRACED), ("directive-lapse", de.NOT_LAPSED)):
+            def record():
+                return self.ca.evaluate(kind, q, request)["records"][0]
+
+            self.assertIsNone(record()["owner"])
+            q.add(A + "new", A + "trackedBy", item)
+            row = record()
+            self.assertIsNone(row["owner"])
+            self.assertIsNotNone(row["event_id"])
+            q.add(item, "a", bb.SCHEMA + "Action", graph)
+            for expected in ("alex", None):
+                row = record()
+                self.assertEqual((row["verdict"], row["owner"], row["event_id"]),
+                                 (traced, expected, None))
+                self.assertIsNone(row["lapse_event_id"])
+                q.add(item, bb.SCHEMA + "agent", bb.SEED_PRINCIPAL + "sam", graph)
+            q.g[graph].remove((item, bb.SCHEMA + "agent", bb.SEED_PRINCIPAL + "sam"))
+            q.g[graph].remove((item, "a", bb.SCHEMA + "Action"))
+            q.g[None].remove((A + "new", A + "trackedBy", item))
 
     def test_untraced_view_carries_the_untraced_event(self):
         out = self.ca.evaluate("directive", board(), {"now": self.now, "items": ["new", "old"]})

@@ -125,7 +125,7 @@ def _targets(post, entity: str, prop: str) -> set[str]:
 
 
 def _typed(post, target: str, cls: str, graphs) -> bool:
-    return any(_rows(post, f"SELECT ?t WHERE {{ <{target}> a ?t . FILTER(?t = <{cls}>) }}", g)
+    return any(_rows(post, f"SELECT ?t WHERE {{ <{target}> a ?t . FILTER(?t = <{cls}>) }} LIMIT 1", g)
                for g in graphs)
 
 
@@ -142,38 +142,64 @@ def _seed_iri(target: str) -> str | None:
     return bb.SEED_ITEM + local if local and SEED_ID.match(local) else None
 
 
-def _work_item(post, target: str) -> bool:
-    """A dangling or wrongly typed link cannot hide an overdue directive, but a
-    seeds board item is a work item in any state, not only an ontology-typed
-    WorkItem (aegis-2hj: 16 tracked directives read UNTRACED for this alone)."""
-    if _typed(post, target, bb.A + "WorkItem", (ROOT_GRAPH, DECLARED)):
-        return True
-    seed = _seed_iri(target)
-    if seed is None:
-        return False
-    boards = [g for g in bb.graphs() if g and g not in (DECLARED,)]
-    return (_typed(post, seed, bb.SCHEMA + "Action", boards)
-            or _typed(post, seed, bb.A + "WorkItem", boards))
+def _tracking(post, entity: str) -> tuple[bool, str | None]:
+    """Determine trace and ownership from the same asserted targets.
+
+    Keep board assignments on the graph that proved the board item's type.
+    An observed projection can prove tracking but cannot supply a recipient.
+    """
+    asserted = (ROOT_GRAPH, DECLARED)
+    observed = planes.plane_for("observed")
+    items = set()
+    sources = set()
+    for target in _targets(post, entity, "trackedBy"):
+        seed = _seed_iri(target)
+        if _typed(post, target, bb.A + "WorkItem", asserted):
+            items.add(seed or target)
+            for graph in asserted:
+                sources.add((target, bb.A + "assignedTo", graph))
+        if seed:
+            for graph in bb.graphs():
+                if not graph or graph in asserted:
+                    continue
+                if (_typed(post, seed, bb.SCHEMA + "Action", (graph,)) or
+                        _typed(post, seed, bb.A + "WorkItem", (graph,))):
+                    items.add(seed)
+                    if graph != observed:
+                        sources.add((seed, bb.SCHEMA + "agent", graph))
+        if len(items) > 1:
+            return True, None
+    return bool(items), _owner(post, sources)
 
 
-def _tracked(post, entity: str) -> bool:
-    return any(_work_item(post, t) for t in _targets(post, entity, "trackedBy"))
-
-
-def tracked_owner(post, entity: str) -> str | None:
-    """Use the sole governed work item's current assignee, otherwise abstain."""
-    targets = {target for target in _targets(post, entity, "trackedBy")
-               if _work_item(post, target)}
-    # The ontology alias and board IRI identify the same tracker record.
-    items = {_seed_iri(target) or target for target in targets}
-    if len(items) != 1:
-        return None
-    return bb.current_assignee(post, items.pop())
+def _owner(post, sources) -> str | None:
+    """Preserve malformed values as ambiguity, even beside a valid IRI."""
+    owners = set()
+    for subject, predicate, graph in sorted(sources):
+        query = (f'SELECT ?principal WHERE {{ <{subject}> <{predicate}> ?value . '
+                 'BIND(IF(isIRI(?value), STR(?value), "") AS ?principal) } LIMIT 2')
+        rows = _rows(post, query, graph)
+        if not rows:
+            continue
+        if len(rows) != 1:
+            return None
+        principal = rows[0].get("principal")
+        if not isinstance(principal, str):
+            return None
+        board = predicate == bb.SCHEMA + "agent"
+        prefix = bb.SEED_PRINCIPAL if board else bb.A
+        name = principal.removeprefix(prefix)
+        if not principal.startswith(prefix) or not re.fullmatch(r"[a-z][a-z0-9_-]*", name):
+            return None
+        if not board and not _typed(post, principal, bb.A + "Principal", (ROOT_GRAPH, DECLARED)):
+            return None
+        owners.add(name)
+    return owners.pop() if len(owners) == 1 else None
 
 
 def _fated(post, entity: str) -> bool:
     """A recorded fate: superseded by another entity. A done Directive is
-    trackedBy its closed seed, which _tracked already accepts in any state."""
+    trackedBy its closed seed, which _tracking already accepts in any state."""
     return bool(_targets(post, entity, "supersededBy"))
 
 
@@ -219,7 +245,8 @@ def judge(post, entity: str, now: dt.datetime | None = None, *,
     the lapse view reports LAPSED with the reason in evidence. Neither mode
     grants grace. A failed read always propagates."""
     now = now or dt.datetime.now(dt.timezone.utc)
-    traced = _tracked(post, entity) or _fated(post, entity)
+    tracked, owner = _tracking(post, entity)
+    traced = tracked or _fated(post, entity)
     proposed = not traced and _has(post, entity, "trackedBy", (INFERRED,))
     verdict = TRACED if traced else PROPOSED if proposed else UNTRACED
     from directive_deadline import DeadlineUnknown, deadline
@@ -257,7 +284,7 @@ def judge(post, entity: str, now: dt.datetime | None = None, *,
             "explicit_deadline": explicit_due is not None,
             "evidence": (f"{verdict}; traceability deadline UNKNOWN: {unreadable}"
                          if unreadable else verdict),
-            "owner": tracked_owner(post, entity)}
+            "owner": owner}
 
 
 def is_directive(post, entity: str) -> bool:
