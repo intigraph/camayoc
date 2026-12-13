@@ -592,12 +592,11 @@ matches that digest. Its <code>inGitHubRepository</code> edges retain the same l
 name, which Quipu resolves to the existing repository IRI. Even a minimal
 typed identity stub causes per-episode <code>prov:wasGeneratedBy</code> rows, so no
 repository stub is sent. A change to any repository value includes the full
-node again. The edge shapes require <code>sh:IRI</code> rather than episode-local
-<code>sh:class</code>; full repository nodes retain their required identity checks.
-This deliberately leaves existing-target class identity to the deterministic
-mapper and stored repository, rather than asserting it each delivery.
-Install the updated GitHub shapes before the producer pin. Old shapes refuse
-reference-only bodies, causing full-node retries and continued row growth.
+node again. The seven edge constraints require the producer IRI pattern and
+<code>sh:class GitHubRepository</code>. Quipu resolves the class from the episode,
+its destination graph or ROOT. Install a Quipu build containing
+intigraph/quipu#1445 before loading these shapes. On older builds, restore
+the IRI and pattern checks alone to avoid repeated full-node retries.
 A failed write records nothing. If the store refuses an
 edge-only reference (for example after a store rebuild), the drain forgets
 the digest and retries with the full node; only a full body's refusal is
