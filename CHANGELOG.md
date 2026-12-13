@@ -1,6 +1,17 @@
 # Changelog
 
-## 0.1.14 — preparation
+## 0.1.15 — preparation
+
+- The release that carries everything listed under 0.1.14 below. v0.1.14 was
+  prepared (#385) but never tagged or published, so it is skipped as a
+  published version: there is no v0.1.14 tag, release or package.
+- `camayoc_github_pr_current_state` reads a PR from its exact node IRI rather
+  than scanning by repository and number, and the open-PR focus set is
+  ordered by event instant (#384).
+- GitHub edge-only deliveries require typed repository targets
+  (aegis-xxoa.5.1.1, #386).
+
+## 0.1.14 — prepared, never published
 
 - Directive work-item links align with operator capture: `cy` writes
   `quechua:aboutWorkItem` alongside `aegis:trackedBy`, and the overdue
