@@ -63,6 +63,7 @@ QUIPU_REPORT = os.environ.get("QUIPU_REPORT_BIN")
 #: The separately pinned post-state writer baseline. Do not fall back to the
 #: legacy integration server: it predates the behavior this comparison probes.
 QUIPU_MEMORY_SERVER = os.environ.get("QUIPU_MEMORY_SERVER_BIN")
+QUIPU_GITHUB_SERVER = os.environ.get("QUIPU_GITHUB_SERVER_BIN")
 
 _WHERE = (
     "The {program} gates run in the `integration` job of "
@@ -125,6 +126,11 @@ def requires_quipu(target):
 def requires_quipu_server(target):
     """Gate a suite or test on `quipu-server`, honouring QUIPU_SERVER_BIN."""
     return _guard(target, QUIPU_SERVER, "QUIPU_SERVER_BIN", "quipu-server")
+
+
+def requires_quipu_github_server(target):
+    """Repository edges need destination-aware episode validation."""
+    return _guard(target, QUIPU_GITHUB_SERVER, "QUIPU_GITHUB_SERVER_BIN", "quipu-server")
 
 
 def requires_quipu_memory_server(target):

@@ -25,7 +25,7 @@ R = 'http://www.w3.org/2000/01/rdf-schema#'
 
 
 @contextmanager
-def lab(*, base_ns=None):
+def lab(*, base_ns=None, server=QUIPU_MEMORY_SERVER):
     with tempfile.TemporaryDirectory(prefix='memory-write-plan-') as directory:
         root = Path(directory)
         (root / '.bobbin').mkdir()
@@ -39,7 +39,7 @@ def lab(*, base_ns=None):
         base = f'http://127.0.0.1:{port}'
         env = {k: v for k, v in os.environ.items() if not k.startswith('QUIPU_')}
         with (root / 'server.log').open('w+') as log:
-            proc = subprocess.Popen([QUIPU_MEMORY_SERVER, '--db', str(root/'store.db'),
+            proc = subprocess.Popen([server, '--db', str(root/'store.db'),
                                      '--bind', f'127.0.0.1:{port}'], cwd=root,
                                     env=env, stdout=log, stderr=log)
 

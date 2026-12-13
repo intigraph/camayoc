@@ -3,8 +3,8 @@
 The quipu CLI is found by tests/quipu_bin_guard.py: where QUIPU_BIN is promised
 (the integration job) this suite RUNS, elsewhere it skips with the reason.
 One positive control (the example data set) and one negative per constraint a
-consumer depends on; every negative must fail with exactly ONE violation on the
-path it names, so a syntax error or an unrelated rule cannot pass as a
+consumer depends on; each negative must fail with exactly the expected violations on
+the named path, so a syntax error or an unrelated rule cannot pass as a
 negative.
 """
 from __future__ import annotations
@@ -23,10 +23,11 @@ EXAMPLE = ROOT / "tests" / "fixtures" / "github" / "example.ttl"
 PREFIX = ("@prefix aegis: <http://aegis.gastown.local/ontology/> . "
           "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n")
 
-CONTEXT = """
+REPOSITORY = """
 aegis:github.R_repo a aegis:GitHubRepository ; rdfs:label "repo" ;
   aegis:githubNodeId "R_kgDOExample1" ; aegis:githubFullName "example/widget" .
-aegis:pr a aegis:GitHubPullRequest ; rdfs:label "pr" ; aegis:githubNodeId "PR_x" ;
+"""
+CONTEXT = REPOSITORY + """aegis:pr a aegis:GitHubPullRequest ; rdfs:label "pr" ; aegis:githubNodeId "PR_x" ;
   aegis:githubNumber 42 ; aegis:inGitHubRepository aegis:github.R_repo .
 aegis:issue a aegis:GitHubIssue ; rdfs:label "issue" ; aegis:githubNodeId "I_x" ;
   aegis:githubNumber 9 ; aegis:inGitHubRepository aegis:github.R_repo .
@@ -123,11 +124,28 @@ class GitHubShapes(unittest.TestCase):
         self.assertTrue(self.valid(activity(aegis__githubMentions='"bob", "carol-x"')))
 
     def test_repository_edge_accepts_every_producer_iri_form(self):
-        # aegis-xxoa.5.1 (A): sh:pattern replaces sh:class; each node_name() form passes.
         for target in ("aegis:github.R_kgDOR5YQYQ", "aegis:github.MDEwOlJlcG9zaXRvcnkxMjM0NTY3",
                        "aegis:github.b" + "0" * 32):
             with self.subTest(target=target):
-                self.assertTrue(self.valid(activity(aegis__inGitHubRepository=target)), target)
+                self.assertTrue(self.valid(activity().replace("aegis:github.R_repo", target)), target)
+
+    def test_valid_repository_iri_requires_a_repository_type(self):
+        self.assert_one_violation(activity(aegis__inGitHubRepository="aegis:github.R_unknown"),
+                                  "Class", "inGitHubRepository")
+
+    def test_repository_iri_pattern_is_independent_of_class(self):
+        for target in ("aegis:somethingElse", "aegis:github.PR_x"):
+            with self.subTest(target=target):
+                body = REPOSITORY.replace("aegis:github.R_repo", target)
+                body += activity(aegis__inGitHubRepository=target)
+                self.assert_one_violation(body, "Pattern(", "inGitHubRepository")
+
+    def test_repository_literal_violates_both_kind_and_class(self):
+        out = self.report(activity(aegis__inGitHubRepository='"http://aegis.gastown.local/ontology/github.R_repo"'))
+        self.assertTrue(out.lstrip().startswith("invalid: 2 violation"), out)
+        self.assertIn("NodeKind", out)
+        self.assertIn("Class constraint", out)
+        self.assertEqual(2, out.count("/inGitHubRepository)"), out)
 
     def test_activity_negative_controls(self):
         cases = {
@@ -138,9 +156,6 @@ class GitHubShapes(unittest.TestCase):
             "time not RFC 3339": (activity(aegis__occurredAt='"2026-10-20 14:00"'), "Pattern(", "occurredAt"),
             "no subject": (activity(aegis__aboutGitHubEntity=None), "MinCount(1)", "aboutGitHubEntity"),
             "subject a literal": (activity(aegis__aboutGitHubEntity='"pr"'), "NodeKind", "aboutGitHubEntity"),
-            "repo a literal": (activity(aegis__inGitHubRepository='"http://aegis.gastown.local/ontology/github.R_repo"'), "NodeKind", "inGitHubRepository"),
-            "repo not a repository IRI": (activity(aegis__inGitHubRepository="aegis:somethingElse"), "Pattern(", "inGitHubRepository"),
-            "repo under another prefix": (activity(aegis__inGitHubRepository="aegis:github.PR_x"), "Pattern(", "inGitHubRepository"),
             "short sha": (activity(aegis__commitSha='"1111"'), "Pattern(", "commitSha"),
             "merged is not a state": (activity(aegis__githubState='"merged"'), "In constraint", "githubState"),
             "unknown conclusion": (activity(aegis__githubConclusion='"green"'), "In constraint", "githubConclusion"),

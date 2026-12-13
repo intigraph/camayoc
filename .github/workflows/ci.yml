@@ -207,6 +207,8 @@ jobs:
           echo "${QUIPU_SHA256}  provenance-cli/$asset" | sha256sum -c -
           tar -xzf "provenance-cli/$asset" -C provenance-cli
           echo "QUIPU_PROVENANCE_BIN=$PWD/provenance-cli/quipu-${tag}-x86_64-unknown-linux-gnu/quipu" >> "$GITHUB_ENV"
+          # This release also resolves edge-only types in the destination graph.
+          echo "QUIPU_GITHUB_SERVER_BIN=$PWD/provenance-cli/quipu-${tag}-x86_64-unknown-linux-gnu/quipu-server" >> "$GITHUB_ENV"
       - name: Install just
         uses: ./.github/actions/install-just
       # Captured rather than merely printed. `unittest` exits 0 when every test
