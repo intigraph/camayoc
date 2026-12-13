@@ -263,9 +263,15 @@ def _post(path: str, body: dict, *, client: str, form: bool = False,
     except urllib.error.URLError as e:
         # Distinguished from a refusal on purpose: "could not look" is not
         # "the plane is absent".
-        timed_out = isinstance(e.reason, (TimeoutError, socket.timeout))
-        raise _transport(PlaneError(f"{path} unreachable: {e.reason} — this is not evidence about the plane"),
-                         "timeout" if timed_out else "connection") from e
+        failure = PlaneError(f"{path} unreachable: {e.reason} — this is not evidence about the plane")
+        # A refused, unresolvable or unreachable connection sent nothing: that is
+        # DETERMINATE (not applied) and stays unmarked. Only a timeout or a reset
+        # while the request was in flight leaves the write ambiguous.
+        if isinstance(e.reason, (TimeoutError, socket.timeout)):
+            _transport(failure, "timeout")
+        elif isinstance(e.reason, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError)):
+            _transport(failure, "connection")
+        raise failure from e
     except http.client.HTTPException as e:
         # A truncated or malformed response (IncompleteRead, RemoteDisconnected
         # is an OSError) after the request was sent: INDETERMINATE, like a timeout.
