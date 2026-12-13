@@ -976,15 +976,88 @@ class StopTheBatchTests(unittest.TestCase):
                     self.assertEqual({kind: 1.0}, spool.state_prefix(gi.STOPPED_STATE))
                     self.assertEqual({"d0": 1, "d1": 0, "d2": 0}, attempts)  # tail untouched
 
+    def drive_real_urllib(self, connect=None, getresponse=None):
+        """Like drive_real_post, but through REAL urllib.request.urlopen: only
+        http.client.HTTPConnection's socket edges are replaced, so urllib's own
+        request-phase wrapping (URLError) is what the drain sees."""
+        from unittest import mock
+        import planes
+
+        class Sock:
+            def sendall(self, data):
+                pass
+
+            def close(self):
+                pass
+        paths = []
+        real_request = http.client.HTTPConnection.request
+
+        def request(conn, method, url, *args, **kwargs):
+            conn._aegis_url = url
+            paths.append(url.rsplit("/", 1)[-1])
+            return real_request(conn, method, url, *args, **kwargs)
+
+        def default_connect(conn):
+            conn.sock = Sock()
+
+        def default_getresponse(conn):
+            raise AssertionError("unexpected response read")
+
+        def headers(server, auth):
+            return {"Authorization": "Bearer test"}
+        spool = self.spool(3)
+        spool.set_state(getattr(gi, "BATCH_SIZE_STATE", "unused"), 1)
+        with mock.patch.object(http.client.HTTPConnection, "connect", connect or default_connect), \
+                mock.patch.object(http.client.HTTPConnection, "request", request), \
+                mock.patch.object(http.client.HTTPConnection, "getresponse", getresponse or default_getresponse), \
+                mock.patch.object(planes, "SERVER", "http://quipu.invalid"), \
+                mock.patch.object(planes.quipu_auth, "write_destination", lambda server, path, body, auth: ("http://quipu.invalid", {"Authorization": "Bearer test"})):
+            out = gi.drain_once(spool, actor="t", writer=gi.Writer(), now=10)
+        return spool, out, [p for p in paths if p == "episode"]
+
+    def test_connect_stage_timeout_is_determinate(self):
+        # aegis-4fl.6: a TCP CONNECT timeout happens before anything is sent.
+        def connect(conn):
+            raise socket.timeout("timed out")
+        spool, out, episodes = self.drive_real_urllib(connect=connect)
+        self.assertEqual({"retry": 3}, out)             # every delivery tried, none deferred
+        self.assertEqual({}, spool.state_prefix(gi.STOPPED_STATE))
+        self.assertEqual({}, spool.state_prefix(gi.STOP_HEAD_STATE))
+
+    def test_response_read_timeout_after_send_still_stops(self):
+        class Ok(FakeResponse):
+            status, code, reason, will_close = 200, 200, "OK", True
+            headers = msg = {}
+
+            def read(self, *args):
+                return b"{}"
+
+            def close(self):
+                pass
+
+            def info(self):
+                return {}
+
+            def getheaders(self):
+                return []
+
+        def getresponse(conn):
+            if conn._aegis_url.endswith("/episode"):
+                raise socket.timeout("read timed out")  # the request was sent
+            return Ok()
+        spool, out, episodes = self.drive_real_urllib(getresponse=getresponse)
+        self.assertEqual(1, len(episodes))
+        self.assertEqual({"timeout": 1.0}, spool.state_prefix(gi.STOPPED_STATE))
+        attempts = dict(spool.conn.execute("SELECT id, attempts FROM deliveries"))
+        self.assertEqual({"d0": 1, "d1": 0, "d2": 0}, attempts)
+
     def test_transport_boundary_marks_only_sent_requests(self):
         import io
         cases = {
-            "timeout": [socket.timeout("read"), TimeoutError("read"),
-                        urllib.error.URLError(socket.timeout("connect"))],
+            "timeout": [socket.timeout("read"), TimeoutError("read")],
             "server_error": [urllib.error.HTTPError("u", 503, "x", {}, io.BytesIO(b"")),
                              urllib.error.HTTPError("u", 500, "x", {}, io.BytesIO(b""))],
-            "connection": [ConnectionResetError("reset"), urllib.error.URLError(ConnectionResetError("reset")),
-                           http.client.IncompleteRead(b"", 9)],
+            "connection": [ConnectionResetError("reset"), http.client.IncompleteRead(b"", 9)],
         }
         cases["timeout"].append(urllib.error.HTTPError("u", 408, "x", {}, io.BytesIO(b"")))
         for kind, excs in cases.items():
@@ -1004,6 +1077,7 @@ class StopTheBatchTests(unittest.TestCase):
         # point is that a pre-send failure never stops the pass or starts a streak.)
         for reason in (ConnectionRefusedError("refused"), socket.gaierror("no such host"),
                        OSError(errno.ENETUNREACH, "unreachable"), "refused",
+                       socket.timeout("connect"), ConnectionResetError("reset mid-send"),
                        http.client.InvalidURL("bad endpoint"),
                        http.client.CannotSendRequest("idle")):
             with self.subTest(reason=repr(reason)):

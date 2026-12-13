@@ -275,15 +275,14 @@ def _post(path: str, body: dict, *, client: str, form: bool = False,
     except urllib.error.URLError as e:
         # Distinguished from a refusal on purpose: "could not look" is not
         # "the plane is absent".
-        failure = PlaneError(f"{path} unreachable: {e.reason} — this is not evidence about the plane")
-        # A refused, unresolvable or unreachable connection sent nothing: that is
-        # DETERMINATE (not applied) and stays unmarked. Only a timeout or a reset
-        # while the request was in flight leaves the write ambiguous.
-        if isinstance(e.reason, (TimeoutError, socket.timeout)):
-            _transport(failure, "timeout")
-        elif isinstance(e.reason, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError)):
-            _transport(failure, "connection")
-        raise failure from e
+        # DETERMINATE, never marked (aegis-4fl.6). urllib wraps in URLError ONLY
+        # the request phase (connect, then sending headers and body: do_open's
+        # `except OSError as err: raise URLError(err)` around h.request). A failure
+        # there, refused, unresolvable, a CONNECT timeout, or a timeout/reset
+        # mid-send, means the request never fully left this client, so the store
+        # cannot have applied it. A timeout or reset after the request was sent
+        # comes from getresponse() unwrapped and is marked below.
+        raise PlaneError(f"{path} unreachable: {e.reason} — this is not evidence about the plane") from e
     except http.client.HTTPException as e:
         failure = PlaneError(
             f"{path} gave a broken answer ({type(e).__name__}); the request may have been "
