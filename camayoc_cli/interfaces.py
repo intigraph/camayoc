@@ -31,7 +31,7 @@ def catalog():
         generated = json.loads((folder / 'interface-mcp-tools.json').read_text())['tools']
         expected = []
         for name, domain in declarations.items():
-            if name in domains or not re.fullmatch('[a-z][a-z0-9]*', name) or domain['name'] != name:
+            if name in domains or name in ('record', 'recall') or not re.fullmatch('[a-z][a-z0-9]*', name) or domain['name'] != name:
                 raise ValueError('invalid or duplicate interface domain')
             for command in domain['commands']:
                 if not re.fullmatch(name + r'\.[a-z][a-z0-9-]*', command['name']):
@@ -57,6 +57,8 @@ def enabled():
 
 def add_parsers(sub):
     for name, domain in definitions().items():
+        if name in sub.choices:
+            raise ValueError('interface conflicts with a built-in command')
         verbs = sub.add_parser(name, help=f'{name}: declared interface commands').add_subparsers(dest='interface_verb', required=True)
         for command in domain['commands']:
             from . import grant
@@ -123,6 +125,8 @@ def call(name, arguments):
     try:
         declaration = definitions()[domain_name]
         command = next(c for c in declaration['commands'] if c['name'] == name)
+        if 'kinds' in declaration and command['runsVia'] != 'local-graph':
+            raise adapter.Refused('local graph domains cannot invoke external adapters')
         if command['runsVia'] == 'external-cli':
             from . import external_cli
             config = Path.home() / '.config/camayoc/interfaces' / (domain_name + '.toml')
@@ -141,7 +145,7 @@ def call(name, arguments):
                 typ = list if spec.get('many') or spec.get('repeat') else bool if spec.get('type') == 'boolean' else str
                 if not isinstance(value, typ) or isinstance(value, list) and not all(isinstance(v, str) for v in value):
                     raise adapter.Refused(f'invalid parameter {key}')
-                if spec.get('pattern') and not re.fullmatch(spec['pattern'], value):
+                if spec.get('pattern') and (not isinstance(value, str) or not re.fullmatch(spec['pattern'], value)):
                     raise adapter.Refused(f'invalid parameter {key}')
             values[key] = value
         if command['runsVia'] != 'local-graph':

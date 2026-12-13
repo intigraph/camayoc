@@ -125,6 +125,9 @@ class Domain:
 # ---------- store ----------
 
 def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
+    # Local database operations must not inherit ambient server routing or credentials.
+    kw['env'] = {key: value for key, value in os.environ.items()
+                 if not key.startswith(('QUIPU_', 'CAMAYOC_'))}
     return subprocess.run(cmd, text=True, capture_output=True, timeout=30, **kw)
 
 

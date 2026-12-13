@@ -111,6 +111,13 @@ class InterfaceTests(unittest.TestCase):
                 self.assertEqual(spec['help'], tools[name]['inputSchema']['properties'][key]['description'])
                 self.assertIn(spec['help'], ' '.join(out.getvalue().split()))
 
+    def test_local_process_has_no_server_configuration(self):
+        with patch.dict(os.environ, QUIPU_SERVER='https://example.invalid', QUIPU_AUTH_TOKEN='synthetic'), patch(
+                'subprocess.run') as run:
+            adapter.run([adapter.QP, 'read'])
+            self.assertNotIn('QUIPU_SERVER', run.call_args.kwargs['env'])
+            self.assertNotIn('QUIPU_AUTH_TOKEN', run.call_args.kwargs['env'])
+
     def test_remote_config_refused_before_process(self):
         for text in ('repo = "https://example.invalid/store"', 'repo = "/tmp"\n[nested]\nendpoint = "HTTPS://example.invalid"'):
             self.config.write_text(text)

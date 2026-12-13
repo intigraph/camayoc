@@ -18,6 +18,8 @@ def validate_adapter(domain, command):
     via = command['runsVia']
     if not command.get('records'):
         raise ValueError('declare what the command records')
+    if 'kinds' in domain and via != 'local-graph':
+        raise ValueError('local graph domains cannot invoke external adapters')
     if via in ('external-cli', 'local-graph'):
         return
     if via not in ('stored-query', 'http', 'mcp', 'pendant'):
@@ -60,11 +62,15 @@ def generate(root=ROOT, *, export=None):
     for stem, source in sources:
         d = tomllib.loads(source)
         name = d['name']
-        if name != stem or name in domains or not re.fullmatch('[a-z][a-z0-9]*', name):
+        if name != stem or name in domains or name in ('record', 'recall') or not re.fullmatch('[a-z][a-z0-9]*', name):
             raise ValueError('domain name must match its unique filename')
         g, shapes = Graph(), Graph()
         q, sh = Namespace(Q), Namespace('http://www.w3.org/ns/shacl#')
+        seen = set()
         for c in d['commands']:
+            if c['name'] in seen:
+                raise ValueError('duplicate command')
+            seen.add(c['name'])
             validate_adapter(d, c)
             if not re.fullmatch(name + r'\.[a-z][a-z0-9-]*', c['name']):
                 raise ValueError('command must belong to its domain')
@@ -151,7 +157,7 @@ def main():
             else:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(data)
-    except (ValueError, KeyError) as exc:
+    except (ValueError, KeyError, TypeError, OSError) as exc:
         print(f'REFUSED: {exc}', file=sys.stderr)
         return 1
     return 0

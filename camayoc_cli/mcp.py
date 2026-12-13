@@ -46,13 +46,13 @@ def _routes() -> dict[str, tuple[str, str, dict | None]]:
 
 def call(name: str, arguments: dict) -> memory.Outcome:
     from . import interfaces
-    route = _routes().get(name)
-    for domain in (() if route else interfaces.definitions().values()):
+    for domain in interfaces.definitions().values():
         for command in domain["commands"]:
             if name == command["name"].replace(".", "_").replace("-", "_"):
                 if command["name"].split('.')[0] not in interfaces.enabled():
                     return memory.Outcome(2, [f"interface tool {name} is not enabled"])
                 return interfaces.call(command["name"], arguments)
+    route = _routes().get(name)
     if route is None:
         return memory.Outcome(2, [f"unknown tool {name}"])
     kind, entity_name, recall_def = route

@@ -1,10 +1,9 @@
 # Declarative interfaces v0
 
-**Implementation status:** local-graph and external-cli adapters implemented; the
-shipped declaration is `interfaces/brief.toml`. Personal domains (job search,
-home entertainment) were removed from this repository; fin, print, other adapters,
-pendant recipes and warrant binding remain follow-up work. No release or
-private-store migration is performed by this change.
+**Implementation status:** local graph writes, external programs, public read
+adapters and five pendant recipes are implemented. The shipped declaration is
+`interfaces/brief.toml`. Personal declarations belong in private extensions.
+This repository has no private domain ports, store migration or warrant binding.
 
 ## Declaration and generated surfaces
 
@@ -103,3 +102,61 @@ Choose unique lowercase alphanumeric domains starting with a letter. Shipped
 domains remain available and cannot be overridden. Each domain still needs
 its own host-local configuration to run or appear in MCP. Use local-graph for
 personal records and keep the store, shapes and configuration on the same Mac.
+
+A reviewed Quipu SELECT export can supply the same declarations. Pass
+`--quipu-export /path/to/export.json` together with `--extension`. Each row in
+`rows` must contain a distinct `domain` and its complete `toml` string. The export
+replaces the TOML input for that run. Partial or truncated exports are refused.
+Only use a trusted export. Local graph queries and writes strip ambient Quipu and
+Camayoc environment settings before invoking child processes.
+
+## Public read commands
+
+A public domain explicitly declares `private = false` and omits graph and kind
+definitions. For example, a file named `catalog.toml` could contain the following
+stored query command.
+
+```toml
+name = "catalog"
+private = false
+
+[[commands]]
+name = "catalog.lookup"
+reach = "read"
+runsVia = "stored-query"
+records = "none"
+summary = "Look up a public catalog entry by label."
+query = "entries"
+[commands.parameters.label]
+positional = true
+help = "Entry label"
+[[commands.questions]]
+kind = "answer"
+question = "Which entry has the supplied label?"
+[[commands.questions]]
+kind = "discovery"
+question = "How do I find an entry?"
+routes = "catalog.lookup"
+[[commands.questions]]
+kind = "refusal"
+question = "Does a missing label refuse before lookup?"
+```
+
+In the separate host configuration, set `enabled = true` under
+`[commands.lookup]`. Run `cy catalog lookup example` or call `catalog_lookup`.
+Stored queries use the normal Quipu client and receive named arguments.
+An `http` adapter posts the arguments as JSON to the configured command
+`url`. An `mcp` adapter also requires a declared `tool` and uses Streamable HTTP
+with JSON responses. HTTPS and loopback HTTP are supported. Endpoints must
+provide read-only operations. Camayoc cannot verify the effects of a remote tool.
+
+For `runsVia = "pendant"`, supply a `[commands.recipe]` table. The command
+returns the assembled context on demand. The host opts in as above.
+
+| Recipe kind | Declaration and inputs |
+| --- | --- |
+| `construct` | Fixed `sparql` beginning with CONSTRUCT, no command arguments |
+| `stored-query` | Stored `query` name and declared parameters |
+| `search-neighbours` | A `query` argument and optional recipe `limit` from 1 to 50. Rank one-hop neighbours by directed PageRank over at most 1,000 edges in the default dataset. |
+| `memory-recall` | Memory `entity` and declared recall filters |
+| `bobbin-bundle` | Bobbin context `tool` and its named arguments over the configured MCP endpoint |
