@@ -3,7 +3,7 @@
 ## v0.1.15 — preparation
 
 This release preparation selects the source changes through
-`1098f38fdc897b9d902df69de58c7cab42783d6b`, after v0.1.13. Publication is
+`53ca28dfed558fdeac0c15c3c875dbd9e043108a`, after v0.1.13. Publication is
 pending the existing Release workflow and the governed tag producer; no tag,
 artifact digest or installation is claimed here. Python project, CLI, plugin
 and marketplace versions agree on 0.1.15. The lockfile updates only the local
@@ -12,8 +12,9 @@ project version.
 v0.1.14 was prepared (#385) but never tagged or published, and it is skipped
 as a published version. v0.1.15 carries all of its content (the Directive
 work-item link alignment of #369 included), plus exact-node PR state reads
-and the open-PR focus set (#384), and typed repository targets on GitHub
-edge-only deliveries (#386).
+and the open-PR focus set (#384), typed repository targets on GitHub
+edge-only deliveries (#386), and a test refusing personal-domain interfaces in
+the public repository (#387).
 
 Use the existing source release proof and tag-triggered Release workflow after
 complete CI. Verify source and wheel checksums, source revision and trusted

@@ -10,6 +10,7 @@
   ordered by event instant (#384).
 - GitHub edge-only deliveries require typed repository targets
   (aegis-xxoa.5.1.1, #386).
+- A test refuses personal-domain interfaces in the public repository (#387).
 
 ## 0.1.14 — prepared, never published
 
