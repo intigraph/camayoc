@@ -64,6 +64,11 @@ def record(args: dict, *, dry_run=False, client=None, env=None) -> memory.Outcom
             raise ValueError('--verdict must describe a finished run')
         values['item'] = memory.to_iri(values['item'])
         for key in ('agent_type', 'item'):
+            # The jobs pack uses the st: scheme. Admit only its exact
+            # recruitment identities, paired with the recorded job kind.
+            if (key == 'agent_type' and values[key] == 'st:' + values['job_kind']
+                    and values['job_kind'] in ('task', 'review', 'merge', 'triage')):
+                continue
             if not memory._IRI.fullmatch(values[key]):
                 raise ValueError('--' + key.replace('_', '-') + ' must be an absolute IRI')
         if not re.fullmatch(r'[0-9a-fA-F]{40}|[0-9a-fA-F]{64}', values['head_sha']):
