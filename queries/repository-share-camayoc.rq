@@ -75,6 +75,7 @@ WHERE {
     # Carry its profiles and complete verdict RDF lists as well as AgentTypes.
     GRAPH <urn:camayoc:jobs-source> { ?s ?p ?o }
   }
+  FILTER(?p != owl:sameAs)
   # Versioned crew memory is internal source, including references attached to
   # otherwise public context nodes. Internal backups use a separate explicit scope.
   FILTER(!STRSTARTS(STR(?s), "urn:quipu:memory:"))
@@ -124,4 +125,7 @@ WHERE {
     IF(STRSTARTS(?objectText, "https://quipu.dev/knowledge/") && !STRSTARTS(?objectText, "https://quipu.dev/knowledge/publication-policy/"),
        IRI(CONCAT("https://w3id.org/intigraph/quipu/id/idea/", STRAFTER(?objectText, "https://quipu.dev/knowledge/"))), ?unmapped),
     ?o) AS ?publicObject)
+  # Exclude both spellings after public-name normalization, including references.
+  FILTER(?publicSubject != <https://w3id.org/intigraph/stack/id/repo-embedded-knowledge-databases-directive-2026-09-03>)
+  FILTER(?publicObject != <https://w3id.org/intigraph/stack/id/repo-embedded-knowledge-databases-directive-2026-09-03>)
 }

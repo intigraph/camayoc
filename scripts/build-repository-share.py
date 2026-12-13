@@ -245,7 +245,7 @@ def verify_public_names(export):
     same_as = "<http://www.w3.org/2002/07/owl#sameAs>"
     subjects = set()
     for line in Path(export).read_text().splitlines():
-        parts = line.split(" ", 2)
+        parts = line.split(None, 2)
         if len(parts) < 3:
             continue
         if parts[1] == same_as:

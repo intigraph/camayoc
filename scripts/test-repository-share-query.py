@@ -174,6 +174,20 @@ class RepositoryQuery(unittest.TestCase):
             if p not in (OWL_NS.sameAs, RDF.type) and isinstance(o, URIRef):
                 self.assertFalse(str(o).startswith(str(A)), o)
 
+    def test_jobs_graph_cannot_reintroduce_stack_directive_or_aliases(self):
+        source = Dataset(default_union=True)
+        jobs = source.graph(URIRef("urn:camayoc:jobs-source"))
+        profile = URIRef(W3ID + "camayoc/id/jobs/capabilities")
+        allowed = (profile, RDFS.label, Literal("Capabilities"))
+        jobs.add(allowed)
+        jobs.add((profile, OWL_NS.sameAs, DOC.old))
+        name = "repo-embedded-knowledge-databases-directive-2026-09-03"
+        for directive in (A[name], URIRef(W3ID + "stack/id/" + name)):
+            jobs.add((directive, RDF.type, A.Directive))
+            jobs.add((directive, RDFS.label, Literal("Stack directive")))
+            jobs.add((profile, RDFS.seeAlso, directive))
+        self.assertEqual(set(source.query(QUERY).graph), {allowed})
+
     def test_build_refuses_every_former_name_alias(self):
         spec = importlib.util.spec_from_file_location(
             "share_builder", Path(__file__).resolve().parents[1] / "scripts/build-repository-share.py")
@@ -193,6 +207,7 @@ class RepositoryQuery(unittest.TestCase):
             self.assertEqual(builder.verify_public_names(export), 1)
             refused = {
                 "exact former name": f"<{new}> {same} <{own}> .",
+                "tab separated": f"<{new}>\t{same}\t<{own}> .",
                 "arbitrary": f"<{new}> {same} <https://example.org/other> .",
                 "mismatched path": f"<{new}> {same} <{A}doc/camayoc/OTHER.md> .",
                 "other repository": f"<{new}> {same} <{A}doc/quipu/README.md> .",
