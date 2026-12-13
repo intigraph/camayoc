@@ -468,12 +468,17 @@ All three run against a quipu 0.16.0 store built from the recorded deliveries
 (`tests/test_github_ingress.py`):
 
 - `camayoc_github_pr_current_state`: a PR's state, merged flag, head and draft
-  flag, from its latest `pull_request.*` activity.
-- `camayoc_github_pr_state_by_node`: the same answer, starting from the exact
-  PR node IRI (`aegis:github.<node_id>`, the `node_id` every pull_request
-  payload carries). Use it on a large github graph: the repo and number lookup
-  above has to scan every PR, and on a store with a few thousand PRs it timed
-  out at 30 s while the exact-node read answered promptly.
+  flag, from its latest `pull_request.*` activity. It takes the exact PR node
+  IRI (`aegis:github.<node_id>`, the `node_id` every pull_request payload
+  carries). It replaced a repo-and-number lookup that scanned every PR and, on
+  a store with a few thousand PRs, timed out at 30 s.
+- `camayoc_github_open_pr_states`: the focus set for one repository (its node
+  IRI): every PR whose latest `pull_request.*` activity leaves it open, with
+  that activity's head and draft flag.
+- Both order by GitHub event time as an instant (`occurredAt` cast to
+  `xsd:dateTime`, so fractional seconds and UTC offsets order correctly), never
+  by ingest order, and break a tie at one instant by the greater activity IRI.
+  `LatestActivityOrderTests` ingests out of order to hold them to that.
 - `camayoc_github_default_branch_ci`: the latest `workflow_run.completed` per
   workflow on a branch. gh-ci-watch reads this instead of polling.
 - `camayoc_github_participating_threads`: threads where a login acted, or was
