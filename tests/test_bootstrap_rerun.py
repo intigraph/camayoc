@@ -142,6 +142,8 @@ class BootstrapRerunTest(unittest.TestCase):
         result = post("/ask", {"name": "desire_proposals", "params": {}})
         self.assertEqual(result["count"], 6, result)
         self.assertEqual([row["sessionTotal"] for row in result["rows"]], [6, 4, 4, 4, 2, 2])
+        frequent = post("/ask", {"name": "desire_proposals", "params": {"min_sessions": "4"}})
+        self.assertEqual(frequent["rows"], result["rows"][:4])
 
     def test_bootstrapped_store_accepts_tracker_and_unanchored_observation_debt(self):
         sys.path.insert(0, str(ROOT / "scripts"))
