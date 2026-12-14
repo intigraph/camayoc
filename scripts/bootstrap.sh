@@ -201,10 +201,11 @@ R=$(python3 -c 'import json,sys; print(json.dumps({"action":"load","name":"camay
 
 # Observation write-validation debt (aegis-g51c C10): its own set, so that a
 # quipu without the literal-aware splitter never sees an emit block in core.
-DEBT_SHAPES="$PLUGIN_ROOT/shapes/observation-debt.shapes.ttl"
-R=$(python3 -c 'import json,sys; print(json.dumps({"action":"load","name":"camayoc-observation-debt","turtle":open(sys.argv[1]).read()}))' "$DEBT_SHAPES" \
-    | curl -sf -m 10 -X POST "$SERVER/shapes" -H 'Content-Type: application/json' ${AUTH[@]+"${AUTH[@]}"} -d @- 2>&1) \
-  && say "shapes: loaded (camayoc-observation-debt)" || { say "shapes load FAILED: $R"; exit 1; }
+for pack in observation-debt desire-path; do
+  R=$(python3 -c 'import json,sys; print(json.dumps({"action":"load","name":"camayoc-"+sys.argv[1],"turtle":open(sys.argv[2]).read()}))' "$pack" "$PLUGIN_ROOT/shapes/$pack.shapes.ttl" \
+      | curl -sf -m 10 -X POST "$SERVER/shapes" -H 'Content-Type: application/json' ${AUTH[@]+"${AUTH[@]}"} -d @- 2>&1) \
+    && say "shapes: loaded (camayoc-$pack)" || { say "shapes load FAILED ($pack): $R"; exit 1; }
+done
 
 for query in "$PLUGIN_ROOT"/queries/*.json; do
   [ -e "$query" ] || continue

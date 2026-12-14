@@ -120,6 +120,7 @@ class BootstrapRerunTest(unittest.TestCase):
         self.assertEqual(boot.returncode, 0, boot.stdout + boot.stderr)
         # The debt shape is its own set (aegis-g51c C10), never part of core.
         self.assertIn("shapes: loaded (camayoc-observation-debt)", boot.stdout)
+        self.assertIn("shapes: loaded (camayoc-desire-path)", boot.stdout)
 
         def post(body, endpoint="/episode"):
             request = urllib.request.Request(

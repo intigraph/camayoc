@@ -126,9 +126,10 @@ def run(person, agent, project=None):
     for path in ('ontology/core.ttl', 'ontology/agent-memory.ttl'):
         load_vocabulary(client, resources[path], path)
     for path in ('shapes/core.shapes.ttl', 'shapes/agent-memory.shapes.ttl',
-                 'shapes/observation-debt.shapes.ttl'):
+                 'shapes/observation-debt.shapes.ttl', 'shapes/desire-path.shapes.ttl'):
         checked(client, '/shapes', {'action': 'load', 'name': {'core.shapes.ttl': 'camayoc-core',
                                              'agent-memory.shapes.ttl': 'agent-memory',
+                                             'desire-path.shapes.ttl': 'camayoc-desire-path',
                                              'observation-debt.shapes.ttl': 'camayoc-observation-debt'}[Path(path).name],
                                     'turtle': resources[path]})
     # Reuse the existing owner types, also making them admissible in a fresh store.

@@ -1,0 +1,80 @@
+# Grouped Desire Path feedback, landed by scripts/dp-desires-to-quipu.py.
+#
+# Desire Path (dp) records failed and refused agent tool calls in a per-host
+# SQLite store. The connector groups those rows and lands one DesireGroup per
+# (category, tool, subject, rejection reason) and host, so cross-host reads can
+# rank recurring gaps as proposals for new commands or wider scope templates.
+# The dp store stays the only feedback store: these groups are a replaceable
+# projection of it, published as one snapshot per host.
+#
+# Two rules the shape enforces:
+#   - NO RAW CALL CONTENT. The shape is sh:closed, so a group cannot carry a
+#     tool input, an error body or a session ID: those hold arbitrary command
+#     output and can hold secrets. The subject is a structural key (a command
+#     shape, a missing command name, a turn pattern or a requested scope).
+#   - A REJECTED CALL SAYS WHY. rejectionReason is required for the
+#     rejected-call category and refused for every other category.
+#
+
+@prefix sh:    <http://www.w3.org/ns/shacl#> .
+@prefix xsd:   <http://www.w3.org/2001/XMLSchema#> .
+@prefix rdf:   <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs:  <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix owl:   <http://www.w3.org/2002/07/owl#> .
+@prefix prov:  <http://www.w3.org/ns/prov#> .
+@prefix aegis: <http://aegis.gastown.local/ontology/> .
+
+aegis:DesireGroup a rdfs:Class ;
+    rdfs:label "desire group" ;
+    rdfs:comment "Recurring Desire Path desires on one host that share a category, tool, subject and rejection reason. A projection of the host's dp store, replaced on every publication." .
+
+aegis:desireCategory a owl:DatatypeProperty ; rdfs:range xsd:string ;
+    rdfs:comment "The dp category: env-need, turn-pattern, argument-desire, correction, missing-command, rejected-call, access-request or uncategorized." .
+aegis:desireTool a owl:DatatypeProperty ; rdfs:range xsd:string ;
+    rdfs:comment "The tool the agent called, for example Bash or an MCP tool name." .
+aegis:desireSubject a owl:DatatypeProperty ; rdfs:range xsd:string ;
+    rdfs:comment "The structural grouping key: a missing command name, a command shape, a turn pattern or a requested scope. Never raw tool input or output." .
+aegis:rejectionReason a owl:DatatypeProperty ; rdfs:range xsd:string ;
+    rdfs:comment "Why the call was rejected, as the refusing policy stated it. Present only for rejected-call groups." .
+aegis:desireHost a owl:DatatypeProperty ; rdfs:range xsd:string ;
+    rdfs:comment "The host whose dp store the group was read from." .
+aegis:occurrenceCount a owl:DatatypeProperty ; rdfs:range xsd:integer ;
+    rdfs:comment "How many desires the group holds." .
+aegis:sessionCount a owl:DatatypeProperty ; rdfs:range xsd:integer ;
+    rdfs:comment "How many distinct agent sessions produced the group's desires; zero when dp recorded none." .
+aegis:firstSeen a owl:DatatypeProperty ; rdfs:range xsd:dateTime ;
+    rdfs:comment "Timestamp of the group's earliest desire." .
+aegis:lastSeen a owl:DatatypeProperty ; rdfs:range xsd:dateTime ;
+    rdfs:comment "Timestamp of the group's latest desire." .
+
+aegis:DesireGroupShape a sh:NodeShape ;
+    sh:targetClass aegis:DesireGroup ;
+    sh:closed true ;
+    sh:ignoredProperties ( rdf:type rdfs:label prov:wasGeneratedBy ) ;
+    sh:property [ sh:path aegis:desireCategory ; sh:minCount 1 ; sh:maxCount 1 ;
+                  sh:in ( "env-need" "turn-pattern" "argument-desire" "correction"
+                          "missing-command" "rejected-call" "access-request"
+                          "uncategorized" ) ] ;
+    sh:property [ sh:path aegis:desireTool ; sh:minCount 1 ; sh:maxCount 1 ;
+                  sh:datatype xsd:string ; sh:minLength 1 ; sh:maxLength 256 ] ;
+    sh:property [ sh:path aegis:desireSubject ; sh:minCount 1 ; sh:maxCount 1 ;
+                  sh:datatype xsd:string ; sh:minLength 1 ; sh:maxLength 256 ] ;
+    sh:property [ sh:path aegis:rejectionReason ; sh:maxCount 1 ;
+                  sh:datatype xsd:string ; sh:minLength 1 ; sh:maxLength 512 ] ;
+    sh:property [ sh:path aegis:desireHost ; sh:minCount 1 ; sh:maxCount 1 ;
+                  sh:datatype xsd:string ; sh:minLength 1 ; sh:maxLength 255 ] ;
+    sh:property [ sh:path aegis:occurrenceCount ; sh:minCount 1 ; sh:maxCount 1 ;
+                  sh:datatype xsd:integer ; sh:minInclusive 1 ] ;
+    sh:property [ sh:path aegis:sessionCount ; sh:minCount 1 ; sh:maxCount 1 ;
+                  sh:datatype xsd:integer ; sh:minInclusive 0 ] ;
+    sh:property [ sh:path aegis:firstSeen ; sh:minCount 1 ; sh:maxCount 1 ;
+                  sh:datatype xsd:dateTime ; sh:lessThanOrEquals aegis:lastSeen ] ;
+    sh:property [ sh:path aegis:lastSeen ; sh:minCount 1 ; sh:maxCount 1 ;
+                  sh:datatype xsd:dateTime ] ;
+    # rejected-call carries a reason; every other category carries none.
+    sh:or (
+        [ sh:property [ sh:path aegis:desireCategory ; sh:hasValue "rejected-call" ] ;
+          sh:property [ sh:path aegis:rejectionReason ; sh:minCount 1 ] ]
+        [ sh:not [ sh:property [ sh:path aegis:desireCategory ; sh:hasValue "rejected-call" ] ] ;
+          sh:property [ sh:path aegis:rejectionReason ; sh:maxCount 0 ] ]
+    ) .
