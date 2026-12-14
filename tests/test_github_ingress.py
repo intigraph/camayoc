@@ -446,6 +446,35 @@ class BatchTests(unittest.TestCase):
             spool.conn.close()
         self.assertEqual(bodies[0], bodies[1])
 
+    def test_refusal_split_reuses_first_successful_repository_assertion(self):
+        spool, accepted = self.spool(), []
+
+        def writer(body):
+            if sum(n["type"] == "GitHubActivity" for n in body["nodes"]) > 1:
+                raise gi.EpisodeRefused("split batch")
+            accepted.append(body)
+
+        writer.batch = True
+        self.assertEqual({"written": 8}, gi.drain_once(spool, actor="t", writer=writer, now=1))
+        self.assertEqual(8, len(accepted))
+        self.assertEqual(1, sum(gi.repository_digest(body) is not None for body in accepted))
+        for body in accepted:
+            self.assertTrue(any(edge["relation"] == "inGitHubRepository"
+                                and edge["target"] == "github.R_kgDOTvaTnA" for edge in body["edges"]))
+
+    def test_batch_preserves_repository_change_back_to_previous_value(self):
+        spool, writer = self.spool(1), self.writer()
+        gi.drain_once(spool, actor="t", writer=writer, now=1)
+        changed = delivery("push")["body"]
+        changed["repository"]["html_url"] += "-renamed"
+        spool.add("changed", "push", changed, now=2)
+        spool.add("original", "pull_request", delivery("pull_request.closed")["body"], now=3)
+        self.assertEqual({"written": 2}, gi.drain_once(spool, actor="t", writer=writer, now=4))
+        original, renamed, restored = map(gi.repository_digest, writer.bodies)
+        self.assertNotEqual(original, renamed)
+        self.assertEqual(original, restored)
+        self.assertEqual(original[1], spool.repo_asserted(original[0]))
+
     def test_permanent_refusal_isolated_and_peers_land(self):
         spool, accepted = self.spool(), []
         def writer(body):
@@ -453,8 +482,12 @@ class BatchTests(unittest.TestCase):
                 raise gi.EpisodeRefused("bad delivery")
             accepted.append(body)
         writer.batch = True
-        self.assertEqual({"written": 7, "refused": 1},
+        # Earlier peers landed the repository, so the isolated refusal was
+        # edge-only. A full retry must confirm it before quarantine.
+        self.assertEqual({"written": 7, "retry": 1},
                          gi.drain_once(spool, actor="t", writer=writer, now=1))
+        self.assertEqual({"written": 7, "pending": 1}, spool.counts())
+        self.assertEqual({"refused": 1}, gi.drain_once(spool, actor="t", writer=writer, now=1000))
         self.assertEqual({"written": 7, "quarantined": 1}, spool.counts())
         self.assertEqual(7, sum(n["type"] == "GitHubActivity" for b in accepted for n in b["nodes"]))
 

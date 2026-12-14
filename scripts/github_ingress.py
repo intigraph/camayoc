@@ -1181,6 +1181,18 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
             spool.set_repo_asserted(*repo)
         tally("written")
 
+    def prepare(entry):
+        delivery, key, body, attempts = entry
+        repo = repository_digest(body)
+        if repo is not None and attempts == 0:
+            body, elided = elide_repository(body, spool.repo_asserted(repo[0]))
+        else:
+            # A peer may refill the shared digest after this delivery's elided
+            # refusal. Persisted attempts keep every retry self-contained,
+            # including after restart; a full-body refusal can then quarantine.
+            elided = False
+        return delivery, key, body, repo, elided, attempts
+
     def flush(entries):
         if not entries:
             return
@@ -1189,7 +1201,10 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
             # untouched (pending, attempts unchanged) for the next loop.
             out["deferred"] = out.get("deferred", 0) + len(entries)
             return
-        bodies = [entry[2] for entry in entries]
+        # Compare full nodes for batching. Only decide what to omit immediately
+        # before writing, since an earlier split may have changed the digest.
+        prepared = [prepare(entry) for entry in entries]
+        bodies = [entry[2] for entry in prepared]
         body = bodies[0] if len(bodies) == 1 else merge_episodes(bodies)
         try:
             writer(body)
@@ -1201,18 +1216,18 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
                 flush(entries[:middle])
                 flush(entries[middle:])
             else:
-                settle(entries[0], exc)
+                settle(prepared[0], exc)
         except Exception as exc:  # noqa: BLE001 - indeterminate writes stay retryable
             if len(entries) > 1:
                 shrunk.append(max(1, len(entries) // 2))
-            for entry in entries:
+            for entry in prepared:
                 settle(entry, exc)
             reason = stop_reason(exc)
             if reason is not None:
-                stopped.append((reason, entries[0]))
+                stopped.append((reason, prepared[0]))
         else:
             landed[0] += 1
-            for entry in entries:
+            for entry in prepared:
                 settle(entry)
 
     rows = spool.due(now, batch_limit)
@@ -1243,14 +1258,6 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
             spool.settle(delivery, "duplicate", activity=key, reason="activity already written")
             tally("duplicate")
             continue
-        repo = repository_digest(body)
-        if repo is not None and attempts == 0:
-            body, elided = elide_repository(body, spool.repo_asserted(repo[0]))
-        else:
-            # A peer may refill the shared digest after this delivery's elided
-            # refusal. Persisted attempts keep every retry self-contained,
-            # including after restart; a full-body refusal can then quarantine.
-            elided = False
         if pending and (any(entry[1] == key for entry in pending)
                         or not compatible_episodes([entry[2] for entry in pending], body)):
             flush(pending)
@@ -1259,7 +1266,7 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
                 spool.settle(delivery, "duplicate", activity=key, reason="activity already written")
                 tally("duplicate")
                 continue
-        pending.append((delivery, key, body, repo, elided, attempts))
+        pending.append((delivery, key, body, attempts))
         if not batching or len(pending) >= size:
             flush(pending)
             pending = []
