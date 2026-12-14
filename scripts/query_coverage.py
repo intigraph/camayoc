@@ -98,11 +98,12 @@ def ontology_terms() -> dict[str, set[str]]:
     out were to re-mint quipu's term in quipu's namespace or to not write the
     query. Neither is right. The reuse block in ontology/core.ttl is.
     """
-    text = ONTOLOGY.read_text()
+    # The loaded feedback shape set includes its own vocabulary declarations.
+    text = ONTOLOGY.read_text() + "\n" + (ROOT / "shapes/desire-path.shapes.ttl").read_text()
     terms: dict[str, set[str]] = {p: set() for p in GROUNDED_PREFIXES}
     for prefix in GROUNDED_PREFIXES:
         declared = re.findall(
-            rf"^{prefix}:(\w+)\s+a\s+(?:rdf:Property|rdfs:Class)", text, re.M
+            rf"^{prefix}:(\w+)\s+a\s+(?:rdf:Property|rdfs:Class|owl:DatatypeProperty)", text, re.M
         )
         reused = re.findall(rf"^{prefix}:(\w+)\s*\n\s+rdfs:isDefinedBy", text, re.M)
         terms[prefix] = set(declared) | set(reused)
