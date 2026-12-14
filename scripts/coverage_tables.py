@@ -595,3 +595,8 @@ SLICES["brief-release"] = {
     3: {"expressible": "An asserted receipt with the same command and argument digest supplies the original pin evidence and noOp marker; no named receipt query is installed."},
     4: {"expressible": "Receipt callOutcome and callRejectionReason distinguish malformed evidence from success; offline fixtures verify missing fields and malformed JSON, with no named query installed."},
 }
+
+SLICES["desire-path"] = {
+    1: {"query": "desire_proposals"},
+    2: {"query": "desire_proposals"},
+}
