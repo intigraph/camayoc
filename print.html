@@ -1296,6 +1296,81 @@ left A present and B absent. The POST control retained B after the same pair of
 pushes. The sibling producer group's scraped lines stayed byte-identical in
 both arms. Both probe groups were deleted and read back as absent. The PUT arm
 used <code>push()</code> with a password file and a username-only gateway URL.</p>
+<div style="break-before: page; page-break-before: always;"></div><h1 id="desire-path-feedback"><a class="header" href="#desire-path-feedback">Desire Path Feedback</a></h1>
+<p><a href="https://github.com/scbrown/desire-path">Desire Path</a> (<code>dp</code>) records failed
+and refused agent tool calls in a per-host SQLite store, <code>~/.dp/desires.db</code>.
+<code>scripts/dp-desires-to-quipu.py</code> groups those rows and lands them in Quipu.
+Cross-host reads can then rank gaps, for example a missing command, a
+rejected call or a request for wider access. Those gaps feed proposals for
+new commands or wider scope templates.</p>
+<p>The dp store stays the only feedback store. Quipu holds a projection of it:
+each host publishes its complete grouped state as one snapshot, and the next
+publication replaces it.</p>
+<h2 id="what-lands"><a class="header" href="#what-lands">What lands</a></h2>
+<p>One <code>aegis:DesireGroup</code> per host and per (category, tool, subject, rejection
+reason), validated by <code>shapes/desire-path.shapes.ttl</code>:</p>
+<div class="table-wrapper"><table><thead><tr><th>Property</th><th>Meaning</th></tr></thead><tbody>
+<tr><td><code>desireCategory</code></td><td><code>env-need</code>, <code>turn-pattern</code>, <code>argument-desire</code>, <code>correction</code>, <code>missing-command</code>, <code>rejected-call</code>, <code>access-request</code> or <code>uncategorized</code></td></tr>
+<tr><td><code>desireTool</code></td><td>The tool the agent called</td></tr>
+<tr><td><code>desireSubject</code></td><td>A structural key: missing command name, command shape, turn pattern, argument rule or requested scope</td></tr>
+<tr><td><code>rejectionReason</code></td><td>Why a <code>rejected-call</code> was refused; required for that category and refused for the others</td></tr>
+<tr><td><code>desireHost</code></td><td>The host whose dp store was read</td></tr>
+<tr><td><code>occurrenceCount</code>, <code>sessionCount</code></td><td>How many desires and how many distinct sessions</td></tr>
+<tr><td><code>firstSeen</code>, <code>lastSeen</code></td><td>The group's earliest and latest desire</td></tr>
+</tbody></table>
+</div>
+<p>The shape is closed. A group cannot carry tool input, an error body or a
+session ID, because those hold arbitrary command output and can hold secrets.
+The connector never emits them. A rejection reason is the refusing policy's
+own message, cut to one line of at most 512 characters. It comes from
+<code>metadata.rejection_reason</code>, or the first line of the error when that is
+absent.</p>
+<h2 id="categories"><a class="header" href="#categories">Categories</a></h2>
+<p>The connector takes dp's own <code>category</code> column. A producer that has not set
+one can mark a row with a metadata key instead:</p>
+<div class="table-wrapper"><table><thead><tr><th>Metadata key</th><th>Category</th><th>Subject</th></tr></thead><tbody>
+<tr><td><code>missing_command</code></td><td><code>missing-command</code></td><td>The command the agent expected, such as <code>st work item comments</code></td></tr>
+<tr><td><code>rejection_reason</code></td><td><code>rejected-call</code></td><td><code>command_shape</code>, or the command name</td></tr>
+<tr><td><code>requested_scope</code></td><td><code>access-request</code></td><td>The scope requested</td></tr>
+</tbody></table>
+</div>
+<p>Rows with no category are skipped unless <code>--include-uncategorized</code> is given.
+They are then grouped by tool alone. A dp category the connector does not
+model yet is skipped, so a newer dp cannot land values the shape would refuse.</p>
+<h2 id="publish-a-hosts-snapshot"><a class="header" href="#publish-a-hosts-snapshot">Publish a host's snapshot</a></h2>
+<p>The connector opens the dp store read-only.</p>
+<pre><code class="language-bash"># Review the Turtle first
+scripts/dp-desires-to-quipu.py --db ~/.dp/desires.db &gt; desires.ttl
+
+# Post it as this host's replacement snapshot
+scripts/dp-desires-to-quipu.py --post http://localhost:3030 --token-file ~/.quipu/token
+</code></pre>
+<p><code>--post</code> sends <code>POST /knot</code> with <code>replace_snapshot: true</code> and the stable key
+<code>desire-path:&lt;host&gt;</code>. Groups that have disappeared from this host's store are
+retracted in the same transaction, and other hosts' snapshots are untouched.
+<code>--knot-json</code> prints the same request body instead of sending it. The body
+carries the shape inline; pass <code>--no-inline-shapes</code> once the server loads it.</p>
+<h2 id="load-and-verify-before-switching-producers"><a class="header" href="#load-and-verify-before-switching-producers">Load and verify before switching producers</a></h2>
+<p>Both <code>scripts/bootstrap.sh</code> and <code>cy init</code> load the named shape set
+<code>camayoc-desire-path</code> and register <code>queries/desire_proposals.json</code>.
+For an existing store, have the deployment owner load those two resources
+through the same shapes and queries endpoints. Check the loaded shape set
+and run <code>desire_proposals</code> before and after the change on each served graph.
+Compare the rows and validate both host fixtures and a reasonless rejection
+against the loaded shape. Keep inline validation and the old resources in
+place until the fixtures pass, the rejection fails and the rows agree.
+Keep the same host key and run only one publisher per host.</p>
+<h2 id="rank-proposals"><a class="header" href="#rank-proposals">Rank proposals</a></h2>
+<p><code>desire_proposals</code> sums each group over hosts and ranks by sessions and occurrences.</p>
+<div class="table-wrapper"><table><thead><tr><th>Parameter</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
+<tr><td><code>category</code></td><td>empty (all)</td><td>Rank one category, such as <code>missing-command</code></td></tr>
+<tr><td><code>min_sessions</code></td><td><code>1</code></td><td>Smallest summed session count to report</td></tr>
+</tbody></table>
+</div>
+<p>A <code>missing-command</code> that recurs across sessions and hosts is a proposal for a
+new command. A recurring <code>rejected-call</code> or <code>access-request</code> with the same
+reason is a proposal for a wider scope template, or evidence that the refusal
+is working as intended.</p>
 <div style="break-before: page; page-break-before: always;"></div><h1 id="design-ingress--how-knowledge-earns-its-way-into-the-graph"><a class="header" href="#design-ingress--how-knowledge-earns-its-way-into-the-graph">Design: Ingress — how knowledge earns its way into the graph</a></h1>
 <blockquote>
 <p><strong>Implementation status (2026-08-07):</strong> 🟨 <strong>Core ingress gate built:</strong> WorkItem,
