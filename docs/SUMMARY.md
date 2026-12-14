@@ -12,6 +12,7 @@
 - [Why camayoc](why-camayoc.md)
 - [The stack](the-stack.md)
 - [Metrics](metrics.md)
+- [Desire Path feedback](desire-path-feedback.md)
 
 # How it works: design notes
 

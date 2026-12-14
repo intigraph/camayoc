@@ -1,0 +1,76 @@
+@prefix aegis: <http://aegis.gastown.local/ontology/> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+<http://aegis.gastown.local/ontology/desire-group-3dc19f34ed01c87af1c2c40e>
+    a aegis:DesireGroup ;
+    rdfs:label "access-request: mcp__quipu__quipu_knot quipu:write graph=urn:aegis:feedback" ;
+    aegis:desireCategory "access-request" ;
+    aegis:desireTool "mcp__quipu__quipu_knot" ;
+    aegis:desireSubject "quipu:write graph=urn:aegis:feedback" ;
+    aegis:desireHost "beta" ;
+    aegis:occurrenceCount "1"^^xsd:integer ;
+    aegis:sessionCount "1"^^xsd:integer ;
+    aegis:firstSeen "2026-12-07T10:00:00Z"^^xsd:dateTime ;
+    aegis:lastSeen "2026-12-07T10:00:00Z"^^xsd:dateTime .
+
+<http://aegis.gastown.local/ontology/desire-group-d52b1198fb8c4adf1f172d1b>
+    a aegis:DesireGroup ;
+    rdfs:label "argument-desire: Bash st-inbox-stdin" ;
+    aegis:desireCategory "argument-desire" ;
+    aegis:desireTool "Bash" ;
+    aegis:desireSubject "st-inbox-stdin" ;
+    aegis:desireHost "beta" ;
+    aegis:occurrenceCount "1"^^xsd:integer ;
+    aegis:sessionCount "1"^^xsd:integer ;
+    aegis:firstSeen "2026-12-09T10:00:00Z"^^xsd:dateTime ;
+    aegis:lastSeen "2026-12-09T10:00:00Z"^^xsd:dateTime .
+
+<http://aegis.gastown.local/ontology/desire-group-c39f5fa5000a618199614354>
+    a aegis:DesireGroup ;
+    rdfs:label "env-need: Bash cargo-nextest" ;
+    aegis:desireCategory "env-need" ;
+    aegis:desireTool "Bash" ;
+    aegis:desireSubject "cargo-nextest" ;
+    aegis:desireHost "beta" ;
+    aegis:occurrenceCount "2"^^xsd:integer ;
+    aegis:sessionCount "2"^^xsd:integer ;
+    aegis:firstSeen "2026-12-01T10:00:00Z"^^xsd:dateTime ;
+    aegis:lastSeen "2026-12-02T10:00:00Z"^^xsd:dateTime .
+
+<http://aegis.gastown.local/ontology/desire-group-876a9ef62c5553d1d258430f>
+    a aegis:DesireGroup ;
+    rdfs:label "missing-command: Bash st work item comments" ;
+    aegis:desireCategory "missing-command" ;
+    aegis:desireTool "Bash" ;
+    aegis:desireSubject "st work item comments" ;
+    aegis:desireHost "beta" ;
+    aegis:occurrenceCount "2"^^xsd:integer ;
+    aegis:sessionCount "2"^^xsd:integer ;
+    aegis:firstSeen "2026-12-03T10:00:00Z"^^xsd:dateTime ;
+    aegis:lastSeen "2026-12-04T10:00:00Z"^^xsd:dateTime .
+
+<http://aegis.gastown.local/ontology/desire-group-b5574b4ca1fccb7a080ce7bd>
+    a aegis:DesireGroup ;
+    rdfs:label "rejected-call: Bash gh:api" ;
+    aegis:desireCategory "rejected-call" ;
+    aegis:desireTool "Bash" ;
+    aegis:desireSubject "gh:api" ;
+    aegis:rejectionReason "refused: direct gh api is not available to jobs" ;
+    aegis:desireHost "beta" ;
+    aegis:occurrenceCount "2"^^xsd:integer ;
+    aegis:sessionCount "2"^^xsd:integer ;
+    aegis:firstSeen "2026-12-05T10:00:00Z"^^xsd:dateTime ;
+    aegis:lastSeen "2026-12-06T10:00:00Z"^^xsd:dateTime .
+
+<http://aegis.gastown.local/ontology/desire-group-25f689c0d46c866c8a0c81d9>
+    a aegis:DesireGroup ;
+    rdfs:label "turn-pattern: Read Read -> Grep -> Read" ;
+    aegis:desireCategory "turn-pattern" ;
+    aegis:desireTool "Read" ;
+    aegis:desireSubject "Read -> Grep -> Read" ;
+    aegis:desireHost "beta" ;
+    aegis:occurrenceCount "1"^^xsd:integer ;
+    aegis:sessionCount "3"^^xsd:integer ;
+    aegis:firstSeen "2026-12-08T10:00:00Z"^^xsd:dateTime ;
+    aegis:lastSeen "2026-12-08T10:00:00Z"^^xsd:dateTime .

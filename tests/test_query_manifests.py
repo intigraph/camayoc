@@ -17,7 +17,7 @@ class StoredQueryManifestTests(unittest.TestCase):
                 params = manifest.get("params", [])
                 self.assertTrue(all(isinstance(param, dict) for param in params))
                 for param in params:
-                    self.assertIn(param["type"], {"iri", "text"})
+                    self.assertIn(param["type"], {"iri", "text", "int"})
                     self.assertTrue(param["description"])
                     if param["required"] is True:
                         self.assertEqual({"name", "type", "required", "description"}, set(param))
@@ -27,6 +27,8 @@ class StoredQueryManifestTests(unittest.TestCase):
                         self.assertIs(param["required"], False)
                         self.assertEqual({"name", "type", "required", "default", "description"}, set(param))
                         self.assertIsInstance(param["default"], str)
+                        if param["type"] == "int":
+                            self.assertRegex(param["default"], r"^-?[0-9]+$")
 
                 declared = {param["name"] for param in params}
                 referenced = set(re.findall(r"\{([A-Za-z][A-Za-z0-9_]*)\}", manifest["template"]))

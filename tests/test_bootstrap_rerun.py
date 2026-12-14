@@ -112,6 +112,39 @@ class BootstrapRerunTest(unittest.TestCase):
             self.assertEqual(response.status, 200)
             self.assertIn("camayoc-core", response.read().decode())
 
+    def test_desire_snapshots_use_loaded_shape_and_query(self):
+        boot = self.bootstrap()
+        self.assertEqual(boot.returncode, 0, boot.stdout + boot.stderr)
+
+        def post(endpoint, body):
+            request = urllib.request.Request(
+                self.server + endpoint, data=json.dumps(body).encode(),
+                headers={"Content-Type": "application/json",
+                         "Authorization": "Bearer " + self.env["QUIPU_AUTH_TOKEN"]},
+            )
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return json.load(response)
+
+        fixtures = ROOT / "tests/fixtures/desire-path"
+        for host in ("alpha", "beta"):
+            body = {"turtle": (fixtures / f"groups-{host}.ttl").read_text(),
+                    "replace_snapshot": True, "snapshot": f"desire-path:{host}",
+                    "source": "desire-path"}
+            result = post("/knot", body)
+            self.assertIs(result.get("conforms"), True, result)
+
+        # A refused replacement must leave the previous host snapshot intact.
+        body["turtle"] = body["turtle"].replace(
+            'desireCategory "missing-command"', 'desireCategory "rejected-call"')
+        refusal = post("/knot", body)
+        self.assertIs(refusal.get("conforms"), False, refusal)
+        self.assertIn("OrConstraintComponent", str(refusal["issues"]))
+        result = post("/ask", {"name": "desire_proposals", "params": {}})
+        self.assertEqual(result["count"], 6, result)
+        self.assertEqual([row["sessionTotal"] for row in result["rows"]], [6, 4, 4, 4, 2, 2])
+        frequent = post("/ask", {"name": "desire_proposals", "params": {"min_sessions": "4"}})
+        self.assertEqual(frequent["rows"], result["rows"][:4])
+
     def test_bootstrapped_store_accepts_tracker_and_unanchored_observation_debt(self):
         sys.path.insert(0, str(ROOT / "scripts"))
         from ingest_work_items import BASE_NS, episode_for
@@ -120,6 +153,7 @@ class BootstrapRerunTest(unittest.TestCase):
         self.assertEqual(boot.returncode, 0, boot.stdout + boot.stderr)
         # The debt shape is its own set (aegis-g51c C10), never part of core.
         self.assertIn("shapes: loaded (camayoc-observation-debt)", boot.stdout)
+        self.assertIn("shapes: loaded (camayoc-desire-path)", boot.stdout)
 
         def post(body, endpoint="/episode"):
             request = urllib.request.Request(

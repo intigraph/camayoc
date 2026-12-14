@@ -1,0 +1,22 @@
+{
+  "action": "load",
+  "name": "desire_proposals",
+  "description": "Desire Path groups summed across hosts and ranked by sessions, then occurrences: candidates for a new command or a wider scope template. Optionally for one category, and only groups seen in at least a minimum number of sessions.",
+  "template": "PREFIX aegis: <http://aegis.gastown.local/ontology/>\nSELECT ?category ?tool ?subject ?reason (COUNT(DISTINCT ?host) AS ?hosts) (SUM(?count) AS ?occurrences) (SUM(?sessions) AS ?sessionTotal) (MAX(?last) AS ?lastSeen) WHERE {\n  ?group a aegis:DesireGroup ;\n    aegis:desireCategory ?category ;\n    aegis:desireTool ?tool ;\n    aegis:desireSubject ?subject ;\n    aegis:desireHost ?host ;\n    aegis:occurrenceCount ?count ;\n    aegis:sessionCount ?sessions ;\n    aegis:lastSeen ?last .\n  OPTIONAL { ?group aegis:rejectionReason ?groupReason }\n  BIND (COALESCE(?groupReason, '') AS ?reason)\n  FILTER ('{category}' = '' || ?category = '{category}')\n}\nGROUP BY ?category ?tool ?subject ?reason\nHAVING (SUM(?sessions) >= {min_sessions})\nORDER BY DESC(?sessionTotal) DESC(?occurrences) ?category ?tool ?subject ?reason",
+  "params": [
+    {
+      "name": "category",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "description": "Desire category to rank, such as missing-command, rejected-call or access-request; empty for every category."
+    },
+    {
+      "name": "min_sessions",
+      "type": "int",
+      "required": false,
+      "default": "1",
+      "description": "Smallest summed session count a proposal needs."
+    }
+  ]
+}
