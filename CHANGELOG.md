@@ -2,6 +2,10 @@
 
 ## 0.1.14 — preparation
 
+- macOS desktop bundles are Developer ID signed with the hardened runtime,
+  notarized and Gatekeeper-checked in release CI when signing credentials are
+  configured. Without credentials they stay ad-hoc signed and the release notes
+  say so. `SHA256SUMS` now lists the `.mcpb` bundles.
 - Directive work-item links align with operator capture: `cy` writes
   `quechua:aboutWorkItem` alongside `aegis:trackedBy`, and the overdue
   traceability read accepts both (#369).

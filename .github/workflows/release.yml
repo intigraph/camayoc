@@ -47,6 +47,7 @@ jobs:
     uses: ./.github/workflows/desktop-bundle.yml
     with:
       revision: ${{ needs.preparation.outputs.revision }}
+    secrets: inherit
   publish:
     needs: [preparation, verify, desktop]
     runs-on: ubuntu-latest
@@ -83,7 +84,13 @@ jobs:
           python3 -c 'import json; p=json.load(open("source.json")); print("Source bundle from revision " + p["source_revision"] + ". The dependency-free Python CLI wheel is also attached.")' > notes.txt
           wheel=$(python3 -c 'import json; print(json.load(open("source.json"))["wheel"]["artifact"])')
           python3 -c 'import hashlib,json,sys; p=json.load(open("source.json")); w=p["wheel"]; assert w["artifact"] == "camayoc-" + p["version"] + "-py3-none-any.whl"; assert hashlib.sha256(open(w["artifact"],"rb").read()).hexdigest() == w["sha256"]'
+          # One checksum manifest for every asset: the verified per-platform
+          # bundle digests join the source and wheel digests.
+          cat desktop-arm64.sha256 desktop-x64.sha256 desktop-windows-x64.sha256 | tr -d '\r' >> SHA256SUMS
+          sha256sum -c SHA256SUMS
+          test "$(grep -c '\.mcpb$' SHA256SUMS)" = 3
           echo 'Includes native macOS arm64, macOS x64 and Windows x64 Claude Desktop memory extensions. See docs/desktop-extension.md for installation and the manual Gatekeeper check.' >> notes.txt
+          python3 -c 'import json,sys; m={json.load(open(f))["signing"] for f in sys.argv[1:]}; assert m <= {"developer-id","ad-hoc"}, m; print("The macOS extensions are Developer ID signed and notarized." if m == {"developer-id"} else "The macOS extensions are ad-hoc signed and not notarized: macOS will say the developer cannot be verified. Allow it once in System Settings > Privacy & Security > Open Anyway.")' desktop-arm64.signing.json desktop-x64.signing.json >> notes.txt
           gh release create "$RELEASE_TAG" "camayoc-${RELEASE_TAG}.tar.gz" "$wheel" *.mcpb desktop-*.sha256 SHA256SUMS source.json --verify-tag --title "Camayoc $RELEASE_TAG" --notes-file notes.txt
 
   repository-pendant:

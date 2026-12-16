@@ -5,6 +5,8 @@ on:
     paths:
       - 'camayoc_cli/**'
       - 'scripts/*desktop_bundle.py'
+      - 'scripts/macos_sign_desktop.py'
+      - 'scripts/macos-desktop.entitlements'
       - '.github/workflows/desktop-bundle.yml'
       - '.github/workflows/release.yml'
       - 'pyproject.toml'
@@ -13,6 +15,19 @@ on:
       revision:
         required: true
         type: string
+    secrets:
+      MACOS_DEVELOPER_ID_P12:
+        required: false
+      MACOS_DEVELOPER_ID_P12_PASSWORD:
+        required: false
+      MACOS_DEVELOPER_ID_IDENTITY:
+        required: false
+      APPLE_NOTARY_KEY:
+        required: false
+      APPLE_NOTARY_KEY_ID:
+        required: false
+      APPLE_NOTARY_ISSUER:
+        required: false
 
 permissions:
   contents: read
@@ -72,6 +87,43 @@ jobs:
           fi
           lipo dist/cy/cy -verify_arch "$native_arch"
           lipo native/quipu-server -verify_arch "$native_arch"
+      - name: Decide Developer ID signing
+        id: signing
+        env:
+          MACOS_DEVELOPER_ID_P12: ${{ secrets.MACOS_DEVELOPER_ID_P12 }}
+          MACOS_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_P12_PASSWORD }}
+          MACOS_DEVELOPER_ID_IDENTITY: ${{ secrets.MACOS_DEVELOPER_ID_IDENTITY }}
+          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
+          REQUIRE_MACOS_NOTARIZATION: ${{ github.event_name != 'pull_request' && vars.REQUIRE_MACOS_NOTARIZATION || 'false' }}
+        run: |
+          set -euo pipefail
+          mode=$(python scripts/macos_sign_desktop.py mode)
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          if [ "$mode" = ad-hoc ]; then
+            echo "::warning::No Developer ID credentials: this macOS bundle is ad-hoc signed and not notarized; Gatekeeper will prompt."
+          fi
+      - name: Sign frozen cy and native store with Developer ID
+        if: steps.signing.outputs.mode == 'developer-id'
+        env:
+          MACOS_DEVELOPER_ID_P12: ${{ secrets.MACOS_DEVELOPER_ID_P12 }}
+          MACOS_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_P12_PASSWORD }}
+          MACOS_DEVELOPER_ID_IDENTITY: ${{ secrets.MACOS_DEVELOPER_ID_IDENTITY }}
+        run: |
+          set -euo pipefail
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password=$(openssl rand -hex 24)
+          echo "$MACOS_DEVELOPER_ID_P12" | base64 --decode > "$RUNNER_TEMP/developer-id.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/developer-id.p12" -k "$keychain" -P "$MACOS_DEVELOPER_ID_P12_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/developer-id.p12"
+          security set-key-partition-list -S apple-tool:,apple: -k "$keychain_password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          python scripts/macos_sign_desktop.py sign dist/cy native/quipu-server \
+            --executable dist/cy/cy --entitlements scripts/macos-desktop.entitlements
       - name: Validate, pack and prove manifest launch in clean HOME
         env:
           ARCH: ${{ matrix.arch }}
@@ -79,14 +131,37 @@ jobs:
           set -euo pipefail
           python scripts/build_desktop_bundle.py --cy-dir dist/cy --quipu-server native/quipu-server --arch "$ARCH" --output bundles
           python scripts/smoke_desktop_bundle.py bundles/*.mcpb
+      - name: Notarize and prove Gatekeeper acceptance of the unpacked bundle
+        if: steps.signing.outputs.mode == 'developer-id'
+        env:
+          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
+        run: |
+          set -euo pipefail
+          echo "$APPLE_NOTARY_KEY" | base64 --decode > "$RUNNER_TEMP/notary.p8"
+          python scripts/macos_sign_desktop.py notarize bundles/*.mcpb --key "$RUNNER_TEMP/notary.p8"
+          rm -f "$RUNNER_TEMP/notary.p8"
+          python scripts/macos_sign_desktop.py verify bundles/*.mcpb
+      - name: Record checksum and signing state
+        env:
+          ARCH: ${{ matrix.arch }}
+          MODE: ${{ steps.signing.outputs.mode }}
+        run: |
+          set -euo pipefail
           cd bundles
           shasum -a 256 *.mcpb > "desktop-${ARCH}.sha256"
+          python -c 'import json,sys; print(json.dumps({"arch": sys.argv[1], "signing": sys.argv[2]}))' "$ARCH" "$MODE" > "desktop-${ARCH}.signing.json"
+      - name: Remove signing keychain
+        if: always() && steps.signing.outputs.mode == 'developer-id'
+        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-${{ matrix.arch }}
           path: |
             bundles/*.mcpb
             bundles/*.sha256
+            bundles/*.signing.json
           if-no-files-found: error
 
   windows-bundle:

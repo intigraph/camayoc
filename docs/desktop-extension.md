@@ -37,7 +37,32 @@ refusal of an external interface command, and recall after a complete restart.
 Release publication depends on both native proofs and attaches both bundles and
 their checksums alongside the existing source and wheel artifacts.
 
-The binaries are not Developer ID signed or notarized by this workflow.
+### Developer ID signing and notarization
+
+With Developer ID credentials configured, the macOS job signs every Mach-O file
+in the frozen `cy`, its embedded Python framework and `quipu-server` with the
+hardened runtime and a secure timestamp, before packing. After the smoke proof
+it submits the packed bundle to Apple's notary service and requires `Accepted`.
+It then unpacks the bundle with `ditto` and requires each binary to pass
+`codesign --verify --strict` with a Developer ID authority, a timestamp and the
+hardened runtime. `spctl` must report `source=Notarized Developer ID` for
+`server/cy` and `server/quipu-server`. A bare binary cannot hold a stapled
+ticket, so Gatekeeper checks notarization online at first launch.
+
+The job reads six repository secrets: `MACOS_DEVELOPER_ID_P12` (base64
+Developer ID Application certificate and key), `MACOS_DEVELOPER_ID_P12_PASSWORD`,
+`MACOS_DEVELOPER_ID_IDENTITY` (the certificate's common name),
+`APPLE_NOTARY_KEY` (base64 App Store Connect API `.p8` key), `APPLE_NOTARY_KEY_ID`
+and `APPLE_NOTARY_ISSUER`. If only some are set, the job refuses. If none are set,
+the bundle stays ad-hoc signed. The job warns, and the release notes tell
+the user to expect a Gatekeeper prompt and allow it once in System Settings >
+Privacy & Security > Open Anyway. After the credentials are in place, set the
+repository variable `REQUIRE_MACOS_NOTARIZATION=true`. Releases then refuse to
+build an ad-hoc macOS bundle. Pull requests never require signing.
+
+The release's `SHA256SUMS` lists every `.mcpb` bundle alongside the source
+archive and wheel. The per-platform `desktop-*.sha256` receipts remain.
+
 CI cannot establish Claude Desktop installation or Gatekeeper behavior on a
 downloaded, quarantined bundle. Before declaring desktop acceptance complete,
 Stiwi must double-click the downloaded artifact on his Mac, record and recall
