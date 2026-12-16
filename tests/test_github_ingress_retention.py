@@ -44,6 +44,20 @@ class RetentionTests(unittest.TestCase):
         self.assertEqual(0, spool.purge(30, 20 * DAY))
         self.assertEqual(1, spool.purge(30, 30 * DAY + 1))
 
+    def test_purge_is_index_bounded_on_existing_spools(self):
+        """An old spool without the index gains it on open; purge never scans."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / 'spool.db')
+            spool = gi.Spool(path)
+            spool.conn.execute('DROP INDEX deliveries_received')
+            spool.conn.close()
+            spool = gi.Spool(path)
+            plan = ' '.join(row[-1] for row in spool.conn.execute(
+                'EXPLAIN QUERY PLAN ' + gi.PURGE_SQL, (0,)).fetchall())
+            spool.conn.close()
+        self.assertIn('deliveries_received', plan)
+        self.assertNotRegex(plan, r'SCAN deliveries(?! USING)')
+
     def test_spool_metric_counts_zero_and_refusal_and_records_freshness(self):
         spool = gi.Spool(':memory:')
         with tempfile.TemporaryDirectory() as tmp:

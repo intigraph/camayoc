@@ -560,6 +560,9 @@ CREATE TABLE IF NOT EXISTS deliveries (
   received_at REAL NOT NULL, state TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
   next_at REAL NOT NULL DEFAULT 0, activity TEXT, reason TEXT);
 CREATE INDEX IF NOT EXISTS deliveries_due ON deliveries (state, next_at);
+-- Retention purge runs every drain pass; without this index it scanned the
+-- whole table, bodies included, each time. Existing spools build it on open.
+CREATE INDEX IF NOT EXISTS deliveries_received ON deliveries (received_at);
 CREATE TABLE IF NOT EXISTS activities (key TEXT PRIMARY KEY, delivery TEXT NOT NULL, written_at REAL NOT NULL);
 -- Only the verified webhook receiver inserts here, never poll/replay hydration.
 CREATE TABLE IF NOT EXISTS recruitment_events (
@@ -577,6 +580,9 @@ CREATE TABLE IF NOT EXISTS pr_observations (repo TEXT NOT NULL, node_id TEXT NOT
 -- its metadata is asserted once per change instead of once per delivery.
 CREATE TABLE IF NOT EXISTS repo_assertions (node TEXT PRIMARY KEY, digest TEXT NOT NULL);
 """
+
+# Range-bounded by deliveries_received: a pass reads only expired rows.
+PURGE_SQL = "DELETE FROM deliveries WHERE state NOT IN ('pending','hydrate') AND received_at<?"
 
 
 def _secure_spool_file(path: str, mode: int, group_shared: bool) -> None:
@@ -840,8 +846,7 @@ class Spool:
 
     def purge(self, retain_days: float, now: float) -> int:
         with self.lock:
-            cur = self.conn.execute("DELETE FROM deliveries WHERE state NOT IN ('pending','hydrate') AND received_at<?",
-                                    (now - max(RETAIN_DAYS, retain_days) * 86400,))
+            cur = self.conn.execute(PURGE_SQL, (now - max(RETAIN_DAYS, retain_days) * 86400,))
         return cur.rowcount
 
     # poller state
