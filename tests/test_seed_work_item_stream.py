@@ -5,7 +5,7 @@ import sys
 import threading
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 
@@ -42,6 +42,7 @@ class PersistentDriver(Tick):
         receipts, subscriptions = [], []
         now = [base]
         class Subscription:
+            source_probed = False
             connected = True
             errors = 0
             paused = False
@@ -207,7 +208,7 @@ class PersistentDriver(Tick):
 class FullCustodyDriver(PersistentDriver):
     """Review P2: the real driver loop and real retain_one at full custody."""
 
-    def run_real(self, times, verified=True):
+    def run_real(self, times, verified=True, *, quiet=False):
         """Drive run() with the real Subscription.retain_one; one turn per time."""
         offered, receipts = [], []
         now = [times[0]]
@@ -222,14 +223,19 @@ class FullCustodyDriver(PersistentDriver):
                 self.stop = threading.Event()
                 self.turns, self.closed = 0, False
                 self.done = threading.Event()
-                self.pending.put((cursor + 1, wide_transaction(cursor + 1, [subject('-next')]), self.done))
+                self.server, self.graph = server, graph
+                self.headers, self.identity = headers, identity
+                if not quiet:
+                    self.pending.put((cursor + 1, wide_transaction(cursor + 1, [subject('-next')]), self.done))
                 offered.append(self)
             def retain_one(self, journal, timeout=1):
                 if self.turns == len(times):
                     raise KeyboardInterrupt
                 now[0] = times[self.turns]
                 self.turns += 1
-                return super().retain_one(journal, timeout)
+                if quiet and self.turns == len(times):
+                    self.connected, self.errors = False, 1
+                return super().retain_one(journal, 0 if quiet else timeout)
             def close(self):
                 self.closed = True
                 super().close()
@@ -253,6 +259,52 @@ class FullCustodyDriver(PersistentDriver):
         self.assertEqual(len(offered), 1)
         self.assertTrue(offered[0].closed)
         return offered[0], receipts
+
+    def test_disconnect_publishes_unknown_while_idle_probe_is_pending(self):
+        release = threading.Event()
+        def delayed(request, **kwargs):
+            if not release.wait(5):
+                raise TimeoutError
+            raise OSError
+
+        try:
+            with patch('urllib.request.urlopen', side_effect=delayed) as get:
+                sub, receipts = self.run_real([1000, 1060], verified=False, quiet=True)
+            get.assert_called_once()
+            self.assertTrue(sub.probe_thread.is_alive())
+            self.assertEqual(receipts[-1]['stream_connected'], 0)
+            self.assertEqual(receipts[-1]['status'], 'UNKNOWN')
+            self.assertEqual(receipts[-1]['feed_error'], 'StreamUnverified')
+        finally:
+            release.set()
+
+    def test_upgrade_from_legacy_receipt_exports_fifteen_quiet_minutes_then_disconnect(self):
+        self.path.with_suffix('.receipt.json').write_text(json.dumps(
+            dict(attempted_at=940, stream_source_verified=1)))
+        proof = dict(source=json.loads(self.identity.read_text()), capture='old_and_new_values',
+                     since=10, next_tx=10, watermark_tx=999, records=[])
+        def respond(request, **kwargs):
+            response = io.BytesIO(json.dumps(proof).encode())
+            response.status = 200
+            response.geturl = request.get_full_url
+            response.headers = Mock()
+            response.headers.get_content_type.return_value = 'application/json'
+            return response
+        times = range(1000, 1961, 60)
+        with patch('urllib.request.urlopen', side_effect=respond) as get:
+            sub, receipts = self.run_real(times, verified=False, quiet=True)
+        get.assert_called_once()
+        self.assertEqual(sub.cursor, 10)
+        self.assertEqual(len(receipts), 17)
+        self.assertTrue(all(r['stream_source_probed'] == 1 for r in receipts[:-1]))
+        self.assertEqual(receipts[-1]['feed_error'], 'StreamUnverified')
+        args = SimpleNamespace(publish_status=True, actor='fixture')
+        with (patch.object(driver.driver.camayoc_metrics, 'push', return_value=(True, '')) as push,
+              patch('builtins.print')):
+            for when, receipt in zip(times, receipts):
+                driver.driver.publish_native_receipt(args, receipt, when, None, 'urn:board')
+                expected = 2 if when == times[-1] else 0
+                self.assertIn(f'camayoc_workitem_ingress_exit_status {expected}\n', push.call_args.args[1])
 
     def ids(self):
         return [row[0] for row in self.j.db.execute('SELECT id FROM pending')]

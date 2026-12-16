@@ -5,6 +5,7 @@ identity. This transport never bootstraps, resets, polls, or projects RDF.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import queue
 import threading
@@ -108,9 +109,52 @@ class Subscription:
         """Verified only by the carried prior state, not by a frame here."""
         return self.carried and not self.observed and self.connected and self.errors == 0
 
+    probe_thread = None
+    proof_cursor = None
+
+    def _verify_idle_start(self):
+        """Ask once for an empty page at our cursor, never consume it as data."""
+        if self.probe_thread is not None or self.errors or not self.connected or self.source_verified:
+            return
+        # Socket timeouts bound individual reads only. Give a fast proof a
+        # chance before the first receipt, but never wait again on a slow GET.
+        self.probe_thread = threading.Thread(target=self._probe, args=(self.cursor,), daemon=True)
+        self.probe_thread.start()
+        self.probe_thread.join(timeout=1)
+
+    def _probe(self, cursor):
+        query = urllib.parse.urlencode(dict(since=cursor, graph=self.graph, limit=1,
+                                            capture='old_and_new_values'))
+        request = urllib.request.Request(self.server + '/changes?' + query)
+        for name, value in self.headers.items():
+            request.add_unredirected_header(name, value)
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:
+                if (response.status != 200 or response.geturl() != request.full_url
+                        or response.headers.get_content_type() != 'application/json'):
+                    return
+                raw = response.read(custody.FEED_MAX_BYTES + 1)
+            if len(raw) > custody.FEED_MAX_BYTES:
+                return
+            page = admitted_page(json.loads(raw), self.identity)
+            if (page['records'] == [] and page.get('truncated', False) is False
+                    and custody.integer(page.get('since')) == cursor
+                    and custody.integer(page.get('next_tx')) == cursor
+                    and cursor <= custody.integer(page.get('watermark_tx')) <= change_frames.MAX_CURSOR):
+                self.proof_cursor = cursor
+        except (OSError, http.client.HTTPException, ValueError, RecursionError):
+            # The stream can still prove itself with a transaction.
+            return
+
+    @property
+    def source_probed(self):
+        # A disconnect during the GET also invalidates its result.
+        return (self.proof_cursor == self.cursor and self.connected and not self.observed
+                and self.errors == 0 and not self.stop.is_set())
+
     @property
     def source_verified(self):
-        return self.connected and (self.observed or self.source_carried)
+        return self.connected and (self.observed or self.source_carried or self.source_probed)
 
     # A complete transaction that did not fit pending custody. While it is held
     # the reader stays blocked on its acknowledgement, so no later transaction
@@ -136,6 +180,7 @@ class Subscription:
             try:
                 stream_id, page, done = self.pending.get(timeout=timeout)
             except queue.Empty:
+                self._verify_idle_start()
                 return False
         release = True
         try:
