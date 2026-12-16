@@ -1,0 +1,10 @@
+=== RUN   TestIssuerProbeFunnel
+    funnel_probe_test.go:66: discovery status=200 registration_endpoint=<nil> client_id_metadata_document_supported=<nil> token_endpoint_auth_methods_supported=[client_secret_post client_secret_basic] code_challenge_methods_supported=[plain S256] scopes_supported=[openid email profile offline_access]
+    funnel_probe_test.go:80: control (tailnet) discovery status=200 registration_endpoint=https://idp.example.ts.net/register
+    funnel_probe_test.go:84: register status=401 body=Error 401: access_denied - not available over funnel
+    funnel_probe_test.go:96: authorize status=401 body=Error 401: access_denied - not allowed over funnel
+    funnel_probe_test.go:107: token status=400 body=Error 400: invalid_grant - code not found
+    funnel_probe_test.go:111: introspect status=200 body={"active":false}
+--- PASS: TestIssuerProbeFunnel (0.00s)
+PASS
+ok  github.com/tailscale/tsidp/server
