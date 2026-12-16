@@ -5,7 +5,7 @@ from pathlib import Path
 import unittest
 
 from pyshacl import validate
-from rdflib import Graph, Literal, Namespace, RDF, SH, XSD
+from rdflib import Graph, Literal, Namespace, PROV, RDF, RDFS, SH, XSD
 
 ROOT = Path(__file__).resolve().parents[1]
 PACK = ROOT / 'packs/jobs'
@@ -36,6 +36,30 @@ class JobsPack(unittest.TestCase):
                          manifest['sources']['quechua']['sha256'])
         for path in manifest['data'] + manifest['shapes'] + manifest['queries'] + [manifest['competency']]:
             self.assertTrue((PACK / path).is_file(), path)
+
+    def test_shared_shapes_admit_every_carried_class(self):
+        # A governed receiver admits an rdf:type only when a loaded shape set
+        # names it via sh:targetClass or rdfs:subClassOf; one unnamed class
+        # quarantines the whole repository share. prov:Plan is named by the
+        # engine ontology (AgentType rdfs:subClassOf prov:Plan), not this pack.
+        manifest = json.loads((PACK / 'manifest.json').read_text())
+        engine = {PROV.Plan}
+
+        def unadmitted(shape_paths):
+            named = set(engine)
+            for path in shape_paths:
+                graph = Graph().parse(PACK / path)
+                named |= set(graph.objects(None, SH.targetClass))
+                named |= set(graph.objects(None, RDFS.subClassOf))
+            return set(self.data.objects(None, RDF.type)) - named
+
+        self.assertEqual(unadmitted(manifest['shapes']), set())
+        # The control must be able to fail: vendored shapes alone leave the
+        # profile and verdict nodes unadmitted, as the receiver reported.
+        self.assertEqual(unadmitted(['vendor/recruitment-shapes.ttl']), {SH.NodeShape})
+        profiles = Graph().parse(PACK / 'profile-shapes.ttl')
+        self.assertTrue(validate(self.data, shacl_graph=profiles)[0])
+        self.assertGreaterEqual(len(set(self.data.subjects(RDF.type, SH.NodeShape))), 4)
 
     def test_every_agent_validates_with_current_bounds(self):
         self.assertEqual(set(self.data.subjects(RDF.type, A.AgentType)),
