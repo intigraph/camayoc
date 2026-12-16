@@ -17,6 +17,15 @@ from test_seed_change_stream import fill_to_capacity, subject, wide_transaction
 from test_seed_work_item_sync import Tick
 
 
+def start_sample(server_start):
+    """The receiving server's process start; None stands for an unproved sample."""
+    def sample(get):
+        if server_start is None:
+            raise custody.CustodyUnknown('receiving process start unproved')
+        return server_start
+    return sample
+
+
 class PersistentDriver(Tick):
     def setUp(self):
         super().setUp()
@@ -29,24 +38,28 @@ class PersistentDriver(Tick):
         self.identity = Path(self.tmp.name) / 'identity.json'
         self.identity.write_text(json.dumps({'store_id': 'fixture', 'log_epoch': 'one'}))
 
-    def run_driver(self, verified):
+    def run_driver(self, verified, *, base=1000, server_start=500.0):
         receipts, subscriptions = [], []
-        now = [1000]
+        now = [base]
         class Subscription:
             connected = True
-            source_verified = verified
             errors = 0
             paused = False
             paused_seconds = 0
             closed = False
             turns = 0
-            def __init__(self, *args):
+            def __init__(self, *args, carried=False):
+                # A quiet board: no frame ever arrives, so only a carried
+                # prior verification can make this connection verified.
+                self.carried = carried
+                self.source_verified = verified or carried
+                self.source_carried = carried and not verified
                 subscriptions.append(self)
             def retain_one(self, journal):
                 self.turns += 1
                 if self.turns == 4:
                     raise KeyboardInterrupt
-                now[0] = [1000, 1001, 1061][self.turns - 1]
+                now[0] = base + [0, 1, 61][self.turns - 1]
                 return False
             def close(self):
                 self.closed = True
@@ -60,6 +73,7 @@ class PersistentDriver(Tick):
                            side_effect=lambda endpoint, body, **kwargs: self.post(endpoint, body)),
               patch.object(driver.planes, 'plane_for', return_value='urn:private:knowledge'),
               patch.object(driver.seed_change_stream, 'Subscription', Subscription),
+              patch.object(driver.sync, 'receiving_process_start', side_effect=start_sample(server_start)),
               patch.object(driver.time, 'time', side_effect=lambda: now[0]),
               patch.object(driver.driver, 'publish_native_receipt',
                            side_effect=lambda args, receipt, *rest: receipts.append(dict(receipt)) or 0)):
@@ -67,6 +81,7 @@ class PersistentDriver(Tick):
                 driver.run(args)
         self.assertEqual(len(subscriptions), 1)
         self.assertTrue(subscriptions[0].closed)
+        self.carried = subscriptions[0].carried
         return receipts
 
     def test_unverified_stream_with_inconsistent_custody_reports_unknown_count(self):
@@ -95,6 +110,52 @@ class PersistentDriver(Tick):
         self.assertIsNotNone(self.j.next())
         saved = json.loads(self.path.with_suffix('.receipt.json').read_text())
         self.assertIsNone(saved['last_success_at'])
+
+    def test_planned_restart_on_quiet_board_stays_verified_on_same_server(self):
+        # The first process verified the source; the restart sees no frame.
+        first = self.run_driver(True)
+        self.assertEqual(first[-1]['stream_server_start'], 500.0)
+        self.assertEqual(first[-1]['stream_source_carried'], 0)
+        receipts = self.run_driver(False, base=1100)
+        self.assertTrue(self.carried)
+        for receipt in receipts:
+            self.assertEqual(receipt['status'], 'OK', receipt)
+            self.assertNotIn('feed_error', receipt)
+            self.assertEqual((receipt['stream_source_verified'], receipt['stream_source_carried']), (1, 1))
+        # A carried restart can carry again while the same server runs.
+        self.run_driver(False, base=1200)
+        self.assertTrue(self.carried)
+
+    def test_restart_carries_nothing_from_another_server_or_unproved_sample(self):
+        for server_start, base in ((501.0, 1100), (None, 1100), (500.0, 1061 + driver.CARRY_SECONDS + 1)):
+            with self.subTest(server_start=server_start, base=base):
+                self.path.with_suffix('.receipt.json').unlink(missing_ok=True)
+                self.run_driver(True)
+                receipts = self.run_driver(False, base=base, server_start=server_start)
+                self.assertFalse(self.carried)
+                self.assertTrue(all(r['status'] == 'UNKNOWN' and r['feed_error'] == 'StreamUnverified'
+                                    for r in receipts), receipts)
+
+    def test_unverified_prior_receipt_is_never_carried(self):
+        self.run_driver(False)
+        receipts = self.run_driver(False, base=1100)
+        self.assertFalse(self.carried)
+        self.assertTrue(all(r['feed_error'] == 'StreamUnverified' for r in receipts))
+
+    def test_carried_verification_requires_every_binding(self):
+        good = {'attempted_at': 1000, 'stream_source_verified': 1, 'stream_server_start': 500.0}
+        self.assertTrue(driver.carried_verification(good, 500.0, 1010))
+        for previous, start, now in (
+                (None, 500.0, 1010),
+                ({**good, 'stream_source_verified': 0}, 500.0, 1010),
+                ({k: v for k, v in good.items() if k != 'stream_server_start'}, 500.0, 1010),
+                ({**good, 'stream_server_start': None}, None, 1010),
+                ({**good, 'stream_server_start': 500}, 500.0, 1010),
+                (good, 499.0, 1010),
+                (good, 500.0, 999),
+                (good, 500.0, 1000 + driver.CARRY_SECONDS + 1)):
+            with self.subTest(previous=previous, start=start, now=now):
+                self.assertFalse(driver.carried_verification(previous, start, now))
 
     def test_missing_custody_is_not_initialized(self):
         missing = Path(self.tmp.name) / 'missing.sqlite3'
@@ -152,11 +213,11 @@ class FullCustodyDriver(PersistentDriver):
         now = [times[0]]
         test = self
         class Delivering(seed_change_stream.Subscription):
-            def __init__(self, server, graph, cursor, identity, headers):
+            def __init__(self, server, graph, cursor, identity, headers, carried=False):
                 # No thread: the fixture plays the transport. A restarted
                 # subscription is redelivered the first unretained transaction.
                 self.cursor, self.connected, self.errors = cursor, True, 0
-                self.source_verified = verified
+                self.observed, self.carried = verified, False
                 self.pending = queue.Queue(maxsize=1)
                 self.stop = threading.Event()
                 self.turns, self.closed = 0, False
@@ -182,6 +243,7 @@ class FullCustodyDriver(PersistentDriver):
                            side_effect=lambda endpoint, body, **kwargs: test.post(endpoint, body)),
               patch.object(driver.planes, 'plane_for', return_value='urn:private:knowledge'),
               patch.object(driver.seed_change_stream, 'Subscription', Delivering),
+              patch.object(driver.sync, 'receiving_process_start', side_effect=start_sample(500.0)),
               patch.object(driver.time, 'time', side_effect=lambda: now[0]),
               patch.object(seed_change_stream.time, 'sleep', lambda seconds: None),
               patch.object(driver.driver, 'publish_native_receipt',

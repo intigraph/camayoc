@@ -21,6 +21,20 @@ transition in production. Transport connection alone never
 proves current data: the source remains UNKNOWN until a complete transaction
 confirms that identity. A changed epoch stops admission; it is not adopted.
 
+One narrow exception covers a planned restart on a quiet board, where no
+transaction may arrive for a long time. At startup the driver samples the
+receiving server's `process_start_time_seconds` once and records it in every
+receipt as `stream_server_start`. A new process keeps the prior verified
+state only when the prior receipt reported `stream_source_verified=1`, is at
+most 15 minutes old, and recorded the same server process start that is
+running now. A restarted server, an unproved sample or an older receipt keeps
+nothing. The kept state holds only while the new connection is up with no
+error. The first transaction confirms or refutes it, and the first error
+ends it for the life of the process. Reconnecting does not restore it.
+Receipts report it as `stream_source_carried=1`, so it is never presented as
+a fresh confirmation. A real disconnect still reports UNKNOWN /
+`StreamUnverified`.
+
 The standard-library decoder is copied byte-for-byte from Chaski, with its
 immutable origin and hash in `protocol/change-frames-origin.json`. No separate
 multipart parser or RDF projection is implemented here. The stream supplies
