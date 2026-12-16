@@ -897,9 +897,11 @@ bootstrap, plus deterministic compatibility files built from that archived sourc
 covered by the same <code>SHA256SUMS</code> and a <code>wheel</code> descriptor in <code>source.json</code>.
 The source archive and compatibility descriptors retain their existing formats.</p>
 <p>Download the selected release assets and verify before extracting:</p>
-<pre><code class="language-bash">sha256sum -c SHA256SUMS
+<pre><code class="language-bash">sha256sum -c --ignore-missing SHA256SUMS
 tar -xzf camayoc-v0.1.0.tar.gz
 </code></pre>
+<p>From v0.1.14, <code>SHA256SUMS</code> also lists the Claude Desktop <code>.mcpb</code> bundles, so
+<code>--ignore-missing</code> skips any assets you did not download.</p>
 <p>The checksum establishes agreement with the published asset. Automated consumers
 must also pin the independently reviewed digest and revision; a checksum fetched
 from the same release is not an independent source of trust.</p>
