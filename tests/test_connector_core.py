@@ -98,8 +98,9 @@ class ConnectorCase(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        cls.issuer.shutdown()
-        cls.quipu.shutdown()
+        for srv in (cls.issuer, cls.quipu):
+            srv.shutdown()
+            srv.server_close()
 
     def setUp(self):
         Quipu.calls.clear()
