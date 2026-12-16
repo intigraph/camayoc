@@ -1,6 +1,39 @@
 # Releases
 
-## v0.1.14 — preparation
+## v0.1.15 — preparation
+
+This release preparation selects the source changes through
+`be605c38a8d62eb8ad7d7eac69493d50df247d5a`, after v0.1.13. Publication is
+pending the existing Release workflow; no tag, artifact digest or installation
+is claimed here. Python project, CLI, plugin and marketplace versions agree
+on 0.1.15. The lockfile updates only the local project version.
+
+v0.1.14 was prepared at `4e1efb524b59ff4886fdf1fc72fe9678f7372297` but never
+tagged. Main moved past that preparation before the governed tag producer ran,
+and the producer tags only the exact merged preparation, so v0.1.14 is
+superseded and will not be published. v0.1.15 carries the v0.1.14 source plus
+the 17 later changes (#384 to #405).
+
+Beyond v0.1.14, the source includes exact-node PR state and open-PR focus
+queries; typed repository targets on edge-only GitHub deliveries; a public-scope
+test that refuses personal interfaces; release publication bound to the exact
+merged preparation, refusal of annotated tags and a tag provenance audit;
+ingress drain passes that stop on an indeterminate write, with request-phase
+failures treated as determinate; repository metadata checks at each batch
+write; the Desire Path feedback pack; the OAuth resource-server connector front
+and issuer probe; an index for the delivery retention purge; profile shapes
+naming `sh:NodeShape` so the receiver admits the jobs pendant; stream
+verification kept across a planned restart on a quiet board; and Developer ID
+signing and notarization of macOS desktop bundles when credentials are
+configured.
+
+Use the existing source release proof and tag-triggered Release workflow after
+complete CI. Verify source and wheel checksums, source revision, desktop assets
+and trusted repository-pendant readback separately. Retain verified v0.1.13
+artifacts for rollback and never overwrite a published tag. Consumer upgrades
+require their own reviewed pins and verification.
+
+## v0.1.14 — prepared, never tagged
 
 This release preparation selects the source changes through
 `c3c4d6943b218f74e83e2fb9225e7f52359cc87a`, after v0.1.13. Publication is
@@ -196,7 +229,7 @@ sha256sum -c --ignore-missing SHA256SUMS
 tar -xzf camayoc-v0.1.0.tar.gz
 ```
 
-From v0.1.14, `SHA256SUMS` also lists the Claude Desktop `.mcpb` bundles, so
+From v0.1.15, `SHA256SUMS` also lists the Claude Desktop `.mcpb` bundles, so
 `--ignore-missing` skips any assets you did not download.
 
 The checksum establishes agreement with the published asset. Automated consumers

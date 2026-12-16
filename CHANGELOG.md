@@ -1,11 +1,38 @@
 # Changelog
 
-## 0.1.14 — preparation
+## 0.1.15 — preparation
+
+Supersedes 0.1.14, which was prepared but never tagged; 0.1.15 includes all of
+the 0.1.14 entries below.
 
 - macOS desktop bundles are Developer ID signed with the hardened runtime,
   notarized and checked for valid tickets in release CI when signing credentials are
   configured. Without credentials they stay ad-hoc signed and the release notes
   say so. `SHA256SUMS` now lists the `.mcpb` bundles.
+- Release publication is bound to the exact merged preparation on tag push and
+  dispatch (#389). Annotated tags are refused, and
+  `scripts/release_tag_provenance.py` reports stable tags with no producer
+  journal record (#394).
+- Exact-node PR state and the open-PR focus set, ordered by event instant
+  (#384).
+- GitHub edge-only deliveries require typed repository targets (#386), and
+  repository metadata is checked at each batch write (#397).
+- A public-scope test refuses personal interfaces in this repository (#387).
+- Ingress drain passes stop on an indeterminate write (#391); only a failure
+  before the connection is established counts as determinate (#393).
+- Desire Path feedback ingress ships as a camayoc pack (#398).
+- An OAuth resource-server front over the MCP dispatcher and an issuer probe
+  for the connector sign-in (#401, #402).
+- Deliveries are indexed on `received_at`, so the retention purge no longer
+  scans the whole table (#399).
+- Profile shapes name `sh:NodeShape`, so the receiver admits the jobs pendant
+  (#403).
+- Stream verification holds across a planned restart on a quiet board, with a
+  bounded receipt-loop wait (#404, #405).
+- Quipu release inventory is verified across a native mini merge (#395).
+
+## 0.1.14 — prepared, never tagged
+
 - Directive work-item links align with operator capture: `cy` writes
   `quechua:aboutWorkItem` alongside `aegis:trackedBy`, and the overdue
   traceability read accepts both (#369).
