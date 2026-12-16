@@ -127,7 +127,7 @@ class StreamCustody(Tick):
 class QuietBoardRestart(unittest.TestCase):
     """A planned restart on a board with no writes: heartbeats only, no frame."""
 
-    def serve(self, wire=b'', *, proof=None):
+    def serve(self, wire=b'', *, proof=None, release=None):
         drop, requests = threading.Event(), []
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
@@ -136,6 +136,8 @@ class QuietBoardRestart(unittest.TestCase):
                     self.send_response(200)
                     self.send_header('Content-Type', 'application/json')
                     self.end_headers()
+                    if release is not None:
+                        release.wait(8)
                     self.wfile.write(json.dumps(proof).encode())
                     return
                 self.send_response(200)
@@ -225,14 +227,39 @@ class QuietBoardRestart(unittest.TestCase):
         self.assertFalse(sub.source_verified)
         self.assertEqual(len(requests), 3)
 
+    def test_disconnect_during_slow_probe_does_not_block_receipts_or_reverify(self):
+        release = threading.Event()
+        proof = dict(source=IDENTITY, capture='old_and_new_values', since=9,
+                     next_tx=9, watermark_tx=1000, records=[])
+        url, drop, requests = self.serve(proof=proof, release=release)
+        sub = self.subscribe(url, carried=False)
+        self.addCleanup(release.set)
+        self.assertTrue(self.until(lambda: sub.connected))
+        turn = threading.Thread(target=sub.retain_one, args=(None, 0), daemon=True)
+        turn.start()
+        self.assertTrue(self.until(lambda: len(requests) == 2))
+        drop.set()
+        self.assertTrue(self.until(lambda: sub.errors))
+        turn.join(2)
+        self.assertFalse(turn.is_alive(), 'receipt loop still waiting on the probe')
+        self.assertFalse(sub.source_verified)
+        self.assertTrue(self.until(lambda: sub.connected))
+        release.set()
+        sub.probe_thread.join(2)
+        self.assertFalse(sub.probe_thread.is_alive())
+        self.assertFalse(sub.source_verified)
+        self.assertFalse(sub.retain_one(None, timeout=0))
+        self.assertEqual(len(requests), 3)
+
     def test_idle_probe_rejects_unproved_or_nonempty_pages(self):
         proof = dict(source=IDENTITY, capture='old_and_new_values', since=9,
                      next_tx=9, watermark_tx=1000, records=[])
         for change in (dict(source={}), dict(source={**IDENTITY, 'log_epoch': 'other'}),
                        dict(since=8), dict(next_tx=10), dict(watermark_tx=8),
                        dict(records=[{}]), dict(truncated=True), dict(capture='new_values')):
-            with self.subTest(change=change), patch.object(threading.Thread, 'start'):
-                sub = stream.Subscription('https://peer.invalid', 'urn:board', 9, IDENTITY, {})
+            with self.subTest(change=change):
+                with patch.object(threading.Thread, 'start'):
+                    sub = stream.Subscription('https://peer.invalid', 'urn:board', 9, IDENTITY, {})
                 sub.connected = True
                 with patch('urllib.request.urlopen') as get:
                     response = get.return_value.__enter__.return_value

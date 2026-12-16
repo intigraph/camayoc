@@ -260,6 +260,24 @@ class FullCustodyDriver(PersistentDriver):
         self.assertTrue(offered[0].closed)
         return offered[0], receipts
 
+    def test_disconnect_publishes_unknown_while_idle_probe_is_pending(self):
+        release = threading.Event()
+        def delayed(request, **kwargs):
+            if not release.wait(5):
+                raise TimeoutError
+            raise OSError
+
+        try:
+            with patch('urllib.request.urlopen', side_effect=delayed) as get:
+                sub, receipts = self.run_real([1000, 1060], verified=False, quiet=True)
+            get.assert_called_once()
+            self.assertTrue(sub.probe_thread.is_alive())
+            self.assertEqual(receipts[-1]['stream_connected'], 0)
+            self.assertEqual(receipts[-1]['status'], 'UNKNOWN')
+            self.assertEqual(receipts[-1]['feed_error'], 'StreamUnverified')
+        finally:
+            release.set()
+
     def test_upgrade_from_legacy_receipt_exports_fifteen_quiet_minutes_then_disconnect(self):
         self.path.with_suffix('.receipt.json').write_text(json.dumps(
             dict(attempted_at=940, stream_source_verified=1)))
