@@ -361,6 +361,7 @@ class FullCustodyBackpressure(Tick):
 
     def subscription(self):
         sub = object.__new__(stream.Subscription)
+        sub.connected, sub.errors, sub.observed = True, 0, True
         sub.cursor = self.j.cursor
         sub.pending = queue.Queue(maxsize=1)
         return sub
