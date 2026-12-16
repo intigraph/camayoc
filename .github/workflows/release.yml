@@ -47,7 +47,6 @@ jobs:
     uses: ./.github/workflows/desktop-bundle.yml
     with:
       revision: ${{ needs.preparation.outputs.revision }}
-    secrets: inherit
   publish:
     needs: [preparation, verify, desktop]
     runs-on: ubuntu-latest

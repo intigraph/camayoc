@@ -45,11 +45,18 @@ hardened runtime and a secure timestamp, before packing. After the smoke proof
 it submits the packed bundle to Apple's notary service and requires `Accepted`.
 It then unpacks the bundle with `ditto` and requires each binary to pass
 `codesign --verify --strict` with a Developer ID authority, a timestamp and the
-hardened runtime. `spctl` must report `source=Notarized Developer ID` for
+hardened runtime. `spctl --assess --type execute` must report `source=Notarized Developer ID` for
 `server/cy` and `server/quipu-server`. A bare binary cannot hold a stapled
 ticket, so Gatekeeper checks notarization online at first launch.
 
-The job reads six repository secrets: `MACOS_DEVELOPER_ID_P12` (base64
+Configure the GitHub `macos-release` environment with required reviewers and
+restrict deployments to version tags (`v*`) and the `main` branch for manual
+releases. Dispatch from `main` with the existing tag as input. Keep the
+`desktop-proof` environment secret-free. Pull requests always build ad-hoc
+and skip credential selection, signing and notarization.
+
+Store these six secrets only in `macos-release`. Remove any repository or
+organization copies available to this repository. The secrets are `MACOS_DEVELOPER_ID_P12` (base64
 Developer ID Application certificate and key), `MACOS_DEVELOPER_ID_P12_PASSWORD`,
 `MACOS_DEVELOPER_ID_IDENTITY` (the certificate's common name),
 `APPLE_NOTARY_KEY` (base64 App Store Connect API `.p8` key), `APPLE_NOTARY_KEY_ID`

@@ -15,25 +15,18 @@ on:
       revision:
         required: true
         type: string
-    secrets:
-      MACOS_DEVELOPER_ID_P12:
-        required: false
-      MACOS_DEVELOPER_ID_P12_PASSWORD:
-        required: false
-      MACOS_DEVELOPER_ID_IDENTITY:
-        required: false
-      APPLE_NOTARY_KEY:
-        required: false
-      APPLE_NOTARY_KEY_ID:
-        required: false
-      APPLE_NOTARY_ISSUER:
-        required: false
 
 permissions:
   contents: read
 
 jobs:
   bundle:
+    if: >-
+      github.event_name == 'pull_request' ||
+      (inputs.revision != '' && (
+        (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')))
+    environment: ${{ github.event_name == 'pull_request' && 'desktop-proof' || 'macos-release' }}
     strategy:
       fail-fast: false
       matrix:
@@ -88,6 +81,7 @@ jobs:
           lipo dist/cy/cy -verify_arch "$native_arch"
           lipo native/quipu-server -verify_arch "$native_arch"
       - name: Decide Developer ID signing
+        if: github.event_name != 'pull_request'
         id: signing
         env:
           MACOS_DEVELOPER_ID_P12: ${{ secrets.MACOS_DEVELOPER_ID_P12 }}
@@ -96,7 +90,7 @@ jobs:
           APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
           APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
           APPLE_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
-          REQUIRE_MACOS_NOTARIZATION: ${{ github.event_name != 'pull_request' && vars.REQUIRE_MACOS_NOTARIZATION || 'false' }}
+          REQUIRE_MACOS_NOTARIZATION: ${{ vars.REQUIRE_MACOS_NOTARIZATION || 'false' }}
         run: |
           set -euo pipefail
           mode=$(python scripts/macos_sign_desktop.py mode)
@@ -105,7 +99,7 @@ jobs:
             echo "::warning::No Developer ID credentials: this macOS bundle is ad-hoc signed and not notarized; Gatekeeper will prompt."
           fi
       - name: Sign frozen cy and native store with Developer ID
-        if: steps.signing.outputs.mode == 'developer-id'
+        if: github.event_name != 'pull_request' && steps.signing.outputs.mode == 'developer-id'
         env:
           MACOS_DEVELOPER_ID_P12: ${{ secrets.MACOS_DEVELOPER_ID_P12 }}
           MACOS_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_P12_PASSWORD }}
@@ -132,7 +126,7 @@ jobs:
           python scripts/build_desktop_bundle.py --cy-dir dist/cy --quipu-server native/quipu-server --arch "$ARCH" --output bundles
           python scripts/smoke_desktop_bundle.py bundles/*.mcpb
       - name: Notarize and prove Gatekeeper acceptance of the unpacked bundle
-        if: steps.signing.outputs.mode == 'developer-id'
+        if: github.event_name != 'pull_request' && steps.signing.outputs.mode == 'developer-id'
         env:
           APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
           APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
@@ -146,7 +140,7 @@ jobs:
       - name: Record checksum and signing state
         env:
           ARCH: ${{ matrix.arch }}
-          MODE: ${{ steps.signing.outputs.mode }}
+          MODE: ${{ github.event_name == 'pull_request' && 'ad-hoc' || steps.signing.outputs.mode }}
         run: |
           set -euo pipefail
           cd bundles

@@ -160,6 +160,7 @@ class Verify(unittest.TestCase):
                 return Result()
             calls.append(command)
             if command[0] == 'spctl':
+                self.assertEqual(command[:-1], ['spctl', '--assess', '--type', 'execute', '--verbose=2'])
                 return Result(stderr='accepted\nsource=Notarized Developer ID')
             return Result(stderr=GOOD_DISPLAY)
         calls = []
@@ -171,10 +172,25 @@ class Verify(unittest.TestCase):
         self.assertEqual(sum(1 for c in calls if c[:2] == ['codesign', '--verify']), 3)
 
 
+    def test_missing_executable_refuses_before_assessment(self):
+        for missing in ('cy', 'quipu-server'):
+            def unpack(command, **_):
+                self.assertEqual(command[:3], ['ditto', '-x', '-k'])
+                root = Path(command[-1])
+                (root / 'server').mkdir()
+                for name in ('cy', 'quipu-server'):
+                    if name != missing:
+                        (root / 'server' / name).write_bytes(THIN64)
+                (root / 'manifest.json').write_text(json.dumps({'server': {'entry_point': 'server/cy'}}))
+
+            with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, f'server/{missing} missing'):
+                signer.verify(Path('x.mcpb'), run=unpack)
+
+
 class Workflows(unittest.TestCase):
     def test_release_lists_bundles_in_sha256sums_before_publishing(self):
         release = yaml.safe_load((ROOT / '.github/workflows/release.yml').read_text())['jobs']
-        self.assertEqual(release['desktop']['secrets'], 'inherit')
+        self.assertNotIn('secrets', release['desktop'])
         script = release['publish']['steps'][-1]['run']
         append = script.index('desktop-windows-x64.sha256 | tr -d')
         self.assertLess(append, script.rindex('sha256sum -c SHA256SUMS'))
@@ -207,9 +223,27 @@ class Workflows(unittest.TestCase):
             self.assertNotEqual(subprocess.run(['bash', '-c', merge], cwd=root,
                                                capture_output=True).returncode, 0)
 
+    def test_pull_request_skips_every_secret_even_with_full_credentials(self):
+        workflow = yaml.safe_load((ROOT / '.github/workflows/desktop-bundle.yml').read_text())
+        bundle = workflow['jobs']['bundle']
+        self.assertEqual(bundle['environment'],
+                         "${{ github.event_name == 'pull_request' && 'desktop-proof' || 'macos-release' }}")
+        self.assertNotIn('secrets.', str(bundle.get('env', {})))
+        self.assertEqual(signer.signing_mode(FULL), 'developer-id')
+        guarded = set()
+        for step in bundle['steps']:
+            if 'secrets.' in str(step):
+                guard = "github.event_name != 'pull_request'"
+                self.assertIn(step.get('if'), (guard, guard + " && steps.signing.outputs.mode == 'developer-id'"))
+                guarded.update(set(step['env']) & FULL.keys())
+        self.assertEqual(guarded, set(FULL))
+        receipt = next(s for s in bundle['steps'] if s.get('name') == 'Record checksum and signing state')
+        self.assertEqual(receipt['env']['MODE'],
+                         "${{ github.event_name == 'pull_request' && 'ad-hoc' || steps.signing.outputs.mode }}")
+
     def test_desktop_signs_before_pack_and_verifies_after(self):
         workflow = yaml.safe_load((ROOT / '.github/workflows/desktop-bundle.yml').read_text())
-        self.assertEqual(set(workflow[True]['workflow_call']['secrets']), set(signer.SIGNING_ENV))
+        self.assertNotIn('secrets', workflow[True]['workflow_call'])
         names = [step.get('name', '') for step in workflow['jobs']['bundle']['steps']]
         order = [names.index(n) for n in (
             'Decide Developer ID signing', 'Sign frozen cy and native store with Developer ID',

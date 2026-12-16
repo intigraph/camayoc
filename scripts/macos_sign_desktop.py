@@ -140,10 +140,10 @@ def check_signature(path, run=subprocess.run):
 
 
 def check_gatekeeper(path, run=subprocess.run):
-    result = run(['spctl', '--assess', '--type', 'open', '--context', 'context:primary-signature',
+    result = run(['spctl', '--assess', '--type', 'execute',
                   '--verbose=2', str(path)], capture_output=True, text=True)
     report = (result.stdout + result.stderr).strip()
-    if result.returncode != 0 or GATEKEEPER_SOURCE not in report:
+    if result.returncode != 0 or GATEKEEPER_SOURCE not in report.splitlines():
         raise ValueError(f'{path}: Gatekeeper did not accept as notarized Developer ID: {report}')
     return report
 
@@ -156,12 +156,16 @@ def verify(mcpb, run=subprocess.run):
         manifest = json.loads((root / 'manifest.json').read_text())
         entry = root / manifest['server']['entry_point']
         binaries = signing_order([root / 'server'])
-        if entry not in binaries:
-            raise ValueError('manifest entry point is not a Mach-O file in server/')
+        if entry != root / 'server/cy':
+            raise ValueError('expected manifest entry point server/cy')
+        executables = (entry, root / 'server/quipu-server')
+        for path in executables:
+            if path not in binaries:
+                raise ValueError(f'{path.relative_to(root)} missing or not Mach-O')
         for path in binaries:
             check_signature(path, run)
         # Gatekeeper judges what is launched: the entry point and the store it starts.
-        for path in [entry] + [p for p in binaries if p.parent == root / 'server' and p != entry]:
+        for path in executables:
             print(check_gatekeeper(path, run))
         return [str(p.relative_to(root)) for p in binaries]
 
