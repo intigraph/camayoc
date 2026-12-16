@@ -18,6 +18,26 @@ import seed_work_item_sync as sync
 import seed_work_items as native
 import sync_work_items as driver
 
+# A planned restart is seconds; an older receipt is not a planned restart.
+CARRY_SECONDS = 900
+
+
+def carried_verification(previous, server_start, now):
+    """Whether a prior receipt's verified stream state survives this restart.
+
+    Only when the prior process ended verified, its receipt is recent, and the
+    receiving server process it sampled at its own start is still the one
+    running now. A different (restarted) server proves nothing; neither does
+    an unproved process start.
+    """
+    if type(server_start) is not float or not isinstance(previous, dict):
+        return False
+    attempted = previous.get('attempted_at')
+    return (previous.get('stream_source_verified') == 1
+            and type(previous.get('stream_server_start')) is float
+            and previous['stream_server_start'] == server_start
+            and type(attempted) in (int, float) and 0 <= now - attempted <= CARRY_SECONDS)
+
 
 def inputs(args):
     if getattr(args, 'initial_tx', None) is not None:
@@ -56,7 +76,7 @@ def run(args):
         stream = None
         try:
             journal.verify_stream_source(identity)
-            last_success, previous_attempt = None, 0
+            last_success, previous_attempt, previous = None, 0, None
             receipt_path = args.state.with_suffix('.receipt.json')
             if receipt_path.exists():
                 previous = json.loads(receipt_path.read_text())
@@ -71,12 +91,19 @@ def run(args):
             token = planes.auth_token()
             if token:
                 headers['Authorization'] = 'Bearer ' + token
-            stream = seed_change_stream.Subscription(planes.SERVER, reader.board.graph,
-                                                    journal.cursor, identity, headers)
             get = sync.server_get(planes.SERVER)
             def process_start():
                 # aegis-moy: a quipu restart forgets in-flight write_ids.
                 return sync.receiving_process_start(get)
+            try:
+                # One sample per process: binds any carried verification below.
+                server_start = process_start()
+            except Exception:
+                server_start = None  # Unproved: nothing is carried.
+            carried = carried_verification(previous, server_start, time.time())
+            stream = seed_change_stream.Subscription(planes.SERVER, reader.board.graph,
+                                                    journal.cursor, identity, headers,
+                                                    carried=carried)
             def post(endpoint, body, **kwargs):
                 return planes._post(endpoint, body, client='camayoc-ingress', operation='reconcile', **kwargs)
             while True:
@@ -102,6 +129,8 @@ def run(args):
                         receipt['custody_error']=type(exc).__name__
                 receipt.update(stream_connected=int(stream.connected), stream_errors=stream.errors,
                                stream_source_verified=int(stream.source_verified),
+                               stream_source_carried=int(stream.source_carried),
+                               stream_server_start=server_start,
                                stream_admission_paused=int(stream.paused),
                                stream_admission_paused_seconds=round(stream.paused_seconds, 3))
                 if not stream.connected or not stream.source_verified:

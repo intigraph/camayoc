@@ -42,7 +42,7 @@ def admitted_page(page, identity):
 
 
 class Subscription:
-    def __init__(self, server, graph, cursor, identity, headers):
+    def __init__(self, server, graph, cursor, identity, headers, *, carried=False):
         if (not isinstance(identity, dict) or set(identity) != {'store_id', 'log_epoch'}
                 or any(not isinstance(v, str) or not v for v in identity.values())):
             raise custody.CustodyUnknown('explicit verified stream identity required')
@@ -53,7 +53,12 @@ class Subscription:
         self.pending = queue.Queue(maxsize=1)
         self.stop = threading.Event()
         self.connected = False
-        self.source_verified = False
+        # Identity confirmed by an admitted transaction on this connection.
+        self.observed = False
+        # A planned restart against the same, still-running server process that
+        # last confirmed this identity: holds only until the first frame or
+        # the first error, whichever comes first, and never comes back.
+        self.carried = carried is True
         self.errors = 0
         self.thread = threading.Thread(target=self._read, daemon=True)
         self.thread.start()
@@ -73,7 +78,7 @@ class Subscription:
                     for stream_id, raw in change_frames.frames(response, max_transaction_bytes=custody.FEED_MAX_BYTES):
                         try:
                             page = admitted_page(raw, self.identity)
-                            self.source_verified = True
+                            self.observed = True
                             if (type(stream_id) is not int or stream_id <= self.cursor
                                     or page.get('next_tx') != stream_id):
                                 raise custody.CustodyUnknown('stream transaction boundary refused')
@@ -92,11 +97,20 @@ class Subscription:
             except Exception:
                 # Never retain transport exception text: it may contain authority.
                 self.connected = False
-                self.source_verified = False
+                self.observed = self.carried = False
                 self.errors += 1
                 if self.stop.wait(backoff):
                     return
                 backoff = min(60, backoff * 2)
+
+    @property
+    def source_carried(self):
+        """Verified only by the carried prior state, not by a frame here."""
+        return self.carried and not self.observed and self.connected and self.errors == 0
+
+    @property
+    def source_verified(self):
+        return self.connected and (self.observed or self.source_carried)
 
     # A complete transaction that did not fit pending custody. While it is held
     # the reader stays blocked on its acknowledgement, so no later transaction

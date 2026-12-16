@@ -4,6 +4,7 @@ import json
 import queue
 import sys
 import threading
+import time
 import unittest
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -121,6 +122,104 @@ class StreamCustody(Tick):
             server.server_close()
             worker.join(3)
         self.assertFalse(sub.thread.is_alive())
+
+
+class QuietBoardRestart(unittest.TestCase):
+    """A planned restart on a board with no writes: heartbeats only, no frame."""
+
+    def serve(self, wire=b''):
+        drop, requests = threading.Event(), []
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests.append(self.path)
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/event-stream')
+                self.end_headers()
+                self.wfile.write(wire + b': keepalive\n\n')
+                self.wfile.flush()
+                if len(requests) == 1:
+                    drop.wait(5)  # The first connection ends only on demand.
+                    return
+                while not drop.is_set() or len(requests) > 1:
+                    if self.server.closing.wait(0.05):
+                        return
+                    try:
+                        self.wfile.write(b': keepalive\n\n')
+                        self.wfile.flush()
+                    except OSError:
+                        return
+            def log_message(self, *args):
+                pass
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        server.closing = threading.Event()
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        def stop():
+            server.closing.set()
+            drop.set()
+            server.shutdown()
+            server.server_close()
+            worker.join(3)
+        self.addCleanup(stop)
+        return f'http://127.0.0.1:{server.server_port}', drop, requests
+
+    def subscribe(self, url, carried):
+        sub = stream.Subscription(url, 'urn:board', 9, IDENTITY, {}, carried=carried)
+        def close():
+            sub.close()
+            sub.thread.join(3)
+        self.addCleanup(close)
+        return sub
+
+    @staticmethod
+    def until(condition, seconds=5):
+        deadline = time.monotonic() + seconds
+        while not condition():
+            if time.monotonic() > deadline:
+                return False
+            time.sleep(0.02)
+        return True
+
+    def test_carried_verification_holds_on_heartbeats_and_dies_on_disconnect(self):
+        url, drop, requests = self.serve()
+        sub = self.subscribe(url, carried=True)
+        self.assertFalse(sub.source_verified)  # Not before the transport connects.
+        self.assertTrue(self.until(lambda: sub.connected))
+        time.sleep(0.2)  # Heartbeats only: no frame confirms or refutes it.
+        self.assertTrue(sub.source_verified)
+        self.assertTrue(sub.source_carried)
+        self.assertEqual(sub.errors, 0)
+        drop.set()  # A real disconnect.
+        self.assertTrue(self.until(lambda: sub.errors >= 1))
+        self.assertFalse(sub.source_verified)
+        # Reconnected on a still-quiet board: the carry never comes back.
+        self.assertTrue(self.until(lambda: len(requests) >= 2 and sub.connected))
+        time.sleep(0.2)
+        self.assertFalse(sub.source_verified)
+        self.assertFalse(sub.source_carried)
+
+    def test_uncarried_quiet_stream_stays_unverified(self):
+        url, _, _ = self.serve()
+        sub = self.subscribe(url, carried=False)
+        self.assertTrue(self.until(lambda: sub.connected))
+        time.sleep(0.2)
+        self.assertFalse(sub.source_verified)
+        self.assertFalse(sub.source_carried)
+
+    def test_changed_epoch_frame_ends_a_carried_verification(self):
+        body = {**transaction(), 'source': {**IDENTITY, 'log_epoch': 'changed'}}
+        wire = f'event: quipu.changes\nid: 10\ndata: {json.dumps(body)}\n\n'.encode()
+        url, _, _ = self.serve(wire)
+        sub = self.subscribe(url, carried=True)
+        self.assertTrue(self.until(lambda: sub.errors >= 1))
+        self.assertFalse(sub.source_verified)
+        self.assertFalse(sub.carried)
+
+    def test_only_an_explicit_true_carries(self):
+        with patch.object(threading.Thread, 'start'):
+            for carried in (1, 'yes', None):
+                self.assertFalse(stream.Subscription('https://peer.invalid', 'urn:board', 9,
+                                                     IDENTITY, {}, carried=carried).carried)
 
 
 class WireAdmission(unittest.TestCase):
