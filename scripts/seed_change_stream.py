@@ -5,6 +5,7 @@ identity. This transport never bootstraps, resets, polls, or projects RDF.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import queue
 import threading
@@ -108,9 +109,45 @@ class Subscription:
         """Verified only by the carried prior state, not by a frame here."""
         return self.carried and not self.observed and self.connected and self.errors == 0
 
+    probe_attempted = False
+    quiet_proof = False
+
+    def _verify_idle_start(self):
+        """Ask once for an empty page at our cursor, never consume it as data."""
+        if self.probe_attempted or self.errors or not self.connected or self.source_verified:
+            return
+        self.probe_attempted = True
+        query = urllib.parse.urlencode(dict(since=self.cursor, graph=self.graph, limit=1,
+                                            capture='old_and_new_values'))
+        request = urllib.request.Request(self.server + '/changes?' + query)
+        for name, value in self.headers.items():
+            request.add_unredirected_header(name, value)
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:
+                if (response.status != 200 or response.geturl() != request.full_url
+                        or response.headers.get_content_type() != 'application/json'):
+                    return
+                raw = response.read(custody.FEED_MAX_BYTES + 1)
+            if len(raw) > custody.FEED_MAX_BYTES:
+                return
+            page = admitted_page(json.loads(raw), self.identity)
+            if (page['records'] == [] and page.get('truncated', False) is False
+                    and custody.integer(page.get('since')) == self.cursor
+                    and custody.integer(page.get('next_tx')) == self.cursor
+                    and self.cursor <= custody.integer(page.get('watermark_tx')) <= change_frames.MAX_CURSOR):
+                self.quiet_proof = True
+        except (OSError, http.client.HTTPException, ValueError, RecursionError):
+            # The stream can still prove itself with a transaction.
+            return
+
+    @property
+    def source_probed(self):
+        # A disconnect during the GET also invalidates its result.
+        return self.quiet_proof and self.connected and not self.observed and self.errors == 0
+
     @property
     def source_verified(self):
-        return self.connected and (self.observed or self.source_carried)
+        return self.connected and (self.observed or self.source_carried or self.source_probed)
 
     # A complete transaction that did not fit pending custody. While it is held
     # the reader stays blocked on its acknowledgement, so no later transaction
@@ -136,6 +173,7 @@ class Subscription:
             try:
                 stream_id, page, done = self.pending.get(timeout=timeout)
             except queue.Empty:
+                self._verify_idle_start()
                 return False
         release = True
         try:

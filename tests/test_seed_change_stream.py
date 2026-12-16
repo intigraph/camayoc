@@ -127,11 +127,17 @@ class StreamCustody(Tick):
 class QuietBoardRestart(unittest.TestCase):
     """A planned restart on a board with no writes: heartbeats only, no frame."""
 
-    def serve(self, wire=b''):
+    def serve(self, wire=b'', *, proof=None):
         drop, requests = threading.Event(), []
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
                 requests.append(self.path)
+                if self.path.startswith('/changes?') and proof is not None:
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'application/json')
+                    self.end_headers()
+                    self.wfile.write(json.dumps(proof).encode())
+                    return
                 self.send_response(200)
                 self.send_header('Content-Type', 'text/event-stream')
                 self.end_headers()
@@ -197,6 +203,48 @@ class QuietBoardRestart(unittest.TestCase):
         time.sleep(0.2)
         self.assertFalse(sub.source_verified)
         self.assertFalse(sub.source_carried)
+
+    def test_idle_start_proves_source_once_and_disconnect_revokes_it(self):
+        proof = dict(source=IDENTITY, capture='old_and_new_values', since=9,
+                     next_tx=9, watermark_tx=1000, records=[])
+        url, drop, requests = self.serve(proof=proof)
+        sub = self.subscribe(url, carried=False)
+        self.assertTrue(self.until(lambda: sub.connected))
+        for _ in range(16):
+            self.assertFalse(sub.retain_one(None, timeout=0))
+            self.assertTrue(sub.source_verified)
+            self.assertFalse(sub.source_carried)
+            self.assertEqual(sub.cursor, 9)
+        self.assertEqual(len(requests), 2)
+        self.assertIn('/changes?', requests[1])
+        self.assertIn('graph=urn%3Aboard', requests[1])
+        self.assertIn('since=9', requests[1])
+        drop.set()
+        self.assertTrue(self.until(lambda: sub.errors and sub.connected))
+        self.assertFalse(sub.retain_one(None, timeout=0))
+        self.assertFalse(sub.source_verified)
+        self.assertEqual(len(requests), 3)
+
+    def test_idle_probe_rejects_unproved_or_nonempty_pages(self):
+        proof = dict(source=IDENTITY, capture='old_and_new_values', since=9,
+                     next_tx=9, watermark_tx=1000, records=[])
+        for change in (dict(source={}), dict(source={**IDENTITY, 'log_epoch': 'other'}),
+                       dict(since=8), dict(next_tx=10), dict(watermark_tx=8),
+                       dict(records=[{}]), dict(truncated=True), dict(capture='new_values')):
+            with self.subTest(change=change), patch.object(threading.Thread, 'start'):
+                sub = stream.Subscription('https://peer.invalid', 'urn:board', 9, IDENTITY, {})
+                sub.connected = True
+                with patch('urllib.request.urlopen') as get:
+                    response = get.return_value.__enter__.return_value
+                    response.status = 200
+                    response.geturl.side_effect = lambda: get.call_args.args[0].full_url
+                    response.headers.get_content_type.return_value = 'application/json'
+                    response.read.return_value = json.dumps({**proof, **change}).encode()
+                    sub.retain_one(None, timeout=0)
+                    sub.retain_one(None, timeout=0)
+                    get.assert_called_once()
+                self.assertFalse(sub.source_verified)
+                self.assertEqual(sub.cursor, 9)
 
     def test_uncarried_quiet_stream_stays_unverified(self):
         url, _, _ = self.serve()

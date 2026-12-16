@@ -130,6 +130,7 @@ def run(args):
                 receipt.update(stream_connected=int(stream.connected), stream_errors=stream.errors,
                                stream_source_verified=int(stream.source_verified),
                                stream_source_carried=int(stream.source_carried),
+                               stream_source_probed=int(stream.source_probed),
                                stream_server_start=server_start,
                                stream_admission_paused=int(stream.paused),
                                stream_admission_paused_seconds=round(stream.paused_seconds, 3))
