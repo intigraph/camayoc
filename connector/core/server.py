@@ -1,0 +1,551 @@
+"""Chat-app connector core: an OAuth-protected HTTP front over cy's MCP dispatcher.
+
+One route serves the tools: a stateless ``POST /mcp`` that takes one JSON-RPC
+message and answers with ``application/json``. There is no session id, no GET
+stream and no SSE, because the Claude app sends every call as a POST and
+tolerates a method-not-found reply for methods it probes (``server/discover``).
+
+The connector is only a resource server (RFC 9728). It never issues tokens.
+
+- **Authentication.** Every ``POST /mcp`` needs ``Authorization: Bearer``. A
+  request without one gets 401 with a ``WWW-Authenticate`` header naming this
+  resource's metadata document. The token is checked by RFC 7662 introspection
+  against the configured issuer: it must be active and unexpired, issued by
+  that issuer and audience-bound to this resource. Its subject must map to an
+  operator identity; an unmapped subject gets 403.
+- **Identity comes from the token, never the model.** For an entity that names
+  who ruled (decision ``by``, directive ``issuedBy``, preference ``person``),
+  the connector stamps the operator identity mapped from the token subject.
+  A call that supplies a different identity is refused, not rewritten.
+- **Refuse, don't queue.** Writes call ``memory.record`` directly, never
+  ``memory.record_or_queue``. When Quipu is unreachable the write fails with a
+  plain error and nothing enters the offline queue.
+- **Reads are scoped to a named-graph allowlist.** ``quipu_search``,
+  ``quipu_ask`` and ``quipu_entity`` send only allowlisted graphs to Quipu as
+  the query's scope. The job-search graph is denied by default; a
+  configuration that allowlists a denied graph does not start.
+  ``recall_*`` reads only camayoc's own memory planes.
+- **Annotations.** Every tool carries a title and read-only or write hints.
+
+Configuration (environment):
+  CONNECTOR_RESOURCE           public resource URL, e.g. https://<host>/mcp        required
+  CONNECTOR_ISSUER             OAuth issuer identifier                              required
+  CONNECTOR_INTROSPECTION_URL  RFC 7662 introspection endpoint of that issuer        required
+  CONNECTOR_INTROSPECTION_CLIENT_ID      client id for introspection (Basic auth)  optional
+  CONNECTOR_INTROSPECTION_SECRET_FILE    file holding that client's secret         optional
+  CONNECTOR_SUBJECTS           comma list of <token subject>=<identity>, e.g. 12345=Stiwi   required
+  CONNECTOR_READ_GRAPHS        comma list of named graphs the read tools may scope to  required
+  CONNECTOR_DENY_GRAPHS        graphs never allowed in the read scope
+                               default urn:stiwi:graph:job-search
+  CONNECTOR_ALLOWED_ORIGINS    comma list of browser Origins to accept
+                               default https://claude.ai,https://claude.com
+  CONNECTOR_HOST / CONNECTOR_PORT   listen address                       default 127.0.0.1:3070
+  QUIPU_SERVER, QUIPU_AUTH_TOKEN[_FILE], CAMAYOC_*   as for cy
+"""
+from __future__ import annotations
+
+import base64
+import copy
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from camayoc_cli import definitions, mcp, memory, quipu  # noqa: E402
+
+JOB_SEARCH_GRAPH = "urn:stiwi:graph:job-search"
+METADATA_PATH = "/.well-known/oauth-protected-resource"
+MAX_BODY = 1024 * 1024
+MAX_SEARCH = 25
+MAX_ENTITY_ROWS = 200
+INTROSPECTION_TIMEOUT_S = 10.0
+CONNECTOR_AGENT = "camayoc-connector"
+_GRAPH_IRI = re.compile(r'^(?:[a-z][a-z0-9+.-]*://|urn:)[^\s<>"{}|\\^`\x00-\x1f\x7f]+$', re.I)
+
+
+class ConfigError(ValueError):
+    """The connector refuses to start with this configuration."""
+
+
+def _csv(value: str | None) -> list[str]:
+    return [item.strip() for item in (value or "").split(",") if item.strip()]
+
+
+@dataclass
+class Config:
+    resource: str
+    issuer: str
+    introspection_url: str
+    subjects: dict[str, str]
+    read_graphs: list[str]
+    deny_graphs: list[str] = field(default_factory=lambda: [JOB_SEARCH_GRAPH])
+    allowed_origins: list[str] = field(default_factory=lambda: ["https://claude.ai", "https://claude.com"])
+    introspection_client_id: str | None = None
+    introspection_secret: str | None = None
+    host: str = "127.0.0.1"
+    port: int = 3070
+
+    def __post_init__(self):
+        for name in ("resource", "issuer", "introspection_url"):
+            if not getattr(self, name):
+                raise ConfigError(f"{name} is required")
+        if not urllib.parse.urlsplit(self.resource).scheme.startswith("http"):
+            raise ConfigError("resource must be an http(s) URL")
+        if not self.subjects:
+            raise ConfigError("at least one token subject must map to an operator identity")
+        for identity in self.subjects.values():
+            try:
+                memory.to_iri(identity)
+            except memory.BadInput:
+                raise ConfigError(f"operator identity {identity!r} is not an entity IRI or local name") from None
+        if not self.read_graphs:
+            raise ConfigError("the read-graph allowlist is empty")
+        for graph in self.read_graphs + self.deny_graphs:
+            if not _GRAPH_IRI.match(graph):
+                raise ConfigError(f"{graph!r} is not a graph IRI")
+        denied = sorted(set(self.read_graphs) & set(self.deny_graphs))
+        if denied:
+            raise ConfigError(f"denied graph(s) in the read allowlist: {', '.join(denied)}")
+
+    @classmethod
+    def from_env(cls, env=None) -> "Config":
+        env = os.environ if env is None else env
+        subjects = {}
+        for pair in _csv(env.get("CONNECTOR_SUBJECTS")):
+            subject, sep, identity = pair.rpartition("=")
+            if not sep or not subject or not identity:
+                raise ConfigError(f"CONNECTOR_SUBJECTS entry {pair!r} is not <subject>=<identity>")
+            subjects[subject] = identity
+        secret = None
+        if env.get("CONNECTOR_INTROSPECTION_SECRET_FILE"):
+            secret = Path(env["CONNECTOR_INTROSPECTION_SECRET_FILE"]).read_text(encoding="utf-8").strip()
+        deny = env.get("CONNECTOR_DENY_GRAPHS")
+        origins = env.get("CONNECTOR_ALLOWED_ORIGINS")
+        return cls(
+            resource=env.get("CONNECTOR_RESOURCE", ""),
+            issuer=env.get("CONNECTOR_ISSUER", ""),
+            introspection_url=env.get("CONNECTOR_INTROSPECTION_URL", ""),
+            subjects=subjects,
+            read_graphs=_csv(env.get("CONNECTOR_READ_GRAPHS")),
+            # The job-search graph stays denied even when the deny list is overridden.
+            deny_graphs=sorted(set(_csv(deny)) | {JOB_SEARCH_GRAPH}) if deny is not None else [JOB_SEARCH_GRAPH],
+            allowed_origins=_csv(origins) if origins is not None else ["https://claude.ai", "https://claude.com"],
+            introspection_client_id=env.get("CONNECTOR_INTROSPECTION_CLIENT_ID") or None,
+            introspection_secret=secret,
+            host=env.get("CONNECTOR_HOST", "127.0.0.1"),
+            port=int(env.get("CONNECTOR_PORT", "3070")),
+        )
+
+    @property
+    def metadata_url(self) -> str:
+        parts = urllib.parse.urlsplit(self.resource)
+        return f"{parts.scheme}://{parts.netloc}{METADATA_PATH}"
+
+    def metadata(self) -> dict:
+        return {"resource": self.resource,
+                "authorization_servers": [self.issuer],
+                "bearer_methods_supported": ["header"],
+                "resource_name": "Camayoc memory"}
+
+
+# ---- token validation -------------------------------------------------------------
+
+class Unauthorized(Exception):
+    """401: no usable token."""
+
+
+class Forbidden(Exception):
+    """403: a valid token whose subject is not an operator."""
+
+
+@dataclass
+class Principal:
+    subject: str
+    identity: str  # the operator identity, as cy resolves it (local name or IRI)
+
+
+def _audiences(value) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list):
+        return [v for v in value if isinstance(v, str)]
+    return []
+
+
+class Introspector:
+    """RFC 7662 token introspection, held to this resource's issuer and audience."""
+
+    def __init__(self, config: Config, clock=time.time):
+        self.config, self.clock = config, clock
+
+    def _introspect(self, token: str) -> dict:
+        body = urllib.parse.urlencode({"token": token, "token_type_hint": "access_token"}).encode()
+        headers = {"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"}
+        if self.config.introspection_client_id:
+            pair = f"{self.config.introspection_client_id}:{self.config.introspection_secret or ''}"
+            headers["Authorization"] = "Basic " + base64.b64encode(pair.encode()).decode()
+        req = urllib.request.Request(self.config.introspection_url, data=body, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=INTROSPECTION_TIMEOUT_S) as resp:
+                data = json.loads(resp.read() or b"{}")
+        except (urllib.error.URLError, OSError, ValueError):
+            # Fail closed: an issuer we cannot ask never vouches for a token.
+            raise Unauthorized("the token could not be verified") from None
+        if not isinstance(data, dict):
+            raise Unauthorized("the token could not be verified")
+        return data
+
+    def principal(self, token: str) -> Principal:
+        claims = self._introspect(token)
+        if claims.get("active") is not True:
+            raise Unauthorized("the token is not active")
+        if claims.get("iss") != self.config.issuer:
+            raise Unauthorized("the token was not issued by this resource's issuer")
+        if self.config.resource not in _audiences(claims.get("aud")):
+            raise Unauthorized("the token is not for this resource")
+        exp = claims.get("exp")
+        if not isinstance(exp, (int, float)) or isinstance(exp, bool) or exp <= self.clock():
+            raise Unauthorized("the token has expired")
+        subject = claims.get("sub")
+        identity = self.config.subjects.get(subject) if isinstance(subject, str) else None
+        if identity is None:
+            raise Forbidden("this account is not an operator of this connector")
+        return Principal(subject, identity)
+
+
+# ---- tools ------------------------------------------------------------------------
+
+def _title(name: str) -> str:
+    return name.replace("_", " ").capitalize()
+
+
+READ_ANNOTATIONS = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True,
+                    "openWorldHint": False}
+WRITE_ANNOTATIONS = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False,
+                     "openWorldHint": False}
+
+QUIPU_TOOLS = [
+    {"name": "quipu_search",
+     "description": "Search the knowledge graph by meaning and keywords. Scoped server-side to the "
+                    "connector's allowlisted named graphs.",
+     "inputSchema": {"type": "object", "properties": {
+         "query": {"type": "string", "description": "What to look for."},
+         "graph": {"type": "string", "description": "Narrow to one allowlisted graph IRI."},
+         "limit": {"type": "integer", "minimum": 1, "maximum": MAX_SEARCH}},
+         "required": ["query"]}},
+    {"name": "quipu_ask",
+     "description": "Run a stored, parameterized question by name (name 'list' lists them). "
+                    "Runs against one allowlisted named graph.",
+     "inputSchema": {"type": "object", "properties": {
+         "name": {"type": "string", "description": "Stored query name, or 'list'."},
+         "params": {"type": "object", "description": "Parameters the stored query declares."},
+         "graph": {"type": "string", "description": "Allowlisted graph IRI; defaults to the first."}},
+         "required": ["name"]}},
+    {"name": "quipu_entity",
+     "description": "Every fact about one entity IRI, read only from the allowlisted named graphs.",
+     "inputSchema": {"type": "object", "properties": {
+         "iri": {"type": "string", "description": "The entity's full IRI."}},
+         "required": ["iri"]}},
+]
+
+
+def _routes() -> dict[str, tuple[str, str, dict | None]]:
+    return mcp._routes()
+
+
+def tool_list() -> list[dict]:
+    """cy's memory tools (no interface tools) plus the scoped Quipu reads, all annotated."""
+    entities = definitions.load()["entities"]
+    issuers = {e["verb"]: e.get("issuer") for e in entities.values() if e.get("issuer")}
+    routes = _routes()
+    memory_tools = json.loads(mcp.TOOLS.read_text(encoding="utf-8"))["tools"]
+    out = []
+    for tool in memory_tools:
+        if tool["name"] not in routes:
+            continue
+        tool = copy.deepcopy(tool)
+        write = routes[tool["name"]][0] == "record"
+        issuer = issuers.get(tool["name"])
+        if issuer:
+            schema = tool["inputSchema"]
+            schema["required"] = [k for k in schema.get("required", []) if k != issuer]
+            prop = schema["properties"].get(issuer, {})
+            prop["description"] = ("Stamped by the connector with the signed-in operator; "
+                                   "a different identity is refused. " + prop.get("description", ""))
+        tool["annotations"] = {"title": _title(tool["name"]),
+                               **(WRITE_ANNOTATIONS if write else READ_ANNOTATIONS)}
+        out.append(tool)
+    for tool in QUIPU_TOOLS:
+        out.append({**copy.deepcopy(tool), "annotations": {"title": _title(tool["name"]), **READ_ANNOTATIONS}})
+    return out
+
+
+def _refuse(message: str) -> memory.Outcome:
+    return memory.Outcome(2, [message])
+
+
+def _same_identity(value, operator: str) -> bool:
+    try:
+        return memory.to_iri(value) == memory.to_iri(operator)
+    except memory.BadInput:
+        return False
+
+
+class Connector:
+    def __init__(self, config: Config, introspector=None, client_factory=None):
+        self.config = config
+        self.introspector = introspector or Introspector(config)
+        self.provenance_env = {"QUIPU_AGENT": CONNECTOR_AGENT, "QUIPU_HARNESS": "connector"}
+        self.client_factory = client_factory or (lambda: quipu.Client(provenance_env=self.provenance_env))
+
+    # -- writes ---------------------------------------------------------------------
+
+    def _record(self, entity_name: str, tool: str, arguments: dict, principal: Principal) -> memory.Outcome:
+        entity = definitions.load()["entities"][entity_name]
+        arguments = dict(arguments)
+        issuer = entity.get("issuer")
+        if issuer:
+            supplied = arguments.get(issuer)
+            values = supplied if isinstance(supplied, list) else [supplied]
+            values = [v for v in values if v not in (None, "")]
+            if any(not _same_identity(v, principal.identity) for v in values):
+                return _refuse(f"Not recorded: {issuer} must be the signed-in operator "
+                               f"({principal.identity}); this connector does not record on behalf of "
+                               "anyone else.")
+            arguments[issuer] = principal.identity
+        values = {f["name"]: arguments.get(f["name"]) for f in entity["fields"]}
+        flags = {k: bool(arguments.get(k)) for k in (entity["sourceKind"].get("flags") or {})}
+        try:
+            return memory.record(entity_name, values, supersede=arguments.get("supersede"), flags=flags,
+                                 dry_run=bool(arguments.get("dry_run")), client=self.client_factory(),
+                                 env=self.provenance_env, source=f"camayoc:connector {tool}")
+        except quipu.Unreachable as exc:
+            return memory.Outcome(3, [f"Not recorded: Quipu is unreachable ({exc}). Nothing was queued; "
+                                      "try again when it is back."])
+
+    # -- reads ----------------------------------------------------------------------
+
+    def _scope(self, graph) -> list[str] | memory.Outcome:
+        if graph in (None, ""):
+            return list(self.config.read_graphs)
+        if graph not in self.config.read_graphs:
+            return _refuse(f"graph {str(graph)[:120]!r} is outside this connector's read scope; "
+                           f"allowed: {', '.join(self.config.read_graphs)}")
+        return [graph]
+
+    @staticmethod
+    def _json(data) -> memory.Outcome:
+        return memory.Outcome(0, [json.dumps(data, ensure_ascii=False)], data if isinstance(data, dict) else None)
+
+    def _search(self, arguments: dict) -> memory.Outcome:
+        query = arguments.get("query")
+        if not isinstance(query, str) or not query.strip():
+            return _refuse("query is required")
+        scope = self._scope(arguments.get("graph"))
+        if isinstance(scope, memory.Outcome):
+            return scope
+        limit = arguments.get("limit", 10)
+        limit = max(1, min(MAX_SEARCH, limit if isinstance(limit, int) and not isinstance(limit, bool) else 10))
+        return self._json(self.client_factory().search(query, graphs=scope, limit=limit))
+
+    def _ask(self, arguments: dict) -> memory.Outcome:
+        name = arguments.get("name")
+        if not isinstance(name, str) or not name.strip():
+            return _refuse("name is required (or 'list')")
+        params = arguments.get("params") or {}
+        if not isinstance(params, dict):
+            return _refuse("params must be an object")
+        scope = self._scope(arguments.get("graph"))
+        if isinstance(scope, memory.Outcome):
+            return scope
+        body = {"name": name, "params": params, "graph": scope[0]}
+        return self._json(self.client_factory()._request("/ask", body))
+
+    def _entity(self, arguments: dict) -> memory.Outcome:
+        iri = arguments.get("iri")
+        if not isinstance(iri, str) or not _GRAPH_IRI.match(iri.strip()):
+            return _refuse("iri must be one full IRI")
+        froms = " ".join(f"FROM <{g}>" for g in self.config.read_graphs)
+        sparql = (f"SELECT ?p ?o {froms} WHERE {{ <{iri.strip()}> ?p ?o }} "
+                  f"ORDER BY ?p ?o LIMIT {MAX_ENTITY_ROWS + 1}")
+        rows = self.client_factory().query(sparql)
+        data = {"iri": iri.strip(), "graphs": list(self.config.read_graphs),
+                "facts": rows[:MAX_ENTITY_ROWS], "truncated": len(rows) > MAX_ENTITY_ROWS}
+        return self._json(data)
+
+    # -- dispatch -------------------------------------------------------------------
+
+    def call(self, name: str, arguments: dict, principal: Principal) -> memory.Outcome:
+        try:
+            if name == "quipu_search":
+                return self._search(arguments)
+            if name == "quipu_ask":
+                return self._ask(arguments)
+            if name == "quipu_entity":
+                return self._entity(arguments)
+            route = _routes().get(name)
+            if route is None:
+                return _refuse(f"unknown tool {name}")
+            kind, entity_name, _ = route
+            if kind == "record":
+                return self._record(entity_name, name, arguments, principal)
+            # recall_* reads only camayoc's own memory planes.
+            return mcp.call(name, arguments)
+        except quipu.QuipuError as exc:
+            return memory.Outcome(3, [f"camayoc: {exc}"])
+        except Exception as exc:  # noqa: BLE001 - one bad call must never take the server down
+            return memory.Outcome(3, [f"camayoc: could not run {name} ({type(exc).__name__})"])
+
+    def handle(self, msg, principal: Principal) -> dict | None:
+        if not isinstance(msg, dict):
+            return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "invalid request"}}
+        method, mid = msg.get("method"), msg.get("id")
+        if mid is None:
+            return None
+        if method == "tools/list":
+            return {"jsonrpc": "2.0", "id": mid, "result": {"tools": tool_list()}}
+        if method == "tools/call":
+            params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+            arguments = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+            out = self.call(str(params.get("name", "")), arguments, principal)
+            result = {"content": [{"type": "text", "text": "\n".join(out.lines)}], "isError": out.code != 0}
+            if out.data:
+                result["structuredContent"] = out.data
+            return {"jsonrpc": "2.0", "id": mid, "result": result}
+        if method in ("initialize", "ping"):
+            reply = mcp.handle(msg)
+            if method == "initialize":
+                reply["result"]["serverInfo"]["name"] = "camayoc-connector"
+                reply["result"]["instructions"] = (
+                    "Agent memory for the signed-in operator. record_<entity> writes one typed record; "
+                    "the operator identity is taken from the sign-in, never from arguments. "
+                    "recall_<entity> and quipu_* read. Writes fail, and are not queued, when the "
+                    "store is unreachable.")
+            return reply
+        return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"method not found: {method}"}}
+
+
+# ---- HTTP -------------------------------------------------------------------------
+
+def make_handler(connector: Connector):
+    config = connector.config
+    resource_path = urllib.parse.urlsplit(config.resource).path or "/"
+    metadata_paths = {METADATA_PATH, METADATA_PATH + resource_path.rstrip("/")}
+
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "camayoc-connector"
+        sys_version = ""
+
+        def log_message(self, *args):  # tokens appear in no log line
+            pass
+
+        def _send(self, status: int, body: bytes | None, headers: dict | None = None):
+            self.send_response(status)
+            for key, value in (headers or {}).items():
+                self.send_header(key, value)
+            if body is not None:
+                self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body or b"")))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            if body:
+                self.wfile.write(body)
+
+        def _json(self, status: int, data, headers: dict | None = None):
+            self._send(status, json.dumps(data).encode(), headers)
+
+        def _challenge(self, status: int, error: str | None, description: str):
+            value = f'Bearer resource_metadata="{config.metadata_url}"'
+            if error:
+                value += f', error="{error}", error_description="{description}"'
+            self._json(status, {"error": error or "unauthorized", "error_description": description},
+                       {"WWW-Authenticate": value})
+
+        def do_GET(self):
+            path = urllib.parse.urlsplit(self.path).path
+            if path in metadata_paths:
+                return self._json(200, config.metadata())
+            if path == resource_path:
+                return self._send(405, None, {"Allow": "POST"})
+            return self._json(404, {"error": "not found"})
+
+        def do_DELETE(self):
+            path = urllib.parse.urlsplit(self.path).path
+            if path == resource_path:
+                return self._send(405, None, {"Allow": "POST"})
+            return self._json(404, {"error": "not found"})
+
+        def do_POST(self):
+            if urllib.parse.urlsplit(self.path).path != resource_path:
+                return self._json(404, {"error": "not found"})
+            origin = self.headers.get("Origin")
+            if origin is not None and origin not in config.allowed_origins:
+                return self._json(403, {"error": "origin not allowed"})
+            auth = self.headers.get("Authorization", "")
+            scheme, _, token = auth.partition(" ")
+            if scheme.lower() != "bearer" or not token.strip():
+                return self._challenge(401, None, "sign-in required")
+            try:
+                principal = connector.introspector.principal(token.strip())
+            except Unauthorized as exc:
+                return self._challenge(401, "invalid_token", str(exc))
+            except Forbidden as exc:
+                return self._challenge(403, "insufficient_scope", str(exc))
+            try:
+                length = int(self.headers.get("Content-Length", ""))
+            except ValueError:
+                return self._json(411, {"error": "Content-Length required"})
+            if length < 0 or length > MAX_BODY:
+                return self._json(413, {"error": "request too large"})
+            try:
+                msg = json.loads(self.rfile.read(length) or b"null")
+            except ValueError:
+                return self._json(400, {"jsonrpc": "2.0", "id": None,
+                                        "error": {"code": -32700, "message": "parse error"}})
+            if isinstance(msg, list):
+                return self._json(400, {"jsonrpc": "2.0", "id": None,
+                                        "error": {"code": -32600, "message": "batches are not supported"}})
+            reply = connector.handle(msg, principal)
+            if reply is None:
+                return self._send(202, None)
+            return self._json(200, reply)
+
+    return Handler
+
+
+def build(config: Config | None = None, **kwargs) -> ThreadingHTTPServer:
+    config = config or Config.from_env()
+    connector = Connector(config, **kwargs)
+    server = ThreadingHTTPServer((config.host, config.port), make_handler(connector))
+    server.connector = connector
+    return server
+
+
+def main() -> int:
+    try:
+        server = build()
+    except (ConfigError, OSError) as exc:
+        print(f"camayoc connector: {exc}", file=sys.stderr)
+        return 2
+    host, port = server.server_address[:2]
+    print(f"camayoc connector on http://{host}:{port}", file=sys.stderr)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
