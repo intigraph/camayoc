@@ -6,6 +6,7 @@ import os
 import queue
 import threading
 import subprocess
+import stat
 import sys
 import tempfile
 import zipfile
@@ -18,11 +19,14 @@ def smoke(artifact):
         root = Path(tmp).resolve()
         bundle = root / 'extension with spaces'
         with zipfile.ZipFile(artifact) as archive:
-            archive.extractall(bundle)
-            for info in archive.infolist():
-                mode = info.external_attr >> 16
-                if not info.is_dir() and mode:
-                    (bundle / info.filename).chmod(mode & 0o777)
+            if sys.platform == 'darwin' and any(stat.S_ISLNK(i.external_attr >> 16) for i in archive.infolist()):
+                subprocess.run(['ditto', '-x', '-k', str(artifact), str(bundle)], check=True)
+            else:
+                archive.extractall(bundle)
+                for info in archive.infolist():
+                    mode = info.external_attr >> 16
+                    if not info.is_dir() and mode:
+                        (bundle / info.filename).chmod(mode & 0o777)
         manifest = json.loads((bundle / 'manifest.json').read_text())
         config = manifest['server']['mcp_config']
         command = [config['command'], *config.get('args', [])]

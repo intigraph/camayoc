@@ -192,9 +192,12 @@ The source archive and compatibility descriptors retain their existing formats.
 Download the selected release assets and verify before extracting:
 
 ```bash
-sha256sum -c SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
 tar -xzf camayoc-v0.1.0.tar.gz
 ```
+
+From v0.1.14, `SHA256SUMS` also lists the Claude Desktop `.mcpb` bundles, so
+`--ignore-missing` skips any assets you did not download.
 
 The checksum establishes agreement with the published asset. Automated consumers
 must also pin the independently reviewed digest and revision; a checksum fetched
