@@ -1,0 +1,16 @@
+# Camayoc-owned companion to the vendored recruitment shapes.
+#
+# jobs.ttl carries its capability and verdict profiles as sh:NodeShape nodes,
+# the range of aegis:capabilityProfile and aegis:verdictShape. A governed
+# receiver admits a class only when a loaded shape set names it with
+# sh:targetClass or rdfs:subClassOf. Without this shape, nothing in the
+# repository share names sh:NodeShape, so the receiver quarantines the whole
+# share as off-vocabulary instead of admitting it.
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix jobs: <https://w3id.org/intigraph/camayoc/id/jobs/> .
+
+jobs:ProfileReferenceShape a sh:NodeShape ;
+    rdfs:comment "Profile and verdict references are named nodes; this grants nothing." ;
+    sh:targetClass sh:NodeShape ;
+    sh:nodeKind sh:IRI .

@@ -6,7 +6,8 @@
     "jobs.ttl"
   ],
   "shapes": [
-    "vendor/recruitment-shapes.ttl"
+    "vendor/recruitment-shapes.ttl",
+    "profile-shapes.ttl"
   ],
   "queries": [
     "queries/by-kind.rq",

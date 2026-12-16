@@ -149,7 +149,7 @@ class Publication(unittest.TestCase):
         def engine(args):
             operation = args[1]
             if operation == "validate":
-                self.assertEqual(Path(args[3]).name, "recruitment-shapes.ttl")
+                self.assertIn(Path(args[3]).name, {"recruitment-shapes.ttl", "profile-shapes.ttl"})
             elif operation == "shapes":
                 shapes.parse(args[4])
             elif operation == "knot":
@@ -159,6 +159,10 @@ class Publication(unittest.TestCase):
 
         with patch.object(builder, "register_queries", side_effect=lambda b, d, q: definitions.extend(q)):
             builder.load_jobs(ROOT.parent, "fixture-engine", "fixture-db", engine)
+        # The receiver admits only classes a carried shape names; the profile
+        # and verdict nodes are sh:NodeShape, which the vendored shapes never name.
+        self.assertIn(URIRef("http://www.w3.org/ns/shacl#NodeShape"),
+                      set(shapes.objects(None, URIRef("http://www.w3.org/ns/shacl#targetClass"))))
         provisional = next(d for d in definitions if d["name"] == "camayoc_jobs_run_conclusion")
         self.assertIn("provisional", provisional["description"])
         query = (ROOT.parent / "queries/repository-share-camayoc.rq").read_text()

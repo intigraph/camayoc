@@ -259,9 +259,11 @@ def load_jobs(source, binary, database, run):
     jobs = runpy.run_path(str(Path(__file__).with_name("repository_jobs.py")))
     jobs["inventory"](source)
     pack = Path(source) / "packs/jobs"
-    shapes = pack / "vendor/recruitment-shapes.ttl"
-    run([binary, "validate", "--shapes", shapes, "--data", pack / "jobs.ttl"])
-    run([binary, "shapes", "load", "camayoc-jobs-recruitment", shapes, "--db", database])
+    for name, relative in (("camayoc-jobs-recruitment", jobs["VENDORED_SHAPES"]),
+                           ("camayoc-jobs-profiles", jobs["PROFILE_SHAPES"])):
+        shapes = pack / relative
+        run([binary, "validate", "--shapes", shapes, "--data", pack / "jobs.ttl"])
+        run([binary, "shapes", "load", name, shapes, "--db", database])
     run([binary, "knot", pack / "jobs.ttl", "--graph", jobs["GRAPH"], "--db", database])
     register_queries(binary, database, jobs["queries"](source))
 
@@ -400,7 +402,12 @@ batch_size = 64
         or type(imported.get("triples", {}).get("accepted")) is not int
         or imported["triples"]["accepted"] <= 3
     ):
-        raise ValueError("repository receiver did not admit a non-stub corpus")
+        raise ValueError("repository receiver did not admit a non-stub corpus: " + json.dumps({
+            "outcome": imported.get("outcome"),
+            "triples": imported.get("triples"),
+            "blockers": imported.get("promotion", {}).get("blockers"),
+            "off_vocabulary": imported.get("validation", {}).get("off_vocabulary"),
+        }, sort_keys=True))
     run([binary, "import", "promote", imported["share_id"], "--db", receiver])
     (jobs_result,) = local_mcp(binary, receiver, [("quipu_query", {
         "query": runpy.run_path(str(Path(__file__).with_name("repository_jobs.py")))["queries"](source)[0]["template"],
