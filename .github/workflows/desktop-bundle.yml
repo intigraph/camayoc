@@ -108,6 +108,8 @@ jobs:
           set -euo pipefail
           keychain="$RUNNER_TEMP/signing.keychain-db"
           keychain_password=$(openssl rand -hex 24)
+          umask 077
+          trap 'rm -f "$RUNNER_TEMP/developer-id.p12"' EXIT
           echo "$MACOS_DEVELOPER_ID_P12" | base64 --decode > "$RUNNER_TEMP/developer-id.p12"
           security create-keychain -p "$keychain_password" "$keychain"
           security set-keychain-settings -lut 21600 "$keychain"
@@ -121,11 +123,14 @@ jobs:
       - name: Validate, pack and prove manifest launch in clean HOME
         env:
           ARCH: ${{ matrix.arch }}
+          SIGNING_MODE: ${{ steps.signing.outputs.mode }}
         run: |
           set -euo pipefail
-          python scripts/build_desktop_bundle.py --cy-dir dist/cy --quipu-server native/quipu-server --arch "$ARCH" --output bundles
+          set --
+          if [ "$SIGNING_MODE" = developer-id ]; then set -- --signed-macos; fi
+          python scripts/build_desktop_bundle.py "$@" --cy-dir dist/cy --quipu-server native/quipu-server --arch "$ARCH" --output bundles
           python scripts/smoke_desktop_bundle.py bundles/*.mcpb
-      - name: Notarize and prove Gatekeeper acceptance of the unpacked bundle
+      - name: Notarize and verify both unpacked executables
         if: github.event_name != 'pull_request' && steps.signing.outputs.mode == 'developer-id'
         env:
           APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
@@ -133,6 +138,8 @@ jobs:
           APPLE_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
         run: |
           set -euo pipefail
+          umask 077
+          trap 'rm -f "$RUNNER_TEMP/notary.p8"' EXIT
           echo "$APPLE_NOTARY_KEY" | base64 --decode > "$RUNNER_TEMP/notary.p8"
           python scripts/macos_sign_desktop.py notarize bundles/*.mcpb --key "$RUNNER_TEMP/notary.p8"
           rm -f "$RUNNER_TEMP/notary.p8"

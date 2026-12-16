@@ -43,6 +43,24 @@ class BundleManifest(unittest.TestCase):
                 artifact = Path(run.call_args.args[0][-1])
                 self.assertEqual(artifact.name, f'camayoc-{manifest["version"]}-{label}-x64.mcpb')
 
+    def test_signed_macos_preserves_framework_links(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            versions = root / 'dist' / 'Python.framework' / 'Versions'
+            (versions / '3.11').mkdir(parents=True)
+            (versions / 'Current').symlink_to('3.11', target_is_directory=True)
+            (root / 'dist/cy').touch()
+            (root / 'quipu-server').touch()
+            (root / 'LICENSE').touch()
+            with patch.object(sys, 'argv', ['build', '--cy-dir', str(root / 'dist'), '--quipu-server',
+                    str(root / 'quipu-server'), '--platform', 'darwin', '--signed-macos', '--arch',
+                    'arm64', '--output', str(root / 'out')]), patch.object(build.subprocess, 'run') as run:
+                build.main()
+            pack = run.call_args.args[0]
+            self.assertEqual(pack[:4], ['ditto', '-c', '-k', '--norsrc'])
+            link = Path(pack[-2]) / 'server/Python.framework/Versions/Current'
+            self.assertEqual(link.readlink(), Path('3.11'))
+
     def test_windows_requires_version_and_matching_checksum(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

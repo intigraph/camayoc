@@ -45,9 +45,18 @@ hardened runtime and a secure timestamp, before packing. After the smoke proof
 it submits the packed bundle to Apple's notary service and requires `Accepted`.
 It then unpacks the bundle with `ditto` and requires each binary to pass
 `codesign --verify --strict` with a Developer ID authority, a timestamp and the
-hardened runtime. `spctl --assess --type execute` must report `source=Notarized Developer ID` for
-`server/cy` and `server/quipu-server`. A bare binary cannot hold a stapled
+hardened runtime. Both `server/cy` and `server/quipu-server` must also pass
+`codesign --verify --strict --check-notarization -R=notarized`. CI logs
+`spctl --assess --type execute` for diagnosis because that assessment can
+reject standalone tools as non-apps. A bare binary cannot hold a stapled
 ticket, so Gatekeeper checks notarization online at first launch.
+
+Signed builds validate the manifest with MCPB and pack the ZIP with `ditto`
+to preserve framework symlinks. On the first credentialed run, compare
+`Python.framework/Versions/Current` and its target in the frozen tree, the
+unpacked archive and the Claude Desktop installation. Record any flattened
+links and the result of `codesign --verify --strict` on the installed
+framework. The CI extraction cannot prove how Claude Desktop handles links.
 
 Configure the GitHub `macos-release` environment with required reviewers and
 restrict deployments to version tags (`v*`) and the `main` branch for manual

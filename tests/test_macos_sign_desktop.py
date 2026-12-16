@@ -140,13 +140,17 @@ class Verify(unittest.TestCase):
             with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
                 signer.check_signature(Path('cy'), run=runner(weak))
 
-    def test_gatekeeper_requires_notarized_source(self):
-        accepted = Result(stderr='cy: accepted\nsource=Notarized Developer ID\n')
-        self.assertIn('Notarized', signer.check_gatekeeper(Path('cy'), run=lambda c, **_: accepted))
-        for result in (Result(stderr='cy: accepted\nsource=Developer ID\n'),
-                       Result(stderr='cy: rejected\nsource=Notarized Developer ID', returncode=3)):
-            with self.subTest(result=result.stderr), self.assertRaises(ValueError):
-                signer.check_gatekeeper(Path('cy'), run=lambda c, **_: result)
+    def test_notarization_requires_ticket_even_if_spctl_accepts(self):
+        def run(command, **options):
+            if command[0] == 'spctl':
+                return Result(stderr='cy: accepted\nsource=Notarized Developer ID\n')
+            self.assertEqual(command, ['codesign', '--verify', '--strict', '--check-notarization',
+                                       '-R=notarized', '--verbose=2', 'cy'])
+            self.assertTrue(options['check'])
+            raise subprocess.CalledProcessError(3, command, stderr='cy: test-requirement: failed')
+
+        with patch('builtins.print'), self.assertRaises(subprocess.CalledProcessError):
+            signer.check_notarization(Path('cy'), run=run)
 
     def test_verify_checks_unpacked_entry_point_and_store(self):
         def run(command, **_):
@@ -161,7 +165,8 @@ class Verify(unittest.TestCase):
             calls.append(command)
             if command[0] == 'spctl':
                 self.assertEqual(command[:-1], ['spctl', '--assess', '--type', 'execute', '--verbose=2'])
-                return Result(stderr='accepted\nsource=Notarized Developer ID')
+                return Result(stderr='rejected (the code is valid but does not seem to be an app)',
+                              returncode=3)
             return Result(stderr=GOOD_DISPLAY)
         calls = []
         with patch('builtins.print'):
@@ -169,7 +174,9 @@ class Verify(unittest.TestCase):
         self.assertEqual(sorted(names), ['server/_internal/lib.dylib', 'server/cy', 'server/quipu-server'])
         assessed = [Path(c[-1]).name for c in calls if c[0] == 'spctl']
         self.assertEqual(assessed, ['cy', 'quipu-server'])
-        self.assertEqual(sum(1 for c in calls if c[:2] == ['codesign', '--verify']), 3)
+        tickets = [Path(c[-1]).name for c in calls if '-R=notarized' in c and '--check-notarization' in c]
+        self.assertEqual(tickets, assessed)
+        self.assertEqual(sum(1 for c in calls if c[:2] == ['codesign', '--verify']), 5)
 
 
     def test_missing_executable_refuses_before_assessment(self):
@@ -241,6 +248,17 @@ class Workflows(unittest.TestCase):
         self.assertEqual(receipt['env']['MODE'],
                          "${{ github.event_name == 'pull_request' && 'ad-hoc' || steps.signing.outputs.mode }}")
 
+    def test_notary_failure_removes_decoded_key(self):
+        workflow = yaml.safe_load((ROOT / '.github/workflows/desktop-bundle.yml').read_text())
+        script = next(s['run'] for s in workflow['jobs']['bundle']['steps']
+                      if 'notary.p8' in s.get('run', ''))
+        with tempfile.TemporaryDirectory() as tmp:
+            stub = 'python() { test -s "$RUNNER_TEMP/notary.p8" || exit 2; return 42; }\n'
+            result = subprocess.run(['bash', '-c', stub + script], cwd=tmp,
+                                    env=dict(os.environ, RUNNER_TEMP=tmp, APPLE_NOTARY_KEY='dGVzdA=='))
+            self.assertEqual(result.returncode, 42)
+            self.assertFalse((Path(tmp) / 'notary.p8').exists())
+
     def test_desktop_signs_before_pack_and_verifies_after(self):
         workflow = yaml.safe_load((ROOT / '.github/workflows/desktop-bundle.yml').read_text())
         self.assertNotIn('secrets', workflow[True]['workflow_call'])
@@ -248,7 +266,7 @@ class Workflows(unittest.TestCase):
         order = [names.index(n) for n in (
             'Decide Developer ID signing', 'Sign frozen cy and native store with Developer ID',
             'Validate, pack and prove manifest launch in clean HOME',
-            'Notarize and prove Gatekeeper acceptance of the unpacked bundle',
+            'Notarize and verify both unpacked executables',
             'Record checksum and signing state')]
         self.assertEqual(order, sorted(order))
 

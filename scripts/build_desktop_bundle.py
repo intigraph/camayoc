@@ -21,9 +21,13 @@ def main():
     parser.add_argument('--quipu-sha256', help='SHA256 of the verified store executable (required for Windows)')
     parser.add_argument('--arch', choices=['arm64', 'x64'], required=True)
     parser.add_argument('--platform', choices=['darwin', 'win32'], default='win32' if sys.platform == 'win32' else 'darwin')
+    parser.add_argument('--signed-macos', action='store_true',
+                        help='Preserve signed framework symlinks in the macOS ZIP archive')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     windows = args.platform == 'win32'
+    if windows and args.signed_macos:
+        parser.error('--signed-macos requires darwin')
     if windows and args.arch != 'x64':
         parser.error('Windows bundles require x64')
     executable = 'cy.exe' if windows else 'cy'
@@ -39,7 +43,7 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     stage = args.output / ('desktop-' + args.platform + '-' + args.arch)
     stage.mkdir()
-    shutil.copytree(args.cy_dir, stage / 'server')
+    shutil.copytree(args.cy_dir, stage / 'server', symlinks=args.signed_macos)
     shutil.copy2(args.quipu_server, stage / 'server' / server)
     (stage / 'server' / server).chmod(0o755)
     (stage / 'manifest.json').write_text(json.dumps({
@@ -63,7 +67,11 @@ def main():
     mcpb = [shutil.which('npx.cmd') or 'npx.cmd', *MCPB[1:]] if windows else MCPB
     subprocess.run([*mcpb, 'validate', str(stage / 'manifest.json')], check=True)
     artifact = args.output / f'camayoc-{version}-{"windows" if windows else "macos"}-{args.arch}.mcpb'
-    subprocess.run([*mcpb, 'pack', str(stage), str(artifact)], check=True)
+    if args.signed_macos:
+        # Flattening Versions/Current changes the sealed framework layout.
+        subprocess.run(['ditto', '-c', '-k', '--norsrc', str(stage), str(artifact)], check=True)
+    else:
+        subprocess.run([*mcpb, 'pack', str(stage), str(artifact)], check=True)
     print(artifact)
 
 

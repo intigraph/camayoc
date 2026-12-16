@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Developer ID signing, notarization and Gatekeeper proof for macOS bundles.
+"""Developer ID signing, notarization and ticket verification for macOS bundles.
 
 Subcommands, in the order the desktop workflow runs them:
 
@@ -17,9 +17,9 @@ Subcommands, in the order the desktop workflow runs them:
     refuse anything but ``Accepted``. A bare binary cannot hold a stapled
     ticket, so Gatekeeper looks the ticket up online.
 ``verify``
-    Unpack the ``.mcpb`` exactly as an installer would and prove each Mach-O
+    Unpack the ``.mcpb`` with ditto and prove each Mach-O
     still verifies strictly, is signed by Developer ID with the hardened runtime
-    and a timestamp, and that Gatekeeper reports notarized Developer ID.
+    and a timestamp, and require notarization for both command-line tools.
 """
 import argparse
 import json
@@ -39,7 +39,6 @@ MACHO_MAGIC = {
         'cafebabe', 'bebafeca',  # universal
     )
 }
-GATEKEEPER_SOURCE = 'source=Notarized Developer ID'
 
 
 def signing_mode(environ):
@@ -139,18 +138,18 @@ def check_signature(path, run=subprocess.run):
         raise ValueError(f'{path}: ' + '; '.join(problems))
 
 
-def check_gatekeeper(path, run=subprocess.run):
-    result = run(['spctl', '--assess', '--type', 'execute',
-                  '--verbose=2', str(path)], capture_output=True, text=True)
-    report = (result.stdout + result.stderr).strip()
-    if result.returncode != 0 or GATEKEEPER_SOURCE not in report.splitlines():
-        raise ValueError(f'{path}: Gatekeeper did not accept as notarized Developer ID: {report}')
-    return report
+def check_notarization(path, run=subprocess.run):
+    # The execute assessment expects an app bundle. Log its diagnostics, but
+    # use the notarized code requirement for standalone Mach-O executables.
+    assessment = run(['spctl', '--assess', '--type', 'execute', '--verbose=2', str(path)],
+                     capture_output=True, text=True)
+    print(f'spctl diagnostic ({assessment.returncode}):', assessment.stdout, assessment.stderr)
+    run(['codesign', '--verify', '--strict', '--check-notarization', '-R=notarized',
+         '--verbose=2', str(path)], check=True)
 
 
 def verify(mcpb, run=subprocess.run):
     with tempfile.TemporaryDirectory(prefix='verify-mcpb-') as temp:
-        # ditto keeps symlinks and extended attributes, as an installer does.
         run(['ditto', '-x', '-k', str(mcpb), temp], check=True)
         root = Path(temp)
         manifest = json.loads((root / 'manifest.json').read_text())
@@ -164,9 +163,8 @@ def verify(mcpb, run=subprocess.run):
                 raise ValueError(f'{path.relative_to(root)} missing or not Mach-O')
         for path in binaries:
             check_signature(path, run)
-        # Gatekeeper judges what is launched: the entry point and the store it starts.
         for path in executables:
-            print(check_gatekeeper(path, run))
+            check_notarization(path, run)
         return [str(p.relative_to(root)) for p in binaries]
 
 
