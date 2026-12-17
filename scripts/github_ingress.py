@@ -43,8 +43,8 @@ so the webhook receiver and the budgeted poller cannot disagree about meaning:
   Full repository metadata is asserted when its content differs from the
   digest last written (spool table repo_assertions). Otherwise the repository
   node is omitted; inGitHubRepository edges still resolve to its existing IRI.
-  Attempts after a failed write send the full repository node, including across
-  restart; activity identity stays the same.
+  Only refusal of an edge-only reference forces a full node on retry.
+  Transport failures leave the digest check in effect.
 
 Only identifiers, times, verdict words and @-mentions leave the payload:
 never comment, review or PR bodies, commit messages or logs.
@@ -614,6 +614,9 @@ def _secure_spool_file(path: str, mode: int, group_shared: bool) -> None:
         raise PermissionError(f"shared spool file {path} has mode {perms:04o}; expected 0660")
 
 
+REPO_REFUSAL = "refused without repository metadata: "
+
+
 class Spool:
     """The one durable queue every transport feeds. Thread-safe by a lock."""
 
@@ -758,9 +761,7 @@ class Spool:
 
     def set_aside(self, delivery: str, attempts: int, now: float, reason: str) -> None:
         """Keep the delivery pending, counted, and out of the head of the due order."""
-        with self.lock:
-            self.conn.execute("UPDATE deliveries SET attempts=?, next_at=?, reason=? WHERE id=?",
-                              (attempts + 1, now + SET_ASIDE_SECONDS, reason[:500], delivery))
+        self._reschedule(delivery, attempts, now + SET_ASIDE_SECONDS, reason)
 
     def has(self, delivery: str) -> bool:
         with self.lock:
@@ -862,9 +863,22 @@ class Spool:
 
     def retry(self, delivery: str, attempts: int, now: float, reason: str) -> None:
         delay = min(5 * 2 ** attempts, 900)
+        self._reschedule(delivery, attempts, now + delay, reason)
+
+    def needs_repository(self, delivery: str) -> bool:
+        """A refused reference needs a full retry even if a peer restored the digest."""
+        with self.lock:
+            row = self.conn.execute("SELECT reason FROM deliveries WHERE id=?", (delivery,)).fetchone()
+        return bool(row and (row[0] or "").startswith(REPO_REFUSAL))
+
+    def _reschedule(self, delivery: str, attempts: int, next_at: float, reason: str) -> None:
+        # Preserve the existing spool marker through timeouts and set-asides
+        # until the store gives a definitive answer to the full write.
+        if attempts and self.needs_repository(delivery) and not reason.startswith(REPO_REFUSAL):
+            reason = REPO_REFUSAL + reason
         with self.lock:
             self.conn.execute("UPDATE deliveries SET attempts=?, next_at=?, reason=? WHERE id=?",
-                              (attempts + 1, now + delay, reason[:500], delivery))
+                              (attempts + 1, next_at, reason[:500], delivery))
 
     def requeue(self, reason_like: str, limit: int, *, apply: bool = False) -> dict:
         """Preview or release one oldest-first batch of matching quarantines.
@@ -1170,7 +1184,7 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
                 # rebuild). Forget the digest and retry: the next attempt asserts
                 # the repository in full, and only that one can be judged permanent.
                 spool.set_repo_asserted(repo[0], None)
-                spool.retry(delivery, attempts, now, f"refused without repository metadata: {exc}")
+                spool.retry(delivery, attempts, now, f"{REPO_REFUSAL}{exc}")
                 tally("retry")
                 return
             if isinstance(exc, EpisodeRefused):
@@ -1189,12 +1203,9 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
     def prepare(entry):
         delivery, key, body, attempts = entry
         repo = repository_digest(body)
-        if repo is not None and attempts == 0:
+        if repo is not None and not (attempts and spool.needs_repository(delivery)):
             body, elided = elide_repository(body, spool.repo_asserted(repo[0]))
         else:
-            # A peer may refill the shared digest after this delivery's elided
-            # refusal. Persisted attempts keep every retry self-contained,
-            # including after restart; a full-body refusal can then quarantine.
             elided = False
         return delivery, key, body, repo, elided, attempts
 

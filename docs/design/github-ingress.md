@@ -411,8 +411,9 @@ first producer.
    A failed write records nothing. If the store refuses an
    edge-only reference (for example after a store rebuild), the drain forgets
    the digest and retries with the full node; only a full body's refusal is
-   quarantined as permanent. Attempts after a failed write remain
-   self-contained across restart. A fresh spool or explicit digest reset causes
+   quarantined as permanent. The refusal marker survives timeouts and
+   restarts. Other retries check the current digest so a transport failure
+   adds no repository provenance. A fresh spool or explicit digest reset causes
    a full assertion. Deployments retaining the spool retain `repo_assertions`.
    The disposable HTTP/SQLite regression checks that eight unchanged
    deliveries leave all eight initial repository rows unchanged, including
