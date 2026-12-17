@@ -608,6 +608,23 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual([True, False, True], [bool(r) and "githubUrl" in r[0]["properties"] for r in repos])
         self.assertEqual("https://github.com/intigraph/camayoc-renamed", repos[2][0]["properties"]["githubUrl"])
 
+    def test_transport_retries_keep_unchanged_repository_reference_only(self):
+        spool = gi.Spool(":memory:")
+        writer = Collect()
+        for i, name in enumerate(("push", "pull_request.closed", "check_run.completed")):
+            rec = delivery(name)
+            now = i * 100
+            spool.add(str(i), rec["headers"]["X-GitHub-Event"], rec["body"], now=now)
+            if i:
+                self.assertEqual({"retry": 1}, gi.drain_once(
+                    spool, actor="tester", writer=Collect(fail=1), now=now))
+            self.assertEqual({"written": 1}, gi.drain_once(
+                spool, actor="tester", writer=writer, now=now + 10))
+            expected = episode(name)
+            if i:
+                expected["nodes"] = [n for n in expected["nodes"] if n["type"] != "GitHubRepository"]
+            self.assertEqual(expected, writer.bodies[-1])
+
     def test_a_failed_write_does_not_mark_the_repository_written(self):
         spool = gi.Spool(":memory:")
         spool.add("d1", "push", delivery("push")["body"], now=0)
@@ -657,6 +674,8 @@ class ReplayTests(unittest.TestCase):
                 self.assertEqual({"written": 1}, gi.drain_once(
                     spool, actor="t", writer=Collect(), now=5))
                 self.assertIsNotNone(spool.repo_asserted("github.R_kgDOTvaTnA"))
+                self.assertEqual({"retry": 1}, gi.drain_once(
+                    spool, actor="t", writer=Collect(fail=1), now=100))
                 spool.conn.close()
                 spool = gi.Spool(str(path))
                 seen = []
@@ -2283,8 +2302,15 @@ class RepositoryReferenceHttpTests(unittest.TestCase):
             for path in sorted(DELIVERIES.glob("*.json")):
                 rec = json.loads(path.read_text())
                 spool.add(rec["headers"]["X-GitHub-Delivery"], rec["headers"]["X-GitHub-Event"], rec["body"])
-            counts = gi.drain_once(spool, actor="tester", writer=write)
-            self.assertEqual({"written": 8, "ignored": 1, "quarantined": 1}, counts,
+            def interrupt_second(body):
+                if len(bodies) == 1:
+                    raise TimeoutError("delivery interrupted")
+                write(body)
+
+            counts = gi.drain_once(spool, actor="tester", writer=interrupt_second, now=10)
+            self.assertEqual({"written": 1, "retry": 7, "ignored": 1, "quarantined": 1}, counts)
+            counts = gi.drain_once(spool, actor="tester", writer=write, now=100)
+            self.assertEqual({"written": 7}, counts,
                              list(spool.conn.execute("SELECT id, reason FROM deliveries")))
             self.assertEqual(8, len(snapshots))
             self.assertEqual(8, len(snapshots[0]))
