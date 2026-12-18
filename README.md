@@ -127,11 +127,19 @@ the counts are then omitted, so drift is unknown rather than zero),
 `--source DIR` compares against (or registers) the `queries/*.json` of a
 camayoc checkout instead of the installed package. A store whose installed
 camayoc is behind main checks clean against its own package, so measure drift
-against a checkout of main. Make registration part of delivery, not a hand
-step: after the deployment updates that checkout, it runs
-`cy queries sync --source DIR --textfile PATH` through the store's
-authenticated write path. Running `cy queries check --source DIR --textfile PATH`
-on a schedule keeps the gauge current between deliveries. A checkout that holds
+against a checkout of main.
+
+**Delivery wiring is pending.** Nothing in this repository registers a merged
+query yet: CI only tests the rules, so a query merged to main stays unserved,
+and the drift alert stays firing, until the store is synced. The companion
+deployment change still has to (1) update a checkout of main, (2) run
+`cy queries sync --source DIR --plane-ns NS --textfile PATH` through the store's
+authenticated write path after each delivery, (3) run
+`cy queries check --source DIR --plane-ns NS --textfile PATH` on a schedule and
+(4) load the alert rules. Its acceptance probe is a changed query that reads as
+drift before delivery and clean after it with no hand step. Until that lands,
+run the sync by hand with the same checkout and plane. Quipu's own stored
+queries are a separate handoff; this check does not cover them. A checkout that holds
 no manifests, holds an unreadable one, or defines a query twice gives exit 3
 and success 0. That result is unknown, not zero.
 `config/prometheus/stored-query-drift.rules.yml` alerts when drift stays above

@@ -20,8 +20,12 @@ groups:
           summary: Quipu serves camayoc stored queries that differ from their source
           description: >-
             {{ $value }} camayoc stored queries are missing or differ from their
-            source for more than 1 h. Run `cy queries check` for the names; the
-            delivery step `cy queries sync` registers them.
+            source for more than 1 h. Use the checkout of main and the plane the
+            scheduled check uses (camayoc_stored_query_drift_source_info and
+            camayoc_stored_query_drift_plane_info): run `cy queries check
+            --source DIR --plane-ns NS` for the names, then `cy queries sync
+            --source DIR --plane-ns NS` registers them. Without --source an older
+            installed package can read clean or roll back newer definitions.
       - alert: CamayocStoredQueryDriftUnknown
         expr: camayoc_stored_query_drift_check_success == 0
         for: 1h

@@ -27,6 +27,13 @@ class DriftAlertRulesTest(unittest.TestCase):
         self.assertIn('state=~"missing|differ"', block)
         self.assertIn('for: 1h', block)
 
+    def test_the_drift_guidance_names_the_same_source_and_plane(self):
+        text = (RULES / 'stored-query-drift.rules.yml').read_text()
+        block = text.split('- alert: CamayocStoredQueryDrift\n', 1)[1].split('- alert:', 1)[0]
+        for command in ('cy queries check', 'cy queries sync'):
+            tail = ' '.join(block.split(command, 1)[1].split())
+            self.assertTrue(tail.startswith('--source DIR --plane-ns NS'), (command, tail[:60]))
+
     @unittest.skipUnless(shutil.which('promtool'), 'promtool not installed')
     def test_promtool_rule_tests_pass(self):
         for args in (['check', 'rules', 'stored-query-drift.rules.yml'],
