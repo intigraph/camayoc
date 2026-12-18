@@ -39,6 +39,7 @@ import sys
 import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 
 SHAPES = Path(__file__).resolve().parent.parent / "shapes" / "desire-path.shapes.ttl"
@@ -160,26 +161,30 @@ def subject_of(category: str, tool: str, error: str, tool_input: str | None, met
     return command_name(tool_input) or tool
 
 
-def reason_of(category: str, error: str, meta: dict) -> str:
+def reason_of(category: str, meta: dict) -> str:
     if category != "rejected-call":
         return ""
-    reason = meta.get("rejection_reason")
-    if not isinstance(reason, str) or not reason.strip():
-        reason = (error or "").strip().splitlines()[0] if (error or "").strip() else ""
-    return bounded(reason, REASON_MAX) or "unstated"
+    code = meta.get("rejection_reason")
+    if isinstance(code, str) and len(code) <= REASON_MAX and re.fullmatch(r"[A-Za-z0-9_-]+", code):
+        return code
+    return "unspecified"
+
+
+def instant(raw: str) -> tuple[datetime, Decimal]:
+    """Keep subsecond precision beyond datetime's microseconds for inclusive cutoffs."""
+    text = raw.strip().replace("Z", "+00:00")
+    fraction = re.search(r"\.\d+", text)
+    if fraction:
+        text = text[:fraction.start()] + text[fraction.end():]
+    moment = datetime.fromisoformat(text)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(timezone.utc), Decimal(fraction.group() if fraction else "0")
 
 
 def timestamp(raw: str) -> str:
     """Normalise dp's RFC 3339 timestamps to second-precision UTC."""
-    text = raw.strip().replace("Z", "+00:00")
-    text = re.sub(r"(\.\d{6})\d+", r"\1", text)
-    try:
-        moment = datetime.fromisoformat(text)
-    except ValueError:
-        moment = datetime.fromisoformat(text.split(" ")[0])
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=timezone.utc)
-    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return instant(raw)[0].strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def read_groups(db: Path, include_uncategorized: bool, since: str | None) -> list[Group]:
@@ -189,24 +194,24 @@ def read_groups(db: Path, include_uncategorized: bool, since: str | None) -> lis
         conn.execute("PRAGMA query_only = ON")
         sql = ("SELECT tool_name, tool_input, error, category, session_id, timestamp, metadata "
                "FROM desires")
-        params: tuple = ()
-        if since:
-            sql += " WHERE timestamp >= ?"
-            params = (since,)
+        cutoff = instant(since) if since is not None else None
         groups: dict[tuple, Group] = {}
-        for tool, tool_input, error, category, session, ts, meta_raw in conn.execute(sql, params):
+        for tool, tool_input, error, category, session, ts, meta_raw in conn.execute(sql):
             meta = metadata(meta_raw)
             cat = categorize(category, meta)
             if not cat or (cat == UNCATEGORIZED and not include_uncategorized):
                 continue
+            seen = instant(ts)
+            if cutoff is not None and seen < cutoff:
+                continue
             tool = bounded(tool or "", SUBJECT_MAX) or "unknown"
             subject = bounded(subject_of(cat, tool, error or "", tool_input, meta), SUBJECT_MAX)
-            reason = reason_of(cat, error or "", meta)
+            reason = reason_of(cat, meta)
             key = (cat, tool, subject or tool, reason)
             group = groups.setdefault(key, Group(*key))
             reported = meta.get("sessions")
             reported = reported if isinstance(reported, int) and reported > 0 else 0
-            group.add(session or "", timestamp(ts), reported)
+            group.add(session or "", seen[0].strftime("%Y-%m-%dT%H:%M:%SZ"), reported)
     finally:
         conn.close()
     return sorted(groups.values(), key=lambda g: (g.category, g.tool, g.subject, g.reason))
@@ -279,9 +284,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--db", type=Path, default=Path.home() / ".dp" / "desires.db")
     parser.add_argument("--host", default=socket.gethostname(),
                         help="host label for this store (default: this hostname)")
-    parser.add_argument("--since", help="only desires at or after this RFC 3339 timestamp")
     parser.add_argument("--include-uncategorized", action="store_true")
     out = parser.add_mutually_exclusive_group()
+    out.add_argument("--since", help="preview only desires at or after this RFC 3339 timestamp")
     out.add_argument("--knot-json", action="store_true", help="print a POST /knot body")
     out.add_argument("--post", metavar="SERVER", help="POST the snapshot to SERVER/knot")
     parser.add_argument("--token-file", type=Path, help="bearer token file for --post")

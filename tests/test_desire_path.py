@@ -8,7 +8,9 @@ connector's current output rather than a hand-edited copy.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
 import sqlite3
 import sys
@@ -52,7 +54,7 @@ class ConnectorTest(unittest.TestCase):
         access = groups[("access-request", "quipu:write graph=urn:aegis:feedback")]
         self.assertEqual(access.tool, "mcp__quipu__quipu_knot")
         rejected = groups[("rejected-call", "gh:api")]
-        self.assertEqual(rejected.reason, "refused: direct gh api is not available to jobs")
+        self.assertEqual(rejected.reason, "unspecified")
         self.assertEqual(rejected.count, 2)
 
     def test_existing_categories_keep_their_structural_subject(self) -> None:
@@ -75,12 +77,51 @@ class ConnectorTest(unittest.TestCase):
         self.assertNotIn("second line", turtle)
         self.assertNotIn("s1", turtle.replace("desire-group-", ""))
 
-    def test_rejected_reason_without_metadata_is_first_line_bounded(self) -> None:
-        reason = dp.reason_of("rejected-call", "refused:   x\nrest of output", {})
-        self.assertEqual(reason, "refused: x")
-        self.assertEqual(dp.reason_of("rejected-call", "", {}), "unstated")
-        self.assertEqual(dp.reason_of("env-need", "refused", {"rejection_reason": "x"}), "")
-        self.assertEqual(len(dp.reason_of("rejected-call", "y" * 2000, {})), dp.REASON_MAX)
+    def test_rejection_reason_uses_only_metadata_codes(self) -> None:
+        with sqlite3.connect(self.db) as conn:
+            conn.execute("UPDATE desires SET error = ? WHERE id = 'd5'",
+                         ("RAW-ERROR-SENTINEL /srv/example/path\nmore output",))
+        for flags in ([], ["--knot-json"]):
+            with self.subTest(flags=flags), contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(dp.main(["--db", str(self.db), "--host", "alpha", *flags]), 0)
+                output = out.getvalue()
+                self.assertNotIn("RAW-ERROR-SENTINEL", output)
+                turtle = json.loads(output)["turtle"] if flags else output
+                self.assertIn('aegis:rejectionReason "unspecified"', turtle)
+                self.assertNotIn("refused: direct", turtle)
+
+        for value in ("policy_denied", "bad/path", "a" * 513, 42):
+            meta = {"rejection_reason": value}
+            expected = value if value == "policy_denied" else "unspecified"
+            self.assertEqual(dp.reason_of("rejected-call", meta), expected)
+            self.assertEqual(dp.reason_of("env-need", meta), "")
+
+    def test_since_is_preview_only(self) -> None:
+        args = ["--db", str(self.db), "--since", "2026-12-01T10:00:00Z"]
+        for flags in (["--post", "unused"], ["--knot-json"]):
+            with self.subTest(flags=flags), contextlib.redirect_stderr(io.StringIO()) as err:
+                with self.assertRaises(SystemExit) as caught:
+                    dp.main(args + flags)
+                self.assertEqual(caught.exception.code, 2)
+                self.assertIn("--since", err.getvalue())
+                self.assertIn(flags[0], err.getvalue())
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(dp.main(args), 0)
+            self.assertIn("cargo-nextest", out.getvalue())
+
+    def test_since_compares_inclusive_instants(self) -> None:
+        with sqlite3.connect(self.db) as conn:
+            conn.execute("DELETE FROM desires WHERE id NOT IN ('d1', 'd2')")
+            conn.execute("UPDATE desires SET timestamp = '2026-12-01T11:59:59+02:00' WHERE id = 'd2'")
+        for cutoff, expected in [
+            ("10:00:00Z", 1),
+            ("11:59:59+02:00", 2),
+            ("12:00:00.123456789+02:00", 1),
+            ("10:00:00.123456790Z", 0),
+        ]:
+            with self.subTest(cutoff=cutoff):
+                groups = dp.read_groups(self.db, False, "2026-12-01T" + cutoff)
+                self.assertEqual(sum(g.count for g in groups), expected)
 
     def test_unsafe_command_tokens_are_dropped(self) -> None:
         self.assertEqual(dp.command_name('{"command": "A=1 B=2 cargo build"}'), "cargo")
