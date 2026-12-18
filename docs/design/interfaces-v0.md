@@ -1,9 +1,9 @@
 # Declarative interfaces v0
 
-**Implementation status:** local-graph and external-cli adapters implemented; the
+**Implementation status:** local-graph, quipu and external-cli adapters implemented. The
 shipped declaration is `interfaces/brief.toml`. Personal domains (job search,
 home entertainment) were removed from this repository; fin, print, other adapters,
-pendant recipes and warrant binding remain follow-up work. No release or
+pendant distribution and warrant binding remain follow-up work. No release or
 private-store migration is performed by this change.
 
 ## Declaration and generated surfaces
@@ -79,9 +79,42 @@ without `--require-run`, missing credentials retain explicit `not_run` results.
 Both integration and namespace-reports CI supply a checksum-pinned
 Quipu CLI and runs the generator drift gate and all local fixture checks.
 
-## External programs
+## Governed recipes
 
-The `external-cli` adapter runs host-local argv recipes with digest-only
-receipts; `interfaces/brief.toml` is the shipped example. Personal and
-household domains are not declared in this repository; see
+Declare the recipe on the command so both changes receive the same review.
+The generated CLI definition pins that approved content. The installation
+bundle adds a Quechua Recipe to the Command graph, linked by
+`implementsCommand`, with matching reach and enforcement point and
+`prov:wasDerivedFrom` naming the declaration. Load the vendored capability
+profile and `camayoc_cli/data/recipes.shapes.ttl` together. With permission
+to publish that command, use
+`just interface-tools --install brief --actor USER`. This checks generated
+files and submits both entities in one shaped Quipu knot to
+`urn:camayoc:interfaces:brief`. Store authorization applies to the whole
+write. Local generation and `--check` never write to Quipu.
+
+The content SHA-256 covers compact, sorted, ASCII-escaped JSON of the
+one-key recipe object. The recipe IRI includes command name and hash.
+CLI and MCP require one complete Quipu result for this version and verify
+the body before dispatch. A graph edit alone cannot activate new code.
+Retain old versions for receipt verification.
+
+- `runsVia = "external-cli"` accepts `recipe = { argv = ["helper", "{tag}"] }`
+  or `recipe = { steps = [["prepare"], ["helper", "{tag}"]] }`. Bind program
+  names to trusted absolute executables in the host's `[programs]` table.
+  Use whole arguments for parameters. Shell and justfile bodies are refused.
+- `runsVia = "quipu"` accepts `recipe = { sparql = { query = "list_events" } }`
+  for read or `recipe = { sparql = { record = "event" } }` for write.
+  The target store must supply the named query or the installed memory
+  schema must support the record. Parameters go to the typed adapter.
+  The hash covers this reference, not the remote query definition.
+- Private local-graph domains continue to use the offline adapter.
+
+Receipts identify the pinned recipe even on refusal. Each successfully
+resolved program contributes its file SHA-256 before execution. Missing
+bindings or unavailable recipes can therefore produce rejected receipts
+without program evidence. Verify receipts alongside the corresponding
+command bundle. Host paths, secrets and receipt files stay local.
+
+The shipped example is `interfaces/brief.toml`. For personal domains see
 [the public scope review](../public-scope-review.md).

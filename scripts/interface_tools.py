@@ -16,7 +16,7 @@ PIN = 'b132da422abcf7d5ad08319bf7c0ce23254e6299fe4de12bf3de979b11d2558d'
 Q = recipes.Q
 
 
-def generate(root=ROOT, *, include_recipes=False):
+def generate(root=ROOT, *, bundles=None):
     from rdflib import Graph, Namespace, URIRef, Literal, RDF, RDFS, XSD, BNode
     from pyshacl import validate
     profile = root / 'vendor/quechua/capability.shapes.ttl'
@@ -104,9 +104,10 @@ def generate(root=ROOT, *, include_recipes=False):
         from rdflib.compare import to_canonical_graph
         def stable(graph):
             return '\n'.join(sorted(to_canonical_graph(graph).serialize(format='nt').splitlines())) + '\n'
-        if not include_recipes:
-            for plan in list(g.subjects(RDF.type, q.Recipe)):
-                g.remove((plan, None, None))
+        if bundles is not None:
+            bundles[name] = stable(g)
+        for plan in list(g.subjects(RDF.type, q.Recipe)):
+            g.remove((plan, None, None))
         outputs[root / f'interfaces/{name}.commands.ttl'] = stable(g)
         outputs[root / f'camayoc_cli/data/{name}.shapes.ttl'] = stable(shapes)
         domains[name] = d
@@ -125,7 +126,8 @@ def main():
     if args.install is not None and not args.actor:
         ap.error('--install requires --actor')
     try:
-        outputs = generate()
+        bundles = {}
+        outputs = generate(bundles=bundles)
         for path, data in outputs.items():
             if args.check or args.install is not None:
                 if not path.exists() or path.read_text() != data:
@@ -133,10 +135,9 @@ def main():
             else:
                 path.write_text(data)
         if args.install is not None:
-            path = ROOT / 'interfaces' / (args.install + '.commands.ttl')
-            if path not in outputs or path.stem != args.install + '.commands':
+            if args.install not in bundles:
                 raise ValueError('unknown interface')
-            bundle = generate(include_recipes=True)[path]
+            bundle = bundles[args.install]
             result = quipu.Client().knot(bundle, 'urn:camayoc:interfaces:' + args.install,
                                          args.actor, 'interfaces/' + args.install + '.toml')
             if result.get('conforms') is not True:

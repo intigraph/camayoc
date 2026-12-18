@@ -22,7 +22,9 @@ B = Namespace('urn:local:brief#')
 class BriefTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.bundle = interface_tools.generate(include_recipes=True)[ROOT / 'interfaces/brief.commands.ttl']
+        bundles = {}
+        interface_tools.generate(bundles=bundles)
+        cls.bundle = bundles['brief']
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

@@ -77,7 +77,7 @@ def resolve(command):
     row = {k: quipu.value(v) for k, v in rows[0].items()}
     kind, body = row['kind'], json.loads(row['body'])
     if (row['command'] != 'urn:camayoc:command:' + name or row['reach'] != command['reach']
-            or row['via'] != command['runsVia'] or not row['source']
+            or row['via'] != command['runsVia'] or row['source'] != 'urn:camayoc:interfaces:' + name.split('.')[0] + '.toml'
             or row['sha'] != expected['sha256'] or row['body'] != canonical(body)
             or pin(command, kind, body) != expected):
         raise ValueError('recipe does not match declaration')
