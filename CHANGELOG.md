@@ -1,9 +1,12 @@
 # Changelog
 
-## 0.1.16 — preparation
+## 0.1.17 — preparation
 
-Supersedes 0.1.15 and 0.1.14, which were prepared but never tagged; 0.1.16
-includes all of their entries below.
+Supersedes 0.1.16, 0.1.15 and 0.1.14, which were prepared and merged but never
+tagged; 0.1.17 adds no source change of its own and includes all of their
+entries below, everything new since 0.1.13.
+
+## 0.1.16 — prepared, never tagged
 
 - GitHub ingress keeps unchanged repositories reference-only when a transport
   error forces a retry (#407).
