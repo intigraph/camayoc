@@ -1395,10 +1395,13 @@ reason), validated by <code>shapes/desire-path.shapes.ttl</code>:</p>
 </div>
 <p>The shape is closed. A group cannot carry tool input, an error body or a
 session ID, because those hold arbitrary command output and can hold secrets.
-The connector never emits them. A rejection reason is the refusing policy's
-own message, cut to one line of at most 512 characters. It comes from
-<code>metadata.rejection_reason</code>, or the first line of the error when that is
-absent.</p>
+The connector never emits them. Only a reason code from
+<code>metadata.rejection_reason</code> is emitted (1–512 ASCII letters, digits, hyphens
+or underscores). Missing or malformed codes become <code>unspecified</code>. Raw errors
+never supply rejection reasons.</p>
+<p>Use <code>--since</code> for Turtle previews only. It includes rows at or after the
+given RFC 3339 instant. Both <code>--post</code> and <code>--knot-json</code> require a full host
+snapshot, so the connector refuses either option with <code>--since</code>.</p>
 <h2 id="categories"><a class="header" href="#categories">Categories</a></h2>
 <p>The connector takes dp's own <code>category</code> column. A producer that has not set
 one can mark a row with a metadata key instead:</p>
