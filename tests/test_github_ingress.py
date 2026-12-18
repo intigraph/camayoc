@@ -444,6 +444,42 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual([True, False, True], ["githubUrl" in r[0]["properties"] for r in repos])
         self.assertEqual("https://github.com/intigraph/camayoc-renamed", repos[2][0]["properties"]["githubUrl"])
 
+    def test_transport_retries_keep_unchanged_repository_reference_only(self):
+        """A transport retry of an unchanged repository emits no new repository
+        metadata source; only a store-refused reference re-sends the metadata."""
+        spool = gi.Spool(":memory:")
+        writer = Collect()
+        for i, name in enumerate(("push", "pull_request.closed", "check_run.completed")):
+            rec = delivery(name)
+            now = i * 100
+            spool.add(str(i), rec["headers"]["X-GitHub-Event"], rec["body"], now=now)
+            if i:
+                self.assertEqual({"retry": 1}, gi.drain_once(
+                    spool, actor="tester", writer=Collect(fail=1), now=now))
+            self.assertEqual({"written": 1}, gi.drain_once(
+                spool, actor="tester", writer=writer, now=now + 10))
+        repos = [[n for n in b["nodes"] if n["type"] == "GitHubRepository"] for b in writer.bodies]
+        self.assertEqual([True, False, False], ["githubUrl" in r[0]["properties"] for r in repos])
+        self.assertEqual([{"githubNodeId": "R_kgDOTvaTnA", "githubFullName": "intigraph/camayoc"}] * 2,
+                         [r[0]["properties"] for r in repos[1:]])
+
+        def refuse(body):
+            raise gi.EpisodeRefused("sh:class GitHubRepository")
+
+        rec = delivery("push")
+        payload = copy.deepcopy(rec["body"])
+        payload["after"] = "0" * 40
+        spool.add("refused", "push", payload, now=400)
+        self.assertEqual({"retry": 1}, gi.drain_once(spool, actor="tester", writer=refuse, now=400))
+        self.assertTrue(spool.needs_repository("refused"))
+        # A transport failure on the full retry keeps the refusal marker.
+        self.assertEqual({"retry": 1}, gi.drain_once(
+            spool, actor="tester", writer=Collect(fail=1), now=1000))
+        self.assertTrue(spool.needs_repository("refused"))
+        self.assertEqual({"written": 1}, gi.drain_once(spool, actor="tester", writer=writer, now=5000))
+        self.assertIn("githubUrl", [n for n in writer.bodies[-1]["nodes"]
+                                    if n["type"] == "GitHubRepository"][0]["properties"])
+
     def test_a_failed_write_does_not_mark_the_repository_written(self):
         spool = gi.Spool(":memory:")
         spool.add("d1", "push", delivery("push")["body"], now=0)
@@ -495,6 +531,8 @@ class ReplayTests(unittest.TestCase):
                 self.assertEqual({"written": 1}, gi.drain_once(
                     spool, actor="t", writer=Collect(), now=5))
                 self.assertIsNotNone(spool.repo_asserted("github.R_kgDOTvaTnA"))
+                self.assertEqual({"retry": 1}, gi.drain_once(
+                    spool, actor="t", writer=Collect(fail=1), now=100))
                 spool.conn.close()
                 spool = gi.Spool(str(path))
                 seen = []

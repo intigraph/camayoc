@@ -409,8 +409,11 @@ first producer.
    change to any repository value asserts it again. A failed write records
    nothing. If the store refuses a body with the typed reference
    (for example a rebuilt store where required repository metadata is absent), the drain forgets the digest and retries with the full
-   node, so only a full body's refusal is quarantined as permanent. Because of
-   this, a resend can differ from a lost first attempt only by that node.
+   node, so only a full body's refusal is quarantined as permanent. The
+   refusal marker survives timeouts and restarts. Other retries check the
+   current digest, so a transport failure adds no repository provenance.
+   Because of this, a resend can differ from a lost first attempt only by that
+   node.
    A fresh spool or an explicit digest reset causes a full assertion. A
    deployment retaining the spool also retains `repo_assertions`. Optional
    metadata stays flat between changes. An isolated HTTP/SQLite
