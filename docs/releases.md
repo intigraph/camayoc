@@ -1,6 +1,33 @@
 # Releases
 
-## v0.1.15 — preparation
+## v0.1.16 — preparation
+
+This release preparation selects the source changes through
+`ba982bbe9c8c3230222e967183cdaf38363c3f0e`, after v0.1.13. Publication is
+pending the existing Release workflow; no tag, artifact digest or installation
+is claimed here. Python project, CLI, plugin and marketplace versions agree
+on 0.1.16. The lockfile updates only the local project version.
+
+v0.1.15 was prepared at `b48384b15fe1e22b593f3d6a8cf93965096fa1b9` and v0.1.14
+at `4e1efb524b59ff4886fdf1fc72fe9678f7372297`, but neither was tagged. In both
+cases main moved past the preparation before the governed tag producer ran,
+and the producer tags only the exact merged preparation, so both are
+superseded and will not be published. v0.1.16 carries the v0.1.15 source plus
+one later change: GitHub ingress keeps unchanged repositories reference-only on
+transport retries (#407).
+
+Everything new since v0.1.13 is listed under v0.1.15 and v0.1.14 below. That
+includes the directive work-item link: `cy` writes `quechua:aboutWorkItem`
+alongside `aegis:trackedBy`, and the overdue traceability read accepts both
+(#369).
+
+Use the existing source release proof and tag-triggered Release workflow after
+complete CI. Verify source and wheel checksums, source revision, desktop assets
+and trusted repository-pendant readback separately. Retain verified v0.1.13
+artifacts for rollback and never overwrite a published tag. Consumer upgrades
+require their own reviewed pins and verification.
+
+## v0.1.15 — prepared, never tagged
 
 This release preparation selects the source changes through
 `be605c38a8d62eb8ad7d7eac69493d50df247d5a`, after v0.1.13. Publication is
@@ -229,7 +256,7 @@ sha256sum -c --ignore-missing SHA256SUMS
 tar -xzf camayoc-v0.1.0.tar.gz
 ```
 
-From v0.1.15, `SHA256SUMS` also lists the Claude Desktop `.mcpb` bundles, so
+From v0.1.16, `SHA256SUMS` also lists the Claude Desktop `.mcpb` bundles, so
 `--ignore-missing` skips any assets you did not download.
 
 The checksum establishes agreement with the published asset. Automated consumers
