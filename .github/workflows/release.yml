@@ -110,3 +110,43 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: python3 scripts/verify-repository-share.py "$RELEASE_TAG" "$(git rev-parse HEAD)"
+
+  # Tell scbrown/apt that a release was published, so its publisher repackages
+  # it now. This fails the run on purpose: apt has no schedule that would pick
+  # up a missed event, so a missing token, a transport error or any reply other
+  # than 204 must be visible. It is its own job so a failed dispatch can be
+  # rerun alone, without rebuilding or republishing anything.
+  notify-apt:
+    name: Notify signed apt repository
+    # The apt publisher repackages the release assets, which exist only once
+    # the publish job has uploaded them.
+    needs: publish
+    if: needs.publish.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Dispatch release-published to scbrown/apt
+        shell: bash
+        env:
+          # Fine-grained token with Contents write on scbrown/apt only.
+          APT_TOKEN: ${{ secrets.APT_DISPATCH_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${APT_TOKEN:-}" ]]; then
+            echo "::error::APT_DISPATCH_TOKEN is required to notify scbrown/apt"
+            exit 1
+          fi
+          # The token reaches curl on stdin, never on a command line or in the log.
+          status="$(printf 'Authorization: Bearer %s\n' "$APT_TOKEN" |
+            curl --silent --show-error --proto '=https' --max-time 30 --header @- \
+              --header 'Accept: application/vnd.github+json' \
+              --header 'Content-Type: application/json' \
+              --data '{"event_type":"release-published"}' \
+              --output /dev/null --write-out '%{http_code}' \
+              https://api.github.com/repos/scbrown/apt/dispatches)"
+          if [[ "$status" != 204 ]]; then
+            echo "::error::scbrown/apt dispatch returned HTTP $status (expected 204)"
+            exit 1
+          fi
+          echo "Notified scbrown/apt: release-published"
