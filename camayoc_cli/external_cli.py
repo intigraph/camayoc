@@ -1,4 +1,4 @@
-"""Host-local argv recipes with private receipts."""
+"""Governed command recipes with private receipts."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -14,7 +14,9 @@ import uuid
 
 from .memory import Outcome
 
-Q = 'https://scbrown.github.io/quechua/ns#'
+from . import quipu, recipes
+from .recipes import Q
+
 RDF = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type'
 XSD = 'http://www.w3.org/2001/XMLSchema#dateTime'
 
@@ -54,12 +56,13 @@ def argv(template, values):
     return result
 
 
-def receipt(path, name, arguments, started, outcome, reason=None, evidence=None, namespace=None):
+def receipt(path, declaration, hashes, arguments, started, outcome, reason=None, evidence=None, namespace=None):
     """Arguments remain digested; only declared structured evidence is retained."""
     call = 'urn:uuid:' + str(uuid.uuid4())
     rec = 'urn:uuid:' + str(uuid.uuid4())
     payload = 'urn:sha256:' + hashlib.sha256(json.dumps(arguments, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
-    command = 'urn:camayoc:command:' + name
+    command = 'urn:camayoc:command:' + declaration['name']
+    recipe = declaration['recipe']
     now = datetime.now(timezone.utc).isoformat()
     triples = [
         (command, RDF, f'<{Q}Command>'),
@@ -69,11 +72,15 @@ def receipt(path, name, arguments, started, outcome, reason=None, evidence=None,
         (call, Q+'underWarrant', '<urn:camayoc:warrant:unbound-v0>'),
         (call, Q+'callPayload', f'<{payload}>'),
         (rec, RDF, f'<{Q}Receipt>'),
+        (rec, Q+'usedRecipe', '<'+recipe['iri']+'>'),
+        (rec, Q+'recipeSha256', json.dumps(recipe['sha256'])),
         (rec, Q+'receiptFor', f'<{call}>'),
         (rec, Q+'assertedAt', json.dumps(started)+f'^^<{XSD}>'),
         (rec, Q+'receivedAt', json.dumps(now)+f'^^<{XSD}>'),
         (rec, Q+'callOutcome', json.dumps(outcome)),
     ]
+    for sha in hashes:
+        triples.append((rec, Q+'programSha256', json.dumps(sha)))
     for key, value in (evidence or {}).items():
         triples.append((rec, namespace+key, json.dumps(value)))
     if reason:
@@ -96,7 +103,7 @@ def validate_evidence(command, parsed):
     return {k: parsed[k] for k in fields}
 
 
-def previous_evidence(path, command, arguments, namespace):
+def previous_evidence(path, command, arguments, namespace, hashes):
     if not path.exists():
         return None
     nodes = {}
@@ -105,12 +112,23 @@ def previous_evidence(path, command, arguments, namespace):
         if not match:
             raise Refused('malformed receipt history', 'precondition')
         subject, predicate, value = match.groups()
-        nodes.setdefault(subject, {})[predicate] = value
+        node = nodes.setdefault(subject, {})
+        if predicate == Q+'programSha256':
+            node.setdefault(predicate, []).append(value)
+        elif predicate in node and value != node[predicate]:
+            raise Refused('conflicting receipt history', 'precondition')
+        else:
+            node[predicate] = value
     payload = '<urn:sha256:' + hashlib.sha256(json.dumps(arguments, sort_keys=True, separators=(',', ':')).encode()).hexdigest() + '>'
     calls = {s for s, n in nodes.items() if n.get(Q+'callPayload') == payload
              and n.get(Q+'callsCommand') == '<urn:camayoc:command:'+command['name']+'>'}
     for node in reversed(list(nodes.values())):
         if node.get(Q+'receiptFor', '')[1:-1] in calls and node.get(Q+'callOutcome') == '"asserted"':
+            recipe = command['recipe']
+            if (node.get(Q+'usedRecipe') != '<'+recipe['iri']+'>'
+                    or node.get(Q+'recipeSha256') != json.dumps(recipe['sha256'])
+                    or node.get(Q+'programSha256', []) != list(map(json.dumps, hashes))):
+                raise Refused('receipt recipe or program mismatch', 'precondition')
             try:
                 return validate_evidence(command, {k: json.loads(node[namespace+k]) for k in command['receiptFields']})
             except (KeyError, ValueError, TypeError):
@@ -123,6 +141,7 @@ def call(declaration, command, arguments, config_path):
     # Even missing/broken config gets a local rejected receipt.
     receipt_path = config_path.parent / (declaration['name'] + '.receipts.nt')
     evidence = {}
+    hashes = []
     reason, lines, code = None, [], 0
     try:
         from .interfaces import tomllib
@@ -137,6 +156,11 @@ def call(declaration, command, arguments, config_path):
             if not configured_path.is_absolute():
                 raise Refused('receipts must be an absolute local path')
             receipt_path = configured_path
+        if 'commands' in cfg:
+            raise Refused('replace local recipes with program bindings')
+        kind, body = recipes.resolve(command)
+        if kind != 'sparql':
+            templates, hashes = recipes.bind([body] if kind == 'argv' else body, cfg['programs'])
         specs = command.get('parameters', {})
         if not isinstance(arguments, dict) or set(arguments) - set(specs):
             raise Refused('unknown parameters')
@@ -161,71 +185,85 @@ def call(declaration, command, arguments, config_path):
                 raise Refused('receipts file must have mode 0600')
         finally:
             os.close(fd)
-        env = {'PATH': os.defpath, 'HOME': str(Path.home())}
-        secrets = []
-        for key, token_path in cfg.get('secret_files', {}).items():
-            if not re.fullmatch(r'[A-Z][A-Z0-9_]*', key):
-                raise Refused('invalid secret env var name')
-            fd = os.open(Path(token_path).expanduser(), os.O_RDONLY | os.O_NOFOLLOW)
-            with os.fdopen(fd) as stream:
-                info = os.fstat(stream.fileno())
-                if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600:
-                    raise Refused('token file must be a regular file with mode 0600')
-                token = stream.read().strip()
-            if not token:
-                raise Refused('empty token file')
-            secrets.append(token)
-            env[key] = token
-        for key, value in cfg.get('env', {}).items():
-            if not isinstance(value, str) or key in env or not re.fullmatch(r'[A-Z][A-Z0-9_]*', key):
-                raise Refused('invalid environment setting')
-            env[key] = value
-        recipe = cfg['commands'][command['name'].split('.')[1]]
-        templates = recipe.get('steps', [recipe.get('argv')])
-        if not isinstance(templates, list) or not templates:
-            raise Refused('recipe needs argv or steps')
-        # All templates are validated before the first external call.
-        vectors = [argv(step, values) for step in templates]
-        if any(secret in arg for vector in vectors for arg in vector for secret in secrets):
-            raise Refused('secret values must not appear in argv')
-        cached = previous_evidence(receipt_path, command, arguments, declaration.get('namespace')) if command.get('idempotent') else None
-        if cached is not None:
-            evidence = dict(cached, noOp='true')
-            vectors = []
-            lines = [json.dumps(dict(cached, noOp=True), sort_keys=True)]
-        if command.get('receiptFields') and len(vectors) > 1:
-            raise Refused('structured receipt recipe needs exactly one argv')
-        import time
-        deadline = time.monotonic() + timeout
-        for vector in vectors:
-            result = subprocess.run(vector, env=env, capture_output=True, text=True,
-                                    timeout=max(0.001, deadline-time.monotonic()), shell=False)
-            # Helpers may accidentally echo credentials: redact before returning.
-            output = result.stdout + result.stderr
-            for secret in secrets:
-                output = output.replace(secret, '[REDACTED]')
-            lines.extend(output.splitlines())
-            if result.returncode:
-                raise Refused('external command failed', 'precondition')
-            if command.get('receiptFields'):
-                try:
-                    parsed = json.loads(result.stdout)
-                    evidence = validate_evidence(command, parsed)
-                    if any(secret in value for value in evidence.values() for secret in secrets):
-                        raise ValueError()
-                    if 'noOp' in parsed and not isinstance(parsed['noOp'], bool):
-                        raise ValueError()
-                    evidence['noOp'] = str(parsed.get('noOp', False)).lower()
-                except (ValueError, TypeError):
-                    raise Refused('malformed recipe evidence', 'precondition')
-                lines = [json.dumps(dict(evidence, noOp=evidence['noOp'] == 'true'), sort_keys=True)]
-    except (Refused, ValueError, KeyError, TypeError, AttributeError, OSError, subprocess.TimeoutExpired) as exc:
+        if kind == 'sparql':
+            if 'query' in body:
+                result = quipu.Client().ask(body['query'], values)
+                lines = [json.dumps(result, sort_keys=True)]
+            else:
+                from . import memory
+                result = memory.record(body['record'], values, derived_from=command['recipe']['iri'])
+                if result.code:
+                    raise Refused('shaped write refused', 'precondition')
+                lines = result.lines
+        else:
+            lines, evidence = run_external(cfg, templates, values, command, receipt_path,
+                                           arguments, declaration, hashes, timeout)
+    except (quipu.QuipuError, Refused, ValueError, KeyError, TypeError, AttributeError, OSError, subprocess.TimeoutExpired) as exc:
         reason = exc.reason if isinstance(exc, Refused) else 'precondition'
         # Exceptions can contain argv or private file contents; do not echo them.
         lines = ['REFUSED: '+(str(exc) if isinstance(exc, Refused) else 'host-local recipe unavailable or failed')]
         code = 2
     try:
-        receipt(receipt_path, command['name'], arguments, started, 'rejected' if code else 'asserted', reason, evidence if not code else None, declaration.get('namespace'))
+        receipt(receipt_path, command, hashes, arguments, started, 'rejected' if code else 'asserted', reason, evidence if not code else None, declaration.get('namespace'))
     except (OSError, ValueError):
         return Outcome(2, ['REFUSED: local receipt could not be recorded; external outcome may be uncertain'])
     return Outcome(code, lines)
+
+
+def run_external(cfg, templates, values, command, receipt_path, arguments, declaration, hashes, timeout):
+    lines, evidence = [], {}
+    env = {'PATH': os.defpath, 'HOME': str(Path.home())}
+    secrets = []
+    for key, token_path in cfg.get('secret_files', {}).items():
+        if not re.fullmatch(r'[A-Z][A-Z0-9_]*', key):
+            raise Refused('invalid secret env var name')
+        fd = os.open(Path(token_path).expanduser(), os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd) as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600:
+                raise Refused('token file must be a regular file with mode 0600')
+            token = stream.read().strip()
+        if not token:
+            raise Refused('empty token file')
+        secrets.append(token)
+        env[key] = token
+    for key, value in cfg.get('env', {}).items():
+        if not isinstance(value, str) or key in env or not re.fullmatch(r'[A-Z][A-Z0-9_]*', key):
+            raise Refused('invalid environment setting')
+        env[key] = value
+    # All templates are validated before the first external call.
+    vectors = [argv(step, values) for step in templates]
+    if any(secret in arg for vector in vectors for arg in vector for secret in secrets):
+        raise Refused('secret values must not appear in argv')
+    cached = previous_evidence(receipt_path, command, arguments, declaration.get('namespace'), hashes) if command.get('idempotent') else None
+    if cached is not None:
+        evidence = dict(cached, noOp='true')
+        vectors = []
+        lines = [json.dumps(dict(cached, noOp=True), sort_keys=True)]
+    if command.get('receiptFields') and len(vectors) > 1:
+        raise Refused('structured receipt recipe needs exactly one argv')
+    import time
+    deadline = time.monotonic() + timeout
+    for vector in vectors:
+        result = subprocess.run(vector, env=env, capture_output=True, text=True,
+                                timeout=max(0.001, deadline-time.monotonic()), shell=False)
+        # Helpers may accidentally echo credentials: redact before returning.
+        output = result.stdout + result.stderr
+        for secret in secrets:
+            output = output.replace(secret, '[REDACTED]')
+        lines.extend(output.splitlines())
+        if result.returncode:
+            raise Refused('external command failed', 'precondition')
+        if command.get('receiptFields'):
+            try:
+                parsed = json.loads(result.stdout)
+                evidence = validate_evidence(command, parsed)
+                if any(secret in value for value in evidence.values() for secret in secrets):
+                    raise ValueError()
+                if 'noOp' in parsed and not isinstance(parsed['noOp'], bool):
+                    raise ValueError()
+                evidence['noOp'] = str(parsed.get('noOp', False)).lower()
+            except (ValueError, TypeError):
+                raise Refused('malformed recipe evidence', 'precondition')
+            lines = [json.dumps(dict(evidence, noOp=evidence['noOp'] == 'true'), sort_keys=True)]
+    return lines, evidence

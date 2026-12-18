@@ -11,6 +11,12 @@
         "summary": "Pin a brief release and record its artifact and rehearsal evidence.",
         "records": "host-local CommandCall and Receipt with pin evidence",
         "tested": true,
+        "recipe": {
+          "argv": [
+            "rikuy-pin",
+            "{tag}"
+          ]
+        },
         "irreversible": false,
         "undoneBy": "revert the pin commit named in the receipt",
         "undoCommand": "brief.revert-pin",

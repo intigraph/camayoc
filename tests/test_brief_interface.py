@@ -9,8 +9,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from scripts import interface_tools
 from pyshacl import validate
-from rdflib import Graph, Namespace, Literal
+from rdflib import Dataset, Graph, Namespace, Literal
 from camayoc_cli import cli, external_cli, interfaces, mcp
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,6 +20,10 @@ B = Namespace('urn:local:brief#')
 
 
 class BriefTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.bundle = interface_tools.generate(include_recipes=True)[ROOT / 'interfaces/brief.commands.ttl']
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -33,26 +38,59 @@ class BriefTests(unittest.TestCase):
         self.counter = self.home / 'executions'
         self.command = interfaces.definitions()['brief']['commands'][0]
         self.args = {'tag': 'rikuy-v1.2.3'}
+        dataset = Dataset()
+        dataset.graph('urn:camayoc:interfaces:brief').parse(data=self.bundle, format='nt')
+        def lookup(query, *, require_complete):
+            self.assertTrue(require_complete)
+            return [row.asdict() for row in dataset.query(query)]
+        client = patch('camayoc_cli.quipu.Client.query', side_effect=lookup)
+        self.lookup = client.start()
+        self.addCleanup(client.stop)
         self.configure()
 
     def configure(self, output=None, extra=''):
-        argv = [sys.executable, str(ROOT / 'tests/fixtures/brief/fake_recipe.py'),
-                str(self.counter), '{tag}']
+        script = self.home / 'rikuy-pin'
+        source = (ROOT / 'tests/fixtures/brief/fake_recipe.py').read_text()
         if output is not None:
-            # JSON braces are literal fixture data, supplied through a fixture file.
-            fixture = self.home / 'output.json'
-            fixture.write_text(output)
-            script = self.home / 'recipe.py'
-            script.write_text('from pathlib import Path\nimport sys\n'
-                              'p=Path(sys.argv[1]); p.write_text("executed")\n'
-                              'print(Path(sys.argv[3]).read_text())\n')
-            argv = [sys.executable, str(script), str(self.counter), '{tag}', str(fixture)]
-        self.config.write_text(extra + '\n[commands.rikuy-pin]\nargv = ' + json.dumps(argv) + '\n')
+            source = source.split('print(')[0] + f'print({output!r})\n'
+        script.write_text(f'#!{sys.executable}\nimport sys\nsys.argv.insert(1, {str(self.counter)!r})\n' + source)
+        script.chmod(0o700)
+        self.config.write_text(extra + '\n[programs]\nrikuy-pin = ' + json.dumps(str(script)) + '\n')
+
+    def test_mismatched_receipt_refuses_reuse(self):
+        self.assertEqual(0, interfaces.call(self.command['name'], self.args).code)
+        sha = self.command['recipe']['sha256']
+        self.receipts.write_text(self.receipts.read_text().replace('"'+sha+'"', '"'+'0'*64+'"'))
+        with patch.object(external_cli.subprocess, 'run') as run:
+            result = interfaces.call(self.command['name'], self.args)
+            self.assertEqual(2, result.code)
+            self.assertIn('mismatch', result.lines[0])
+            run.assert_not_called()
+        graph = Graph().parse(self.receipts, format='nt').parse(data=self.bundle, format='nt')
+        self.assertFalse(validate(graph, shacl_graph=self.shapes())[0])
+
+    def test_changed_graph_or_program_refused(self):
+        self.assertEqual(0, interfaces.call(self.command['name'], self.args).code)
+        with (self.home / 'rikuy-pin').open('a') as script:
+            script.write('\n# changed\n')
+        with patch.object(external_cli.subprocess, 'run') as run:
+            self.assertEqual(2, interfaces.call(self.command['name'], self.args).code)
+            row = self.lookup.side_effect(self.lookup.call_args.args[0], require_complete=True)[0]
+            for rows in ([], [row, row], [dict(row, sha='0'*64)], [dict(row, body='["other"]')]):
+                self.lookup.side_effect = None
+                self.lookup.return_value = rows
+                self.assertEqual(2, interfaces.call(self.command['name'], {'tag': 'rikuy-v2.0.0'}).code)
+            run.assert_not_called()
+        self.graph()
+
+    def shapes(self):
+        return Graph().parse(ROOT / 'vendor/quechua/capability.shapes.ttl').parse(
+            ROOT / 'camayoc_cli/data/recipes.shapes.ttl')
 
     def graph(self):
         graph = Graph().parse(self.receipts, format='nt')
-        graph.parse(ROOT / 'interfaces/brief.commands.ttl')
-        conforms, _, report = validate(graph, shacl_graph=Graph().parse(ROOT / 'vendor/quechua/capability.shapes.ttl'))
+        graph.parse(data=self.bundle, format='nt')
+        conforms, _, report = validate(graph, shacl_graph=self.shapes())
         self.assertTrue(conforms, report)
         return graph
 
