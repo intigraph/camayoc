@@ -1,9 +1,14 @@
 # Changelog
 
-## 0.1.15 — preparation
+## 0.1.16 — preparation
 
-Supersedes 0.1.14, which was prepared but never tagged; 0.1.15 includes all of
-the 0.1.14 entries below.
+Supersedes 0.1.15 and 0.1.14, which were prepared but never tagged; 0.1.16
+includes all of their entries below.
+
+- GitHub ingress keeps unchanged repositories reference-only when a transport
+  error forces a retry (#407).
+
+## 0.1.15 — prepared, never tagged
 
 - macOS desktop bundles are Developer ID signed with the hardened runtime,
   notarized and checked for valid tickets in release CI when signing credentials are
