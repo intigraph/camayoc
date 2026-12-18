@@ -1,0 +1,34 @@
+@prefix q: <https://scbrown.github.io/quechua/ns#> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix quipu: <http://quipu.dev/ontology/> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+q:Recipe a rdfs:Class ; rdfs:subClassOf prov:Plan .
+q:RecipeShape a sh:NodeShape ; sh:targetClass q:Recipe ; quipu:onViolation "reject" ;
+    sh:nodeKind sh:IRI ;
+    sh:property [ sh:path q:implementsCommand ; sh:class q:Command ;
+                  sh:node q:CommandShape ; sh:minCount 1 ; sh:maxCount 1 ] ;
+    sh:property [ sh:path ( q:implementsCommand q:reach ) ; sh:equals q:reach ] ;
+    sh:property [ sh:path ( q:implementsCommand q:governedAt ) ; sh:equals q:governedAt ] ;
+    sh:property [ sh:path prov:wasDerivedFrom ; sh:nodeKind sh:IRI ; sh:minCount 1 ] ;
+    sh:property [ sh:path q:bodyKind ; sh:in ("argv" "steps" "sparql") ;
+                  sh:minCount 1 ; sh:maxCount 1 ] ;
+    sh:property [ sh:path q:recipeBody ; sh:datatype xsd:string ; sh:minLength 1 ;
+                  sh:minCount 1 ; sh:maxCount 1 ] ;
+    sh:property [ sh:path q:recipeSha256 ; sh:datatype xsd:string ;
+                  sh:pattern "^[0-9a-f]{64}$" ; sh:minCount 1 ; sh:maxCount 1 ] .
+
+q:RecipeReceiptShape a sh:NodeShape ; sh:targetClass q:Receipt ; quipu:onViolation "reject" ;
+    sh:property [ sh:path q:usedRecipe ; sh:class q:Recipe ; sh:minCount 1 ; sh:maxCount 1 ] ;
+    sh:property [ sh:path q:recipeSha256 ; sh:minCount 1 ; sh:maxCount 1 ] ;
+    sh:property [ sh:path ( q:usedRecipe q:recipeSha256 ) ; sh:equals q:recipeSha256 ] ;
+    sh:property [ sh:path q:programSha256 ; sh:pattern "^[0-9a-f]{64}$" ] .
+
+q:ProgramEvidenceShape a sh:NodeShape ; sh:targetClass q:Receipt ; quipu:onViolation "reject" ;
+    sh:or (
+        [ sh:property [ sh:path q:callOutcome ; sh:hasValue "rejected" ] ]
+        [ sh:property [ sh:path ( q:usedRecipe q:bodyKind ) ; sh:hasValue "sparql" ] ]
+        [ sh:property [ sh:path q:programSha256 ; sh:minCount 1 ] ]
+    ) .

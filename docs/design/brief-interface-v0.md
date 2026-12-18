@@ -15,14 +15,16 @@ The undo instruction is "revert the pin commit named in the receipt". The
 capability graph describes that manual recovery as `brief.revert-pin`; it is
 not an installed CLI/MCP command. The adapter never runs recovery automatically.
 
-## Local recipe contract
+## Program binding and recipe contract
 
 A host opts in by installing its private `brief.toml` beside its other interface
-configurations. Configure `[commands.rikuy-pin]` with an `argv` array containing
-an absolute executable and a whole-element `{tag}` placeholder. The executable,
-artifact locations, credentials and receipt sink belong to host-local policy;
-none are bundled with the declaration. The recipe must be idempotent on tag,
-including when a previous process acted but failed to return valid evidence.
+configurations. Use a `[programs]` table with
+`rikuy-pin = "/absolute/path/to/pin-helper"`. The reviewed
+[interface recipe](interfaces-v0.md#governed-recipes) passes the tag as one
+argument. Install the matching command graph before use. Remove old
+`[commands.rikuy-pin]` sections. The adapter refuses local argv overrides.
+Keep credentials and artifact paths private. The helper must be idempotent
+on tag even when a previous process acted but returned invalid evidence.
 It must inspect its own pin state before writing and return existing evidence
 with `noOp: true` for a tag already pinned outside this adapter's history.
 
@@ -54,7 +56,8 @@ Successful Receipts assert the four fields and `noOp` as string literals under
 the declaration's namespace. Rejected Receipts contain a closed rejection
 reason and no pin evidence. Calls retain only their argument digest.
 Before executing, the adapter looks for a prior asserted receipt for the same
-command and argument digest. A match returns its validated evidence and writes
+command and argument digest. A missing or different recipe IRI, recipe
+SHA-256 or program hash in that evidence refuses reuse and execution. A match returns its validated evidence and writes
 a new asserted no-op receipt without executing the recipe. Preserve the receipt
 history: deleting it removes this local duplicate check. The host recipe is the
 authority for pin state after a manual revert or history loss.

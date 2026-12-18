@@ -17,7 +17,14 @@ DATA = Path(__file__).with_name('data')
 
 
 def definitions():
-    return json.loads((DATA / 'interfaces.json').read_text())
+    from . import recipes
+    domains = json.loads((DATA / 'interfaces.json').read_text())
+    for domain in domains.values():
+        for command in domain['commands']:
+            if 'recipe' in command:
+                (kind, body), = command['recipe'].items()
+                command['recipe'] = recipes.pin(command, kind, body)
+    return domains
 
 
 def enabled():
@@ -93,7 +100,7 @@ def call(name, arguments):
     try:
         declaration = definitions()[domain_name]
         command = next(c for c in declaration['commands'] if c['name'] == name)
-        if command['runsVia'] == 'external-cli':
+        if command['runsVia'] in ('external-cli', 'quipu'):
             from . import external_cli
             config = Path.home() / '.config/camayoc/interfaces' / (domain_name + '.toml')
             return external_cli.call(declaration, command, arguments, config)

@@ -600,3 +600,10 @@ SLICES["desire-path"] = {
     1: {"query": "desire_proposals"},
     2: {"query": "desire_proposals"},
 }
+
+SLICES["command-recipes"] = {
+    1: {"expressible": "The generated Recipe links body, kind, hash, source, reach and command. The adapter queries its named graph directly."},
+    2: {"expressible": "Private receipts record usedRecipe and recipeSha256, with programSha256 for resolved programs. No named receipt query is installed."},
+    3: {"expressible": "Offline tests exercise lookup ambiguity, changed content and receipt mismatches through the adapter and SHACL."},
+    4: {"expressible": "The sparql recipe body identifies the stored query or shaped record. Offline tests check dispatch by reach."},
+}
