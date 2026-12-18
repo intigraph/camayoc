@@ -1,5 +1,6 @@
 """Offline executable competency questions for the brief interface."""
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -58,6 +59,15 @@ class BriefTests(unittest.TestCase):
         script.write_text(f'#!{sys.executable}\nimport sys\nsys.argv.insert(1, {str(self.counter)!r})\n' + source)
         script.chmod(0o700)
         self.config.write_text(extra + '\n[programs]\nrikuy-pin = ' + json.dumps(str(script)) + '\n')
+
+    def test_program_evidence_is_required_for_asserted_calls(self):
+        self.assertEqual(0, interfaces.call(self.command['name'], self.args).code)
+        graph = self.graph()
+        rec = next(graph.subjects(Q.callOutcome, Literal('asserted')))
+        expected = hashlib.sha256((self.home / 'rikuy-pin').read_bytes()).hexdigest()
+        self.assertEqual(Literal(expected), graph.value(rec, Q.programSha256))
+        graph.remove((rec, Q.programSha256, None))
+        self.assertFalse(validate(graph, shacl_graph=self.shapes())[0])
 
     def test_mismatched_receipt_refuses_reuse(self):
         self.assertEqual(0, interfaces.call(self.command['name'], self.args).code)

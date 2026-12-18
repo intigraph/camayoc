@@ -25,3 +25,10 @@ q:RecipeReceiptShape a sh:NodeShape ; sh:targetClass q:Receipt ; quipu:onViolati
     sh:property [ sh:path q:recipeSha256 ; sh:minCount 1 ; sh:maxCount 1 ] ;
     sh:property [ sh:path ( q:usedRecipe q:recipeSha256 ) ; sh:equals q:recipeSha256 ] ;
     sh:property [ sh:path q:programSha256 ; sh:pattern "^[0-9a-f]{64}$" ] .
+
+q:ProgramEvidenceShape a sh:NodeShape ; sh:targetClass q:Receipt ; quipu:onViolation "reject" ;
+    sh:or (
+        [ sh:property [ sh:path q:callOutcome ; sh:hasValue "rejected" ] ]
+        [ sh:property [ sh:path ( q:usedRecipe q:bodyKind ) ; sh:hasValue "sparql" ] ]
+        [ sh:property [ sh:path q:programSha256 ; sh:minCount 1 ] ]
+    ) .
