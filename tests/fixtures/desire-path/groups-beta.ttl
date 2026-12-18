@@ -50,13 +50,13 @@
     aegis:firstSeen "2026-12-03T10:00:00Z"^^xsd:dateTime ;
     aegis:lastSeen "2026-12-04T10:00:00Z"^^xsd:dateTime .
 
-<http://aegis.gastown.local/ontology/desire-group-b5574b4ca1fccb7a080ce7bd>
+<http://aegis.gastown.local/ontology/desire-group-046470d76f1ee805dd4a58ac>
     a aegis:DesireGroup ;
     rdfs:label "rejected-call: Bash gh:api" ;
     aegis:desireCategory "rejected-call" ;
     aegis:desireTool "Bash" ;
     aegis:desireSubject "gh:api" ;
-    aegis:rejectionReason "refused: direct gh api is not available to jobs" ;
+    aegis:rejectionReason "unspecified" ;
     aegis:desireHost "beta" ;
     aegis:occurrenceCount "2"^^xsd:integer ;
     aegis:sessionCount "2"^^xsd:integer ;
