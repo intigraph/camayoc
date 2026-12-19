@@ -192,12 +192,13 @@ class SuiteTotalTests(unittest.TestCase):
         # Desire Path adds two stored questions on cross-host feedback.
         self.assertEqual(16, figures["slices"])
         # Finished workflow-run metadata adds one expressible, unwritten query.
-        self.assertEqual(139, figures["total"])
+        # Branch identity and label membership add two profile and query gaps.
+        self.assertEqual(141, figures["total"])
         self.assertEqual(46, figures["covered"])
         # Brief adds four offline command questions, without installed receipt queries.
         # Recipes add four offline questions without installed queries.
         self.assertEqual(45, figures["unwritten"])
-        self.assertEqual(48, figures["gaps"])
+        self.assertEqual(50, figures["gaps"])
 
     def test_the_three_states_account_for_every_question(self):
         """No question falls between the states. If one ever does it is
