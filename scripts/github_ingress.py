@@ -20,7 +20,7 @@ so the webhook receiver and the budgeted poller cannot disagree about meaning:
   Internet-facing hardening (aegis-xxoa.5): only POST on the one path (405 for
   other methods there, a bare 404 elsewhere), error answers carry no body, a
   body cap, a header-count cap, a bounded number of concurrent requests, an
-  event allowlist (the mapped events + ping), and a token bucket on REJECTED
+  optional event allowlist, and a token bucket on REJECTED
   requests that answers 429 before reading the body once it is spent. Every
   request logs one line: verdict, status, event and delivery id (each only if
   well-formed), never a body or a header value. `--no-drain` holds no Quipu
@@ -130,16 +130,16 @@ class Ignored(Exception):
     """A delivery that is acknowledged and writes nothing (ping)."""
 
 
-def receive_ignored(event: str, payload: object) -> str | None:
-    """Why this delivery carries no fact any reader needs, or None.
-
-    Decided from the payload alone, so the receiver settles it 'ignored' without
-    taking a pending spool slot (aegis-okdh: the spool hit MAX_PENDING and the
-    receiver answered 503), and the drain settles an already-spooled one the
-    same way. episode_for still checks the mapping first."""
-    if not isinstance(payload, dict):
+def receive_ignored(event: str, payload: object, mapping: dict) -> str | None:
+    """Shared receiver and drain decision. Leave unknowns for quarantine."""
+    action = payload.get("action") if isinstance(payload, dict) else None
+    rule = mapping["events"].get(event)
+    if not rule or not isinstance(action, str):
         return None
-    action = payload.get("action")
+    if action in rule.get("ignored", ()):
+        return f"{event}.{action} carries no modelled fact (mapping 'ignored')"
+    if action not in (rule["actions"] or ()):
+        return None
     if (event, action) in _REPEAT_TRANSITIONS:
         return f"{event}.{action} repeats a non-terminal state already recorded"
     if event == "check_run" and action == "created":
@@ -304,18 +304,15 @@ def episode_for(event: str, payload: object, *, actor: str, occurred_at: str | N
     if rule is None:
         raise Quarantined(f"no mapping for GitHub event {event!r}")
     action = payload.get("action")
+    skip = receive_ignored(event, payload, mapping)
+    if skip is not None:
+        raise Ignored(skip)
     if rule["actions"] is None:
         kind = event
     elif action in rule["actions"]:
         kind = f"{event}.{action}"
-    elif action in rule.get("ignored", ()):
-        raise Ignored(f"{event}.{action} carries no modelled fact (mapping 'ignored')")
     else:
         raise Quarantined(f"action {action!r} of {event!r} is not mapped")
-    skip = receive_ignored(event, payload)
-    if skip is not None:
-        raise Ignored(skip)
-
     repo = _repository(payload)
     full = repo["properties"]["githubFullName"]
     nodes = [repo]
@@ -1402,14 +1399,17 @@ class Metrics:
     def __init__(self, path: Path | None = None, clock=time.time):
         self.path, self.clock = path, clock
         self.counts: dict[str, int] = {}
+        self.ignored: dict[tuple[str, str], int] = {}
         # Starts at the start time, so "no accepted delivery for N hours" counts
         # from whichever is later: the last delivery or the restart.
         self.last_accepted = clock()
         self.lock = threading.Lock()
 
-    def record(self, verdict: str) -> None:
+    def record(self, verdict: str, ignored: tuple[str, str] | None = None) -> None:
         with self.lock:
             self.counts[verdict] = self.counts.get(verdict, 0) + 1
+            if ignored:
+                self.ignored[ignored] = self.ignored.get(ignored, 0) + 1
             if verdict == "accepted":
                 self.last_accepted = self.clock()
             if self.path is None:
@@ -1418,6 +1418,10 @@ class Metrics:
                      "# TYPE camayoc_github_ingress_requests_total counter"]
             lines += [f'camayoc_github_ingress_requests_total{{verdict="{v}"}} {n}'
                       for v, n in sorted(self.counts.items())]
+            lines += ["# TYPE camayoc_github_ingress_events_total counter"]
+            lines += [f'camayoc_github_ingress_events_total{{event="{event}",action="{action}",'
+                      f'outcome="ignored_at_receive"}} {n}'
+                      for (event, action), n in sorted(self.ignored.items())]
             lines += ["# HELP camayoc_github_ingress_last_accepted_timestamp_seconds Last accepted delivery, or process start if none since.",
                       "# TYPE camayoc_github_ingress_last_accepted_timestamp_seconds gauge",
                       f"camayoc_github_ingress_last_accepted_timestamp_seconds {self.last_accepted:.0f}"]
@@ -1599,14 +1603,13 @@ def make_handler(spool: Spool, secret: bytes, repos: set[str], path: str, wake: 
                  deadline: float | None = None, bodies: SeenBodies | None = None,
                  sources: SourceAllowlist | None = None, recruitment_inbox: bool = False,
                  max_pending: int | None = None):
-    """The webhook handler. `events` is the allowlist (None: the mapped events + ping).
+    """The webhook handler. `events` is an optional explicit allowlist.
 
     `deadline` bounds one whole connection (headers, body, answer) in wall-clock
     seconds. The socket timeout alone bounds each read, so a client trickling one
     byte per read could hold a slot forever. When the deadline passes, the socket
     is shut down, the request is counted as rejected and nothing is spooled."""
-    if events is None:
-        events = set(load_mapping()[0]["events"]) | {"ping"}
+    mapping, _ = load_mapping()
     cap = MAX_BODY if max_body is None else max_body
     # A deployment may raise the pending cap (disk, not correctness): at the cap
     # GitHub gets 503 and the delivery is lost, below it the drain only lags.
@@ -1636,13 +1639,13 @@ def make_handler(spool: Spool, secret: bytes, repos: set[str], path: str, wake: 
                 self.wfile.write(data)
 
         def _verdict(self, verdict: str, code: int, event: str = "", delivery: str = "",
-                     payload: dict | None = None) -> None:
+                     payload: dict | None = None, *, ignored_action: str | None = None) -> None:
             if self.expired:
                 return  # cut by the deadline: handle() records one deadline verdict, no answer
             self.answered = True
             if code >= 400 and verdict != "rate_limited":
                 limiter.spend()
-            metrics.record(verdict)
+            metrics.record(verdict, (event, ignored_action) if ignored_action else None)
             ev = event if _EVENT.fullmatch(event or "") else "-"
             dl = delivery if _DELIVERY.fullmatch(delivery or "") else "-"
             sys.stderr.write(f"github-ingress verdict={verdict} status={code} event={ev} delivery={dl}\n")
@@ -1725,7 +1728,7 @@ def make_handler(spool: Spool, secret: bytes, repos: set[str], path: str, wake: 
             delivery = self.headers.get("X-GitHub-Delivery", "")
             if not _EVENT.fullmatch(event) or not _DELIVERY.fullmatch(delivery):
                 return self._verdict("headers", 400)
-            if event not in events:
+            if events is not None and event not in events:
                 return self._verdict("event", 400, event, delivery)
             if (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
                 return self._verdict("content_type", 415, event, delivery)
@@ -1739,13 +1742,10 @@ def make_handler(spool: Spool, secret: bytes, repos: set[str], path: str, wake: 
             if full not in repos:
                 return self._verdict("ignored", 202, event, delivery,
                                      {"outcome": "ignored", "reason": "repository not watched"})
-            # An action no reader needs is recorded 'ignored' with its reason and
-            # takes no pending slot, so it is never refused for a full spool
-            # (aegis-okdh). The recruitment inbox still receives it unchanged.
-            skip = receive_ignored(event, payload)
+            skip = receive_ignored(event, payload, mapping)
             full = MAX_PENDING if max_pending is None else max_pending
-            if (skip is None and spool.pending() >= full or recruitment_inbox and
-                    spool.recruitment_pending() >= full):
+            if skip is None and (spool.pending() >= full or
+                                 recruitment_inbox and spool.recruitment_pending() >= full):
                 return self._verdict("spool_full", 503, event, delivery)
             if self.expired:
                 return  # the deadline already closed this connection; spool nothing
@@ -1755,14 +1755,14 @@ def make_handler(spool: Spool, secret: bytes, repos: set[str], path: str, wake: 
             if not bodies.check_and_add(body):
                 # The same signed body under a fresh delivery id: a captured replay.
                 return self._verdict("replay_body", 409, event, delivery)
-            outcome = spool.add(delivery, event, payload, verified_webhook=recruitment_inbox,
-                                state="pending" if skip is None else "ignored", reason=skip)
+            if skip is not None:
+                return self._verdict("ignored", 202, event, delivery,
+                                     {"outcome": "ignored", "reason": skip, "delivery": delivery},
+                                     ignored_action=payload["action"])
+            outcome = spool.add(delivery, event, payload, verified_webhook=recruitment_inbox)
             if outcome != "accepted":
                 bodies.forget(body)
                 return self._verdict("replay", 409, event, delivery)
-            if skip is not None:  # nothing for the drain to do: no wake
-                return self._verdict("ignored", 202, event, delivery,
-                                     {"outcome": "ignored", "reason": skip, "delivery": delivery})
             wake.set()
             self._verdict("accepted", 202, event, delivery, {"outcome": outcome, "delivery": delivery})
 

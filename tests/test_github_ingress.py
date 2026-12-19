@@ -1379,7 +1379,7 @@ class ReceiverTests(unittest.TestCase):
         """aegis-okdh: at MAX_PENDING the receiver answered 503 to every
         delivery, and GitHub does not redeliver on its own. An Actions job's
         check_run.created and a workflow_run.in_progress carry no fact a reader
-        needs, so they are recorded 'ignored' with the reason, take no pending
+        needs, so they are acknowledged without storage, take no pending
         slot, and are never refused. Outcomes (completed) still need a slot."""
         def variant(name, action, n, **fields):
             rec = copy.deepcopy(delivery(name))
@@ -1401,10 +1401,9 @@ class ReceiverTests(unittest.TestCase):
                 self.assertEqual((202, "ignored"), (status, out["outcome"]), rec["headers"])
                 self.assertIn("already record", out["reason"])
             self.assertFalse(self.wake.is_set())  # nothing for the drain
-            self.assertEqual({"pending": 1, "ignored": 2}, self.spool.counts())
-            reasons = dict(self.spool.conn.execute("SELECT event, reason FROM deliveries WHERE state='ignored'"))
-            self.assertIn("GitHub Actions job", reasons["check_run"])
-            self.assertIn("workflow_run.in_progress", reasons["workflow_run"])
+            self.assertEqual({"pending": 1}, self.spool.counts())
+            self.assertEqual({("check_run", "created"): 1, ("workflow_run", "in_progress"): 1},
+                             self.metrics.ignored)
             self.assertEqual(409, self.post(created)[0])  # still replay-protected
             self.assertEqual(503, self.post(delivery("check_run.completed"))[0])
             self.assertEqual(503, self.post(other_app)[0])  # not covered: needs a slot
@@ -1418,6 +1417,24 @@ class ReceiverTests(unittest.TestCase):
         self.assertEqual(202, self.post(delivery("check_run.completed"))[0])
         self.assertEqual({"written": 1}, gi.drain_once(self.spool, actor="t", writer=writer))
         self.assertEqual("completed", activity(writer.bodies[-1])["githubStatus"])
+
+    def test_mapping_ignored_never_stored_and_unknowns_reach_quarantine(self):
+        self.restart(recruitment_inbox=True)
+        rec = copy.deepcopy(delivery("pull_request.closed"))
+        rec["body"]["action"] = "enqueued"
+        with tempfile.TemporaryDirectory() as tmp:
+            self.metrics.path = Path(tmp) / "metrics.prom"
+            self.assertEqual("ignored", self.post(rec)[1]["outcome"])
+            self.assertIn('camayoc_github_ingress_events_total{event="pull_request",'
+                          'action="enqueued",outcome="ignored_at_receive"} 1', self.metrics.path.read_text())
+            self.metrics.path = None
+        self.assertEqual({}, self.spool.counts())
+        self.assertEqual(0, self.spool.recruitment_pending())
+        self.assertFalse(self.wake.is_set())
+        rec["body"]["action"] = "new_action"
+        self.assertEqual(202, self.post(rec)[0])
+        self.assertEqual(202, self.post(delivery("star.created"))[0])
+        self.assertEqual({"quarantined": 2}, gi.drain_once(self.spool, actor="t", writer=Collect()))
 
     def test_refusals_spool_nothing(self):
         rec = delivery("pull_request.closed")
@@ -1444,7 +1461,6 @@ class ReceiverTests(unittest.TestCase):
             "PUT on the path": (405, dict(method="PUT")),
             "GET elsewhere": (404, dict(method="GET", path="/healthz", body=b"")),
             "oversize declared": (413, dict(length=str(gi.MAX_BODY + 1))),
-            "unknown event": (400, dict(extra={"X-GitHub-Event": "star"})),
             "malformed delivery id": (400, dict(extra={"X-GitHub-Delivery": "../../etc"})),
             "not json content type": (415, dict(extra={"Content-Type": "application/x-www-form-urlencoded"})),
         }
