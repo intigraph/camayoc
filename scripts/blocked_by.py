@@ -191,7 +191,20 @@ class BatchReads:
             ("resolutionQuery", [("blockerKind", "v"), ("resolvesOn", "v")]),
         ]
         if "a" in predicates:
-            families.append((None, [("closedAt", "c"), ("observes", "obs")]))
+            # A typed subject is a blocker target: its next check needs the
+            # Blocker condition terms too, so read them in the same round.
+            families.append((None, [("closedAt", "c"), ("observes", "obs"), ("resolutionQuery", "v"),
+                                    ("blockerKind", "v"), ("resolvesOn", "v")]))
+        if subject.startswith(f"<{SEED_ITEM}"):
+            # A native seed is judged from a fixed set of its own bound facts.
+            # Reading them in one round keeps one item at two rounds (the item,
+            # then its blocker targets) x graphs(); read lazily, each fact was
+            # its own round and one unblocked seed cost 7 x graphs() requests.
+            for query in self.seed_reads(subject):
+                extra = {**body, "query": query}
+                extra_key = self.key("/query", extra)
+                if extra_key not in self.cache:
+                    self.pending[extra_key] = extra
         for trigger, fields in families:
             if trigger is not None and not predicates.intersection(f"<{iri}>" for iri in term_iris(trigger)):
                 continue
@@ -201,6 +214,19 @@ class BatchReads:
                 extra_key = self.key("/query", extra)
                 if extra_key not in self.cache:
                     self.pending[extra_key] = extra
+
+    @staticmethod
+    def seed_reads(subject):
+        """Exactly the queries evaluate(), current_status(), current_assignee(),
+        event_id() and change_adapter.next_check() send for one seed subject,
+        so every prefetched answer is a cache hit for the read it stands for."""
+        reads = [f"SELECT ?t WHERE {{ {subject} a ?t }}",
+                 f"SELECT ?t WHERE {{ {pattern(subject, 'blockedOn', '?t')} }}"]
+        reads += [f"SELECT ?v WHERE {{ {subject} <{p}> ?v }}"
+                  for p in (SEED_STATUS, SCHEMA + "dateModified", SCHEMA + "agent")]
+        reads += [f"SELECT ?v WHERE {{ {pattern(subject, name, '?v')} }}"
+                  for name in ("resolutionQuery", "blockerKind", "resolvesOn")]
+        return reads
 
     def select(self, query):
         missing = False

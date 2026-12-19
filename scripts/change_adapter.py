@@ -153,37 +153,73 @@ def targets(post, kind, changes, items, *, native_reader=None):
     if kind in DIRECTIVE_KINDS:
         # Every subscribed change is ON the Directive itself.
         return sorted(out | {e for e in (local(c["entity"]) for c in changes) if e})
-    subjects = set()
+    if kind == "blocked":
+        return sorted(out | _blocked_dependents(post, changes))
     for change in changes:
         entity = review_key(change["entity"],change.get("graph"))
         if entity is None:
             continue
         prop = change.get("attribute", "").rsplit("#", 1)[-1].rsplit("/", 1)[-1]
-        if kind == "blocked":
-            if prop in OBS:
-                subjects.update(values(post, entity, "observes", reverse=True))
-            else:
-                subjects.add(entity)
+        if prop in REVIEW_ACTIVITY:
+            out.update(values(post, entity, "observes", reverse=True))
+        elif prop in {"verifies", "verifiedAt"}:
+            out.update(values(post, entity, "verifies"))
+            if prop == "verifies":
+                for field in ("value", "old_value"):
+                    value = change.get(field)
+                    name = review_key(value.get("ref")) if isinstance(value, dict) else None
+                    if name:
+                        out.add(name)
         else:
-            if prop in REVIEW_ACTIVITY:
-                out.update(values(post, entity, "observes", reverse=True))
-            elif prop in {"verifies", "verifiedAt"}:
-                out.update(values(post, entity, "verifies"))
-                if prop == "verifies":
-                    for field in ("value", "old_value"):
-                        value = change.get(field)
-                        name = review_key(value.get("ref")) if isinstance(value, dict) else None
-                        if name:
-                            out.add(name)
-            else:
-                out.add(entity)
-    if kind == "blocked":
-        out.update(subjects)
-        for subject in sorted(subjects):
-            out.update(values(post, subject, "blockedOn", reverse=True))
-            for obs in values(post, subject, "observedBlockedOn", reverse=True):
-                out.update(values(post, obs, "observes", reverse=True))
+            out.add(entity)
     return sorted(out)
+
+
+def _together(reads):
+    """Run independent reads so every missing one is queued before the round
+    is suspended: a job asking for two reads waits one round, not two."""
+    results, pending = [], False
+    for read in reads:
+        try:
+            results.append(read())
+        except bb._PendingRead:
+            pending = True
+    if pending:
+        raise bb._PendingRead()
+    return results
+
+
+def _blocked_dependents(post, changes):
+    """The changed subjects and every WorkItem that may now judge differently.
+
+    The same exact-IRI reverse reads as before (who observes a changed
+    Observation; who is blockedOn, or whose Observation is observedBlockedOn, a
+    changed subject), coalesced: each dependency layer is one batched round per
+    graph for all changes together, not one request per read per graph."""
+    observation_facts, subject_facts = set(), set()
+    for change in changes:
+        entity = local(change["entity"])
+        if entity is not None:
+            prop = change.get("attribute", "").rsplit("#", 1)[-1].rsplit("/", 1)[-1]
+            (observation_facts if prop in OBS else subject_facts).add(entity)
+
+    def owners(reads, entity):
+        # An Observation fact routes the WorkItem that observes it; any other
+        # change routes the entity itself.
+        found = set(values(reads, entity, "observes", reverse=True)) if entity in observation_facts else set()
+        return found | ({entity} if entity in subject_facts else set())
+    entities = sorted(observation_facts | subject_facts)
+    subjects = set().union(*bb.batched(post, [lambda reads, e=e: owners(reads, e) for e in entities]))
+
+    def dependents(reads, subject):
+        direct, observations = _together([
+            lambda: values(reads, subject, "blockedOn", reverse=True),
+            lambda: values(reads, subject, "observedBlockedOn", reverse=True)])
+        owned = _together([lambda obs=obs: values(reads, obs, "observes", reverse=True)
+                           for obs in observations])
+        return set(direct).union(*owned)
+    ordered = sorted(subjects)
+    return subjects.union(*bb.batched(post, [lambda reads, s=s: dependents(reads, s) for s in ordered]))
 
 
 def next_check(post, kind, record, now):
