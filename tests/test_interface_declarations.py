@@ -1,0 +1,184 @@
+"""Host-local interface declarations: opt-in by config, never a default path.
+
+The synthetic `sample` fixture is generated into a temporary extension
+directory outside the package, the way a private repository would generate
+its own domains, and loaded only when config names that directory.
+"""
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'scripts'))
+import interface_discovery as discovery  # noqa: E402
+import interface_fixture  # noqa: E402
+import interface_tools  # noqa: E402
+import jev  # noqa: E402
+from camayoc_cli import cli, interfaces, mcp  # noqa: E402
+from camayoc_cli import local_graph as adapter  # noqa: E402
+
+
+def generate_extension(folder: Path) -> Path:
+    """Generate the synthetic fixture as an out-of-package declaration directory."""
+    (folder / 'interfaces').mkdir(parents=True)
+    shutil.copy(interface_fixture.FIXTURES / 'sample.toml', folder / 'interfaces')
+    for path, data in interface_tools.generate(folder, data=folder / 'declarations').items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(data)
+    return folder / 'declarations'
+
+
+class HostLocalDeclarations(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.generated = tempfile.TemporaryDirectory()
+        cls.declarations = generate_extension(Path(cls.generated.name) / 'extension')
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.generated.cleanup()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name)
+        env = {k: v for k, v in os.environ.items() if k != interfaces.ENV_DECLARATIONS}
+        env['HOME'] = str(self.home)
+        patcher = patch.dict(os.environ, env, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.config_dir = self.home / '.config/camayoc'
+        (self.config_dir / 'interfaces').mkdir(parents=True)
+        self.repo = self.home / 'repo'
+        self.repo.mkdir()
+        shutil.copyfile(ROOT / 'tests/fixtures/interfaces/sample.nt', self.repo / 'export.nt')
+        self.store = self.config_dir / 'interfaces/sample.toml'
+        self.store.write_text(f'repo = {json.dumps(str(self.repo))}\ndata = "export.nt"\ndb = "store.db"\n')
+
+    def configure(self, path):
+        (self.config_dir / 'interfaces.toml').write_text(f'declarations = {json.dumps(str(path))}\n')
+
+    def test_no_default_path(self):
+        self.assertIsNone(interfaces.declarations_dir())
+        self.assertNotIn('sample', interfaces.definitions())
+        self.assertNotIn('sample_list', {t['name'] for t in mcp.tools()})
+        self.assertNotEqual(0, mcp.call('sample_list', {}).code)
+
+    def test_config_loads_a_local_declaration(self):
+        self.configure(self.declarations)
+        self.assertEqual(self.declarations, interfaces.declarations_dir())
+        domains = interfaces.definitions()
+        self.assertIn('sample', domains)
+        self.assertIn('brief', domains)
+        self.assertEqual(self.declarations / 'sample.shapes.ttl', Path(interfaces.resolve('sample').shapes))
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as done:
+            cli.build_parser().parse_args(['sample', 'list', '--help'])
+        self.assertEqual(0, done.exception.code)
+        self.assertIn('sample_list', {t['name'] for t in mcp.tools()})
+        self.store.unlink()
+        self.assertNotIn('sample_list', {t['name'] for t in mcp.tools()})
+
+    def test_environment_overrides_config(self):
+        self.configure(self.home / 'missing')
+        with patch.dict(os.environ, {interfaces.ENV_DECLARATIONS: str(self.declarations)}):
+            self.assertIn('sample', interfaces.definitions())
+
+    def test_cli_and_mcp_refuse_alike(self):
+        self.configure(self.declarations)
+        self.store.write_text('repo = "https://example.invalid/store"\n')
+        with patch.object(adapter, 'run') as run:
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                code = cli.main(['sample', 'list', 'contact', '--json'])
+            result = mcp.call('sample_list', {'kind': 'contact', 'json': True})
+            run.assert_not_called()
+        self.assertEqual(2, code)
+        self.assertEqual((code, err.getvalue().strip()), (result.code, '\n'.join(result.lines)))
+        self.assertIn('HTTP(S)', err.getvalue())
+
+    @unittest.skipUnless(shutil.which(adapter.QP), 'local quipu CLI unavailable')
+    def test_cli_mcp_parity(self):
+        self.configure(self.declarations)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(0, cli.main(['sample', 'list', 'contact', '--json']))
+        result = mcp.call('sample_list', {'kind': 'contact', 'json': True})
+        self.assertEqual(0, result.code, result.lines)
+        self.assertEqual(out.getvalue().strip(), '\n'.join(result.lines))
+
+    def test_bad_configuration_refused(self):
+        for value, message in (('relative/dir', 'absolute'), (str(self.home / 'missing'), 'not found')):
+            with self.subTest(value=value):
+                self.configure(value)
+                with self.assertRaisesRegex(ValueError, message):
+                    interfaces.definitions()
+        (self.config_dir / 'interfaces.toml').write_text('declarations = 7\n')
+        with self.assertRaisesRegex(ValueError, 'path string'):
+            interfaces.definitions()
+
+    def test_duplicate_or_reserved_domain_refused(self):
+        self.configure(interfaces.DATA)
+        with self.assertRaisesRegex(ValueError, 'duplicates'):
+            interfaces.definitions()
+        for name in interfaces.RESERVED:
+            with self.subTest(name=name):
+                folder = self.home / ('reserved-' + name)
+                folder.mkdir()
+                (folder / 'interfaces.json').write_text(json.dumps(
+                    {name: {'name': name, 'commands': [{'name': name + '.decision'}]}}))
+                (folder / 'interface-mcp-tools.json').write_text(json.dumps(
+                    {'tools': [{'name': name + '_decision'}]}))
+                self.configure(folder)
+                with self.assertRaisesRegex(ValueError, 'duplicates'):
+                    interfaces.definitions()
+
+    def test_tools_must_match_declarations(self):
+        folder = self.home / 'drifted'
+        shutil.copytree(self.declarations, folder)
+        tools = json.loads((folder / 'interface-mcp-tools.json').read_text())
+        tools['tools'].pop()
+        (folder / 'interface-mcp-tools.json').write_text(json.dumps(tools))
+        self.configure(folder)
+        with self.assertRaisesRegex(ValueError, 'do not match'):
+            interfaces.definitions()
+
+    def test_discovery_reads_a_local_declaration(self):
+        with patch.object(jev, 'resolve_key', return_value=''), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            code = discovery.main(['--declarations', str(self.declarations),
+                                   '--domain', 'sample', '--json', '--require-run'])
+        results = json.loads(output.getvalue())
+        self.assertTrue(results)
+        self.assertEqual(2, code)
+        self.assertTrue(all(r['state'] == 'not_run' for r in results))
+
+
+class GeneratorExtension(unittest.TestCase):
+    def test_extension_writes_outside_the_package(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'interfaces').mkdir()
+            shutil.copy(interface_fixture.FIXTURES / 'sample.toml', root / 'interfaces')
+            run = subprocess.run([sys.executable, str(ROOT / 'scripts/interface_tools.py'),
+                                  '--extension', str(root)], capture_output=True, text=True)
+            self.assertEqual(0, run.returncode, run.stderr)
+            for name in ('interfaces.json', 'interface-mcp-tools.json', 'sample.shapes.ttl'):
+                self.assertTrue((root / 'declarations' / name).is_file(), name)
+            check = subprocess.run([sys.executable, str(ROOT / 'scripts/interface_tools.py'),
+                                    '--extension', str(root), '--check'], capture_output=True, text=True)
+            self.assertEqual(0, check.returncode, check.stderr)
+            shutil.copy(ROOT / 'interfaces/brief.toml', root / 'interfaces')
+            dup = subprocess.run([sys.executable, str(ROOT / 'scripts/interface_tools.py'),
+                                  '--extension', str(root)], capture_output=True, text=True)
+            self.assertEqual(1, dup.returncode)
+            self.assertIn('duplicates', dup.stderr)
+
+
+if __name__ == '__main__':
+    unittest.main()

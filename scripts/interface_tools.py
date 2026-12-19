@@ -16,10 +16,12 @@ PIN = 'b132da422abcf7d5ad08319bf7c0ce23254e6299fe4de12bf3de979b11d2558d'
 Q = recipes.Q
 
 
-def generate(root=ROOT, *, bundles=None):
+def generate(root=ROOT, *, bundles=None, data=None):
+    """Generate surfaces from root/interfaces; data defaults to the package data dir."""
     from rdflib import Graph, Namespace, URIRef, Literal, RDF, RDFS, XSD, BNode
     from pyshacl import validate
-    profile = root / 'vendor/quechua/capability.shapes.ttl'
+    profile = ROOT / 'vendor/quechua/capability.shapes.ttl'
+    data = Path(data) if data is not None else root / 'camayoc_cli/data'
     if hashlib.sha256(profile.read_bytes()).hexdigest() != PIN:
         raise ValueError('capability profile checksum differs from pinned upstream')
     domains, tools, outputs = {}, [], {}
@@ -109,10 +111,10 @@ def generate(root=ROOT, *, bundles=None):
         for plan in list(g.subjects(RDF.type, q.Recipe)):
             g.remove((plan, None, None))
         outputs[root / f'interfaces/{name}.commands.ttl'] = stable(g)
-        outputs[root / f'camayoc_cli/data/{name}.shapes.ttl'] = stable(shapes)
+        outputs[data / f'{name}.shapes.ttl'] = stable(shapes)
         domains[name] = d
-    outputs[root / 'camayoc_cli/data/interfaces.json'] = json.dumps(domains, indent=2) + '\n'
-    outputs[root / 'camayoc_cli/data/interface-mcp-tools.json'] = json.dumps({'tools': tools}, indent=2, sort_keys=True) + '\n'
+    outputs[data / 'interfaces.json'] = json.dumps(domains, indent=2) + '\n'
+    outputs[data / 'interface-mcp-tools.json'] = json.dumps({'tools': tools}, indent=2, sort_keys=True) + '\n'
     return outputs
 
 
@@ -122,17 +124,27 @@ def main():
     mode.add_argument('--check', action='store_true')
     mode.add_argument('--install', metavar='DOMAIN', help='submit the checked command and recipe graph through Quipu shapes')
     ap.add_argument('--actor')
+    ap.add_argument('--extension', type=Path, metavar='ROOT',
+                    help='generate host-local declarations from ROOT/interfaces/*.toml into ROOT/declarations')
     args = ap.parse_args()
+    root = (args.extension or ROOT).expanduser().resolve()
     if args.install is not None and not args.actor:
         ap.error('--install requires --actor')
     try:
         bundles = {}
-        outputs = generate(bundles=bundles)
+        if args.extension:
+            outputs = generate(root, bundles=bundles, data=root / 'declarations')
+            packaged = json.loads((ROOT / 'camayoc_cli/data/interfaces.json').read_text())
+            if set(bundles) & (set(packaged) | {'record', 'recall', 'grant'}):
+                raise ValueError('extension domain duplicates a packaged or built-in name')
+        else:
+            outputs = generate(bundles=bundles)
         for path, data in outputs.items():
             if args.check or args.install is not None:
                 if not path.exists() or path.read_text() != data:
-                    raise ValueError(f'generated interface drift: {path.relative_to(ROOT)}')
+                    raise ValueError(f'generated interface drift: {path.relative_to(root)}')
             else:
+                path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(data)
         if args.install is not None:
             if args.install not in bundles:

@@ -4,6 +4,7 @@ import argparse
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import re
 try:
@@ -16,9 +17,79 @@ from . import local_graph as adapter
 DATA = Path(__file__).with_name('data')
 
 
+# Host-local declarations are opt-in: this variable, or `declarations` in
+# ~/.config/camayoc/interfaces.toml, names a generated declaration directory.
+# There is deliberately no default directory.
+ENV_DECLARATIONS = 'CAMAYOC_INTERFACE_DECLARATIONS'
+RESERVED = ('record', 'recall', 'grant')
+
+
+def tool_name(command_name):
+    return command_name.replace('.', '_').replace('-', '_')
+
+
+def declarations_dir():
+    """The configured host-local declaration directory, or None when none is set."""
+    value = os.environ.get(ENV_DECLARATIONS)
+    if not value:
+        config = Path.home() / '.config/camayoc/interfaces.toml'
+        if tomllib is None or not config.is_file():
+            return None
+        value = tomllib.loads(config.read_text()).get('declarations')
+        if value is None:
+            return None
+        if not isinstance(value, str) or not value:
+            raise ValueError(f'declarations in {config} must be a path string')
+    folder = Path(value).expanduser()
+    if not folder.is_absolute():
+        raise ValueError('host-local interface declarations path must be absolute')
+    if not folder.is_dir():
+        raise ValueError(f'host-local interface declarations not found: {folder}')
+    return folder
+
+
+def read(folder):
+    """Read one generated declaration directory and check its tools match its commands."""
+    domains = json.loads((folder / 'interfaces.json').read_text())
+    tools = json.loads((folder / 'interface-mcp-tools.json').read_text())['tools']
+    if not isinstance(domains, dict) or not isinstance(tools, list):
+        raise ValueError(f'malformed interface declarations in {folder}')
+    expected = []
+    for name, domain in domains.items():
+        if (not re.fullmatch('[a-z][a-z0-9]*', name) or not isinstance(domain, dict)
+                or domain.get('name') != name):
+            raise ValueError(f'invalid interface domain {name!r}')
+        for command in domain['commands']:
+            if not re.fullmatch(name + r'\.[a-z][a-z0-9-]*', command['name']):
+                raise ValueError(f'invalid interface command name {command["name"]!r}')
+            expected.append(tool_name(command['name']))
+    if expected != [t.get('name') for t in tools] or len(expected) != len(set(expected)):
+        raise ValueError(f'interface tools do not match declarations in {folder}')
+    return domains, tools
+
+
+def catalog():
+    """Packaged declarations plus any configured host-local ones: (domains, tools, sources)."""
+    domains, tools = read(DATA)
+    sources = dict.fromkeys(domains, DATA)
+    folder = declarations_dir()
+    if folder is not None:
+        local, local_tools = read(folder)
+        base = {t['name'] for t in json.loads((DATA / 'mcp-tools.json').read_text())['tools']}
+        for name in local:
+            if name in domains or name in RESERVED:
+                raise ValueError(f'host-local interface {name!r} duplicates a packaged or built-in name')
+        if base & {t['name'] for t in local_tools}:
+            raise ValueError('host-local interface tool duplicates a built-in MCP tool')
+        domains.update(local)
+        tools = tools + local_tools
+        sources.update(dict.fromkeys(local, folder))
+    return domains, tools, sources
+
+
 def definitions():
     from . import recipes
-    domains = json.loads((DATA / 'interfaces.json').read_text())
+    domains = catalog()[0]
     for domain in domains.values():
         for command in domain['commands']:
             if 'recipe' in command:
@@ -35,6 +106,8 @@ def enabled():
 
 def add_parsers(sub):
     for name, domain in definitions().items():
+        if name in sub.choices:
+            raise ValueError(f'interface {name!r} conflicts with a built-in command')
         verbs = sub.add_parser(name, help=f'{name}: declared interface commands').add_subparsers(dest='interface_verb', required=True)
         for command in domain['commands']:
             from . import grant
@@ -61,6 +134,7 @@ def add_parsers(sub):
 def resolve(name):
     if tomllib is None:
         raise adapter.Refused('interface commands need Python 3.11+ for the host-local TOML config')
+    sources = catalog()[2]
     declaration = definitions()[name]
     config = Path.home() / '.config/camayoc/interfaces' / (name + '.toml')
     if not config.is_file():
@@ -85,7 +159,7 @@ def resolve(name):
         check(val)
         cfg[key] = val
     # Public generated shapes are default; local shapes support existing stores.
-    cfg['shapes'] = str((repo / local['shapes']).resolve()) if local.get('shapes') else str(DATA / f'{name}.shapes.ttl')
+    cfg['shapes'] = str((repo / local['shapes']).resolve()) if local.get('shapes') else str(sources[name] / f'{name}.shapes.ttl')
     cfg['field_map'] = local.get('field_map', {})
     cfg['kinds'] = json.loads(json.dumps(declaration['kinds']))
     for kind, defaults in local.get('defaults', {}).items():
