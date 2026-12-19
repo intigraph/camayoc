@@ -93,6 +93,8 @@ not stall other writers. A load whose materialization is not complete is an
 error, not readiness. Against an older store, or one whose version cannot be
 read, `cy init` refuses before writing; pass `--allow-inline-materialize` (or
 set `CAMAYOC_ALLOW_INLINE_MATERIALIZE=1`) to accept an inline load instead.
+The desktop extension accepts the inline load on its bundled store, which is
+private to it and serves no other writer until setup finishes.
 
 Set `STACK_INSTALL_ROOT` on the receiving shell for another prefix.
 Pinned releases, alternatives, configuration and removal are in the

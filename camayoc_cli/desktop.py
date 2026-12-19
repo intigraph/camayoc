@@ -103,7 +103,10 @@ def run(state):
                     time.sleep(0.1)
             else:
                 raise quipu.QuipuError('Bundled store startup timed out.')
-            initialize.run('owner', 'claude-desktop', project=state)
+            # The bundled store is private to this process and serves no other
+            # writer until setup returns, so an inline load blocks nobody. The
+            # opt-in still prefers deferred where the bundled store supports it.
+            initialize.run('owner', 'claude-desktop', project=state, allow_inline=True)
             for line in sys.stdin:
                 try:
                     reply = handle(json.loads(line))
