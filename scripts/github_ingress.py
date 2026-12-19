@@ -360,9 +360,14 @@ def episode_for(event: str, payload: object, *, actor: str, occurred_at: str | N
             base = _need(_need(obj, "base", "pull_request", dict), "ref", "pull_request.base")
             add_branch(repo, "refs/heads/" + base)
             side = obj["head"]
-            if _opt(side, "ref") and side.get("repo", repo) is not None:
-                owner = _repository({"repository": side["repo"]}) if "repo" in side else repo
-                add_branch(owner, "refs/heads/" + side["ref"])
+            head_repo = side.get("repo")
+            if _opt(side, "ref") and isinstance(head_repo, dict):
+                # Events API stubs can identify the base repository by database id alone.
+                if _opt(head_repo, "node_id") and _opt(head_repo, "full_name"):
+                    add_branch(_repository({"repository": head_repo}), "refs/heads/" + side["ref"])
+                elif (_opt(head_repo, "id", int) is not None
+                      and head_repo["id"] == repo["properties"].get("githubDatabaseId")):
+                    add_branch(repo, "refs/heads/" + side["ref"])
             st = _need(obj, "state", "pull_request")
             if st not in ("open", "closed"):
                 raise Quarantined(f"pull_request.state {st!r} is not open/closed")
@@ -569,7 +574,7 @@ def _slim(obj: object) -> object:
             out[side] = {k: obj[side][k] for k in ("sha", "ref") if k in obj[side]}
             if side == "head" and "repo" in obj[side]:
                 repo = obj[side]["repo"]
-                out[side]["repo"] = ({k: repo[k] for k in ("node_id", "full_name") if k in repo}
+                out[side]["repo"] = ({k: repo[k] for k in ("node_id", "full_name", "id") if k in repo}
                                      if isinstance(repo, dict) else None)
     if isinstance(obj.get("check_suite"), dict) and "head_branch" in obj["check_suite"]:
         out["check_suite"] = {"head_branch": obj["check_suite"]["head_branch"]}

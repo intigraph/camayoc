@@ -113,6 +113,10 @@ class MappingTests(unittest.TestCase):
         self.assertIn("github.R_fork", [n["name"] for n in body["nodes"]])
         fork = "github.branch." + hashlib.sha256(b"R_fork\0refs/heads/main").hexdigest()[:32]
         self.assertIn({"source": fork, "target": "github.R_fork", "relation": "inGitHubRepository"}, body["edges"])
+        payload["pull_request"]["head"].update(ref="topic", repo={"id": payload["repository"]["id"]})
+        self.assertEqual(2, len(branches(gi.episode_for("pull_request", gi.redact(payload), actor="test")[0])))
+        payload["pull_request"]["head"]["repo"] = {"id": 999}
+        self.assertEqual(push, branches(gi.episode_for("pull_request", gi.redact(payload), actor="test")[0]))
         tag = dict(delivery("push")["body"], ref="refs/tags/v1")
         self.assertFalse(branches(gi.episode_for("push", tag, actor="test")[0]))
 
@@ -131,7 +135,8 @@ class MappingTests(unittest.TestCase):
         self.assertNotIn(edge, removed["edges"])
         self.assertIn("GitHubLabel", [n["type"] for n in removed["nodes"]])
         self.assertEqual("/update", post.call_args.args[0])
-        self.assertIn(gi.label_retraction(removed)["update"], post.call_args.args[1]["update"])
+        self.assertEqual(gi.label_retraction(removed), post.call_args.args[1])
+
         def fallback(name):
             body, key = gi.episode_for("pull_request", label_delivery("labeled", name=name), actor="test")
             return next(n["name"] for n in body["nodes"] if n["type"] == "GitHubLabel"), key

@@ -62,8 +62,9 @@ For branches and fallback labels, join the two key fields with one NUL,
 encode as UTF-8 and take the first 32 lowercase hex digits of SHA-256.
 Use Unicode case folding for label names. Preserve branch case and slashes.
 Prefix PR refs with `refs/heads/` to match branch pushes. Tags are excluded.
-A fork head uses its own repository. A deleted head with a null repository
-is skipped.
+A fork head uses its own repository. A numeric repository ID matching
+the base also identifies a same-repository head. Skip heads whose owner is
+missing or ambiguous.
 
 Load the GitHub shapes before enabling ingress. Quipu attaches episode
 provenance to both classes. Both label actions link the activity to the
