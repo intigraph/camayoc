@@ -15,11 +15,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-import blocked_by as bb  # noqa: E402
 import change_adapter as ca  # noqa: E402
-import planes  # noqa: E402
 from test_blocked_by import Store, item  # noqa: E402
 from test_seed_blocked_by import BOARD, D, W, BoardStore  # noqa: E402
+
+# Other suites re-execute planes into sys.modules; count through the exact
+# modules the adapter uses.
+bb, planes = ca.bb, ca.planes
 
 NOW = 1791417600
 FLOOR = 10
