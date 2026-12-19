@@ -3994,7 +3994,11 @@ The <code>row_kind</code> discriminator identifies the summary; its dimensions a
 Empty detail dimensions mean unknown, rather than an invented model or harness.
 No attributed requests means <strong>no rows</strong>, which consumers must render as
 unavailable, never zero. A failed, truncated or partial query response is also
-unavailable; consumers must not display an aggregate from an incomplete response.</p>
+unavailable; consumers must not display an aggregate from an incomplete response.
+A <code>workitem</code> that is not an absolute http(s) or urn IRI, such as a bare tracker
+id, returns one row with only <code>refused</code> bound. Such an id resolves as a relative
+IRI and matches nothing, so an empty answer would hide the wrong input.
+Consumers must show the refusal and must not render that row as data.</p>
 <div class="table-wrapper"><table><thead><tr><th>Column</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>row_kind</code></td><td><code>detail</code> or <code>summary</code></td></tr>
 <tr><td><code>harness</code>, <code>model</code></td><td>Recorded dimensions; empty means unknown or summary</td></tr>
@@ -4005,6 +4009,7 @@ unavailable; consumers must not display an aggregate from an incomplete response
 <tr><td><code>unattributed_requests_in_same_sources</code></td><td>Unassigned requests in the same session sources and window</td></tr>
 <tr><td><code>window_start</code>, <code>window_end</code></td><td>Supplied bounds, otherwise earliest/latest attributed observation</td></tr>
 <tr><td><code>status</code></td><td><code>measured</code> or <code>partial</code>, scoped to selected source snapshots</td></tr>
+<tr><td><code>refused</code></td><td>Bound only on the single refusal row for a non-absolute <code>workitem</code></td></tr>
 </tbody></table>
 </div>
 <p>A token column remains unbound if any contributing request lacks that count;
