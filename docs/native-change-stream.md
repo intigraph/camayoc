@@ -5,9 +5,15 @@ For a persistent deployment, `sync_work_items.py --native-authority-stdin
 --native-stream --stream-identity identity.json` holds one scoped
 `/changes/stream` subscription. Supply the existing `--state`, `--actor` and
 `--source` arguments and the same protected authority projection on stdin.
-It refuses a missing journal, `--initial-tx`, unknown store identity, wrong
-capture, foreign graph, malformed or oversized transaction. There is no tail
-reset, automatic enrollment or polling fallback.
+`--state` must name an existing native `.sqlite3` journal: a missing file or
+another suffix is refused before stdin is read, and no journal is created.
+It also refuses `--initial-tx`, unknown store identity, wrong capture, a
+foreign graph (a journal bound to another graph, prefix or receiving server,
+or a transaction row outside the selected board graph), and a malformed or
+oversized transaction. There is no tail reset, automatic enrollment or
+polling fallback: an unverified or disconnected stream reports UNKNOWN and
+never reverts to the finite tick. The single idle verification GET described
+below ingests no records.
 
 The protected identity file contains exactly `store_id` and `log_epoch`, each
 an independently verified nonempty string. Before switching, the separately
