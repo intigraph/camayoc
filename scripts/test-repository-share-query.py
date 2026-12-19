@@ -205,7 +205,12 @@ class RepositoryQuery(unittest.TestCase):
             self.assertFalse(any(p == OWL_NS.sameAs for _, p, _ in result))
             export.write_bytes(result.serialize(format="nt", encoding="utf-8"))
             self.assertEqual(builder.verify_public_names(export), 1)
+            export.write_text(f'<{new}> <{RDFS.label}> "Example {same}" . # {same}\n')
+            self.assertEqual(builder.verify_public_names(export), 1)
+            escaped = same.replace("A", r"\u0041")
             refused = {
+                "compact": f"<{new}>{same}<{own}>.",
+                "escaped alias": f"<{new}> {escaped} <{own}> .",
                 "exact former name": f"<{new}> {same} <{own}> .",
                 "tab separated": f"<{new}>\t{same}\t<{own}> .",
                 "arbitrary": f"<{new}> {same} <https://example.org/other> .",
@@ -217,6 +222,7 @@ class RepositoryQuery(unittest.TestCase):
             }
             slug = "repo-embedded-knowledge-databases-directive-2026-09-03"
             for directive in (A[slug], URIRef(W3ID + "stack/id/" + slug)):
+                refused[f"comment {directive}"] = f"_:node <{RDFS.seeAlso}> <{directive}> . # link"
                 refused[f"predicate {directive}"] = f"<{new}> <{directive}> <{own}> ."
                 refused[f"subject {directive}"] = f"<{directive}> <{RDF.type}> <{A.Directive}> ."
                 refused[f"reference {directive}"] = f"<{new}> <{RDFS.seeAlso}> <{directive}> ."

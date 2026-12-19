@@ -244,16 +244,27 @@ def verify_public_names(export):
     slug = "repo-embedded-knowledge-databases-directive-2026-09-03"
     directive = {f"<{FORMER_NAME_LEGACY}{slug}>", f"<https://w3id.org/intigraph/stack/id/{slug}>"}
     subjects = set()
-    for line in Path(export).read_text().splitlines():
-        parts = line.split(None, 2)
-        if len(parts) < 3:
+    # N-Triples allows adjacent IRIs and trailing comments. Read only the
+    # leading terms so text inside literals and comments cannot match.
+    terms = re.compile(r"\s*(<[^>]*>|_:[^\s<]+)\s*(<[^>]*>)\s*(<[^>]*>)?")
+    escape = re.compile(r"\\(?:u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8})")
+
+    def decode_iri(term):
+        return escape.sub(lambda m: chr(int(m[0][2:], 16)), term) if term else None
+
+    for line in Path(export).read_text().split("\n"):
+        if not line.strip() or line.lstrip().startswith("#"):
             continue
-        if parts[0] in directive or parts[1] in directive or parts[2].rstrip(" .\t") in directive:
+        match = terms.match(line)
+        if not match:
+            raise ValueError("invalid N-Triples subject or predicate")
+        subject, predicate, obj = map(decode_iri, match.groups())
+        if directive.intersection((subject, predicate, obj)):
             raise ValueError("stack directive published")
-        if parts[1] == same_as:
-            raise ValueError(f"owl:sameAs alias published: {parts[0]}")
-        if parts[0].startswith("<") and former_name(parts[0][1:-1]) is not None:
-            subjects.add(parts[0])
+        if predicate == same_as:
+            raise ValueError(f"owl:sameAs alias published: {subject}")
+        if subject.startswith("<") and former_name(subject[1:-1]) is not None:
+            subjects.add(subject)
     return len(subjects)
 
 
