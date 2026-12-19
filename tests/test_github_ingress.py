@@ -637,8 +637,10 @@ class BatchTests(unittest.TestCase):
 
 class ReplayTests(unittest.TestCase):
     def test_recorded_deliveries_end_to_end(self):
-        counts, bodies = replay()
-        self.assertEqual({"written": 8, "ignored": 1, "quarantined": 1}, counts)
+        spool = gi.Spool(":memory:")
+        counts, bodies = replay(spool)
+        self.assertEqual({"written": 8, "ignored": 1}, counts)
+        self.assertEqual(1, spool.pending())
         self.assertEqual(8, len({b["name"] for b in bodies}))
 
     def test_replay_is_byte_identical(self):
@@ -2442,7 +2444,7 @@ class RepositoryReferenceHttpTests(unittest.TestCase):
                 write(body)
 
             counts = gi.drain_once(spool, actor="tester", writer=interrupt_second, now=10)
-            self.assertEqual({"written": 1, "retry": 7, "ignored": 1, "quarantined": 1}, counts)
+            self.assertEqual({"written": 1, "retry": 7, "ignored": 1}, counts)
             counts = gi.drain_once(spool, actor="tester", writer=write, now=100)
             self.assertEqual({"written": 7}, counts,
                              list(spool.conn.execute("SELECT id, reason FROM deliveries")))
