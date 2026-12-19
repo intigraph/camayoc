@@ -4502,13 +4502,13 @@ Pending/hydrate rows and activity-key deduplication remain exempt from purge. Th
 kept.</p>
 </li>
 <li>
-<p><strong>Drain.</strong> A worker thread maps each pending entry and posts it with
+<p><strong>Drain.</strong> A worker thread maps each eligible pending entry and posts it with
 <code>planes._post("/episode")</code>. Before its first write it registers and labels
 the <code>github</code> graph, both or neither. An unlabel also requires the edge
 removal described in §2 before the entry can be marked <code>written</code>. A failed post
 stays pending with exponential backoff. A response that never arrives is
-safe to resend, because the episode is byte-identical (§3). An event the
-mapping cannot place is marked <code>quarantined</code> with its reason, never
+safe to resend, because the episode is byte-identical (§3). An unrecognized action on a
+mapped event is marked <code>quarantined</code> with its reason, never
 dropped. The receiver's metrics report it, and it never blocks the queue.</p>
 </li>
 </ul>
@@ -4532,9 +4532,15 @@ closed. This is a second layer: HMAC stays the gate.</li>
 <li>Order of checks: rejected-request rate limit, path, source ranges (when
 set), header count (at most 64,
 431), <code>Content-Length</code> (required, 411; at most <code>--max-body</code>, 413, unread),
-HMAC over the raw body (401), event and delivery headers, an event allowlist
-(the mapped events plus <code>ping</code>, else 400), <code>application/json</code> (415), and only
-then the JSON parse.</li>
+HMAC over the raw body (401), event and delivery header syntax (400),
+optional explicit event allowlist, <code>application/json</code> (415), then JSON.
+By default, signed unknown events for watched repositories enter the spool
+as pending. The receiver and drain share the ignored-action classifier.
+The receiver acknowledges matches with 202 before either inbox can fill,
+stores no delivery or recruitment row and increments
+<code>camayoc_github_ingress_events_total</code> with <code>event</code>, <code>action</code> and
+<code>outcome="ignored_at_receive"</code>. Only the in-memory body replay check remains
+for these deliveries.</li>
 <li>A validly signed delivery whose id is already in the spool is a replay. It
 gets 409 and is not spooled again. The same signed body under a fresh
 delivery id (a captured body) also gets 409 (<code>replay_body</code>), from a bounded,
@@ -4698,8 +4704,9 @@ from the spool, which keeps redacted bodies for <code>--retain-days</code> (defa
 and minimum 14 days).</p>
 </li>
 <li>
-<p><strong>Unknown event or action.</strong> The entry is quarantined with a reason and
-counted. It is never guessed or dropped. An action that is known but
+<p><strong>Unknown event or action.</strong> An unknown event type remains pending until
+the mapping includes it. The drain skips these rows before applying the
+batch limit. An unknown action on a mapped event is quarantined and counted. It is never guessed or dropped. An action that is known but
 carries no modelled fact is listed under the event's <code>ignored</code> key in
 <code>mappings/github.json</code> and settles <code>ignored</code> with its reason (aegis-ov41:
 <code>pull_request</code> enqueued/dequeued/auto_merge_enabled/
@@ -4889,21 +4896,24 @@ replay cache. Longer operator retention remains effective. Historical purged
 deliveries are not reconstructed, and deploying this source never replays rows.</p>
 <h3 id="bounded-drain-passes-and-pending-state-coalescing-aegis-7ah"><a class="header" href="#bounded-drain-passes-and-pending-state-coalescing-aegis-7ah">Bounded drain passes and pending-state coalescing (aegis-7ah)</a></h3>
 <p><code>drain</code>, integrated <code>serve</code>, and <code>poll</code> accept <code>--batch-limit</code> (default 50,
-range 1 through 10000). This limits due deliveries examined per pass; it does
-not promise a wall-clock duration or increase concurrent writes.</p>
-<p>Before writing, a pass may mark an unattempted pending workflow/check state
-<code>superseded</code> if a strictly newer validated event in that same bounded batch
-has the same repository, event type, node, name, URL, head SHA and explicit
-positive run attempt. The original row and redacted body remain unchanged;
-its reason names the retained replacement delivery. Terminal states always
-remain queued. Equal/missing timestamps, missing check attempts, retries
-(possibly already applied), hydration, foreign repositories and unrelated
-kinds are never coalesced. Events outside the batch are not searched.</p>
-<p>This supports one drain writer with a concurrently appending receiver, not
-multiple drain processes. Settlement is transactional and rechecks pending
-state/attempts. A failed terminal write remains retryable across restart.
-Normal investigation retention still applies; coalescing itself deletes no
-rows and does not rewrite the independent recruitment inbox.</p>
+range 1 through 10000). This bounds the due batch selected for writing.
+When that batch contains CI runs, the drain also streams the due, unattempted
+check and workflow runs across the spool before writing. It marks older
+deliveries <code>superseded</code> and keeps the original order for the remaining writes.</p>
+<p>Each event type groups by repository and head SHA, then check name or
+workflow ID. Older redacted workflow rows without IDs group by workflow name
+only among themselves. A strictly newer validated event can replace even a
+completed result that is still queued. Equal or missing event times, retries,
+hydration, foreign repositories and already settled rows stay untouched.
+The transaction checks that both deliveries are still pending and unattempted.
+The reason names the replacement. Superseded rows retain their redacted
+bodies indefinitely, so monitor disk usage. The separate recruitment inbox
+is unchanged by coalescing. Run one drain writer per spool.</p>
+<p>To measure a consistent copy without changing it, run the following with the
+same repository filters as the drain. The result counts pending rows and
+those eligible for supersession across the snapshot.</p>
+<pre><code class="language-sh">python3 scripts/github_ingress.py drain --preview-coalescing --spool COPY.db --actor preview
+</code></pre>
 <h3 id="batched-writes-measured-throughput"><a class="header" href="#batched-writes-measured-throughput">Batched writes: measured throughput</a></h3>
 <p>Since #349 the <code>Writer</code> advertises <code>batch = True</code>, so one drain pass merges
 up to <code>--batch-limit</code> compatible deliveries into one <code>/episode</code> write.
