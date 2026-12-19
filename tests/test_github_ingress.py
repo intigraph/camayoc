@@ -1442,7 +1442,7 @@ class ReceiverTests(unittest.TestCase):
         self.assertEqual({"written": 1}, gi.drain_once(self.spool, actor="t", writer=writer))
         self.assertEqual("completed", activity(writer.bodies[-1])["githubStatus"])
 
-    def test_mapping_ignored_never_stored_and_unknowns_reach_quarantine(self):
+    def test_mapping_ignored_never_stored_and_unknown_action_quarantined(self):
         self.restart(recruitment_inbox=True)
         rec = copy.deepcopy(delivery("pull_request.closed"))
         rec["body"]["action"] = "enqueued"
@@ -1457,8 +1457,22 @@ class ReceiverTests(unittest.TestCase):
         self.assertFalse(self.wake.is_set())
         rec["body"]["action"] = "new_action"
         self.assertEqual(202, self.post(rec)[0])
+        self.assertEqual({"quarantined": 1}, gi.drain_once(self.spool, actor="t", writer=Collect()))
+
+    def test_unknown_event_stays_pending_until_mapped_without_blocking_batch(self):
+        writer = Collect()
         self.assertEqual(202, self.post(delivery("star.created"))[0])
-        self.assertEqual({"quarantined": 2}, gi.drain_once(self.spool, actor="t", writer=Collect()))
+        self.assertEqual({"pending": 1}, self.spool.counts())
+        self.assertEqual({}, gi.drain_once(self.spool, actor="t", writer=writer))
+        self.assertEqual(202, self.post(delivery("check_run.completed"))[0])
+        self.assertEqual({"written": 1}, gi.drain_once(self.spool, actor="t", writer=writer, batch_limit=1))
+        self.assertEqual({"pending": 1, "written": 1}, self.spool.counts())
+
+        mapping, sha = gi.load_mapping()
+        mapping["events"]["star"] = {"actions": {}, "ignored": ["created"]}
+        self.assertEqual({"ignored": 1}, gi.drain_once(self.spool, actor="t", writer=writer,
+                                                       mapping=(mapping, sha)))
+        self.assertEqual(0, self.spool.pending())
 
     def test_refusals_spool_nothing(self):
         rec = delivery("pull_request.closed")

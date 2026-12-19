@@ -10,7 +10,7 @@ Recorded on 2026-10-28 from the public repository `intigraph/camayoc` with
   release v0.1.3) wrapped in GitHub's webhook envelope. `pull_request.opened`
   is PR 177 with its state rolled back to open time. The push's
   `repository.pushed_at` is epoch seconds, as in real push webhooks. `ping`
-  and `star.created` test the acknowledge path and the quarantine path.
+  and `star.created` test acknowledgement and pending storage of unmapped events.
 - `poll/events-page.json`: a recorded Events API page. It carries the trimmed
   pull request objects (`id`, `number`, `url`, `head`, `base`) and the
   `merged` / `created` action spellings the poller has to normalize.

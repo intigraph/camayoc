@@ -227,13 +227,13 @@ the pattern of bobbin's `webhook-index.py`:
   so a legacy shorter flag cannot purge quarantine evidence before investigation.
   Pending/hydrate rows and activity-key deduplication remain exempt from purge. The activity-key ledger holds keys only, and is
   kept.
-- **Drain.** A worker thread maps each pending entry and posts it with
+- **Drain.** A worker thread maps each eligible pending entry and posts it with
   `planes._post("/episode")`. Before its first write it registers and labels
   the `github` graph, both or neither. An unlabel also requires the edge
   removal described in §2 before the entry can be marked `written`. A failed post
   stays pending with exponential backoff. A response that never arrives is
-  safe to resend, because the episode is byte-identical (§3). An event the
-  mapping cannot place is marked `quarantined` with its reason, never
+  safe to resend, because the episode is byte-identical (§3). An unrecognized action on a
+  mapped event is marked `quarantined` with its reason, never
   dropped. The receiver's metrics report it, and it never blocks the queue.
 
 **Internet-facing hardening (aegis-xxoa.5).** The public route has no source
@@ -259,7 +259,7 @@ filter, so the receiver narrows what it accepts itself:
   HMAC over the raw body (401), event and delivery header syntax (400),
   optional explicit event allowlist, `application/json` (415), then JSON.
   By default, signed unknown events for watched repositories enter the spool
-  for quarantine. The receiver and drain share the ignored-action classifier.
+  as pending. The receiver and drain share the ignored-action classifier.
   The receiver acknowledges matches with 202 before either inbox can fill,
   stores no delivery or recruitment row and increments
   `camayoc_github_ingress_events_total` with `event`, `action` and
@@ -406,8 +406,9 @@ first producer.
    activity is a NEW episode over the same activity node. It is replayable
    from the spool, which keeps redacted bodies for `--retain-days` (default
    and minimum 14 days).
-5. **Unknown event or action.** The entry is quarantined with a reason and
-   counted. It is never guessed or dropped. An action that is known but
+5. **Unknown event or action.** An unknown event type remains pending until
+   the mapping includes it. The drain skips these rows before applying the
+   batch limit. An unknown action on a mapped event is quarantined and counted. It is never guessed or dropped. An action that is known but
    carries no modelled fact is listed under the event's `ignored` key in
    `mappings/github.json` and settles `ignored` with its reason (aegis-ov41:
    `pull_request` enqueued/dequeued/auto_merge_enabled/

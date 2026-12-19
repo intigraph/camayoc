@@ -131,7 +131,7 @@ class Ignored(Exception):
 
 
 def receive_ignored(event: str, payload: object, mapping: dict) -> str | None:
-    """Shared receiver and drain decision. Leave unknowns for quarantine."""
+    """Shared receiver and drain decision. Leave unknowns in the spool."""
     action = payload.get("action") if isinstance(payload, dict) else None
     rule = mapping["events"].get(event)
     if not rule or not isinstance(action, str):
@@ -812,11 +812,16 @@ class Spool:
         with self.lock:
             return self.conn.execute("SELECT 1 FROM deliveries WHERE id=?", (delivery,)).fetchone() is not None
 
-    def due(self, now: float, limit: int = 50) -> list[tuple]:
+    def due(self, now: float, limit: int = 50, *, events: tuple[str, ...] | None = None) -> list[tuple]:
+        # Filter before LIMIT so unmapped deliveries cannot starve a full batch.
+        event_filter = ""
+        if events is not None:
+            event_filter = " AND event IN (" + ",".join("?" for _ in events) + ")"
         with self.lock:
             return self.conn.execute(
                 "SELECT id, event, body, occurred_at, attempts FROM deliveries "
-                "WHERE state='pending' AND next_at<=? ORDER BY received_at, id LIMIT ?", (now, limit)).fetchall()
+                f"WHERE state='pending' AND next_at<=?{event_filter} ORDER BY received_at, id LIMIT ?",
+                (now, *(events or ()), limit)).fetchall()
 
     def pending_runs(self, now: float):
         """Stream a single snapshot without holding the receiver lock during mapping."""
@@ -1327,7 +1332,7 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
             for entry in prepared:
                 settle(entry)
 
-    rows = spool.due(now, batch_limit)
+    rows = spool.due(now, batch_limit, events=("ping", *mapping["events"]))
     superseded = set()
     if any(event in ("check_run", "workflow_run") for _, event, *_ in rows):
         plan = spool.supersession_plan(now, actor=actor, repos=repos, mapping=mapping, mapping_sha=sha)
