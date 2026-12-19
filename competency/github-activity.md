@@ -11,14 +11,6 @@ keyed by GitHub node id. Every changing state rides on an append-only
 `aegis:GitHubActivity` (`aegis:githubEventKind`, `aegis:occurredAt`), so
 "current" is always the latest activity, judged at read time.
 
-## Deadline subjects
-
-1. Which `GitHubBranch` in which `inGitHubRepository` has the `githubRef`
-   seen on a push or either side of a pull request?
-2. Which `GitHubLabel` does a PR link to via `githubLabel`, and which
-   activity added or removed it? Can a deadline still address the label
-   by repository and node id or `githubName` after removal?
-
 ## Pull requests
 
 1. What is the current state of pull request `<repo>#<n>`: open or closed,
@@ -52,3 +44,11 @@ keyed by GitHub node id. Every changing state rides on an append-only
 7. Which repository discussions and discussion comments were created or edited
    after `<t>`, by which observed sender, and on which distinct discussion
    thread? This earns `GitHubDiscussion`; a discussion is not an issue.
+
+## Deadline subjects
+
+8. Which `GitHubBranch` and repository (`inGitHubRepository`) match the `githubRef`
+   seen on a push or either side of a pull request?
+9. Which `GitHubLabel` does a PR link to via `githubLabel`, and which
+   activity added or removed it? Can a deadline still address the label
+   by repository and node id or `githubName` after removal?

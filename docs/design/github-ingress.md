@@ -80,14 +80,14 @@ can return legacy base64 ids, which may contain `=`, `+` or `/`. Those ids are
 hashed (`github.b<sha256[:32]>`) instead of being sanitized. Sanitizing could
 merge two ids. The exact id is always kept in `aegis:githubNodeId`.
 
-**Entities carry only facts that never change**: node id, database id,
-number, full name at first sight, URL, author and creation time. **Changing
+**Stable entity facts** include node id, database id,
+number, full name at first sight, URL, author and creation time. Labels
+retain observed names across renames. The PR membership edge above is a
+projection of the recorded label actions in delivery order. **Changing
 state goes on `GitHubActivity`**: PR open, closed or merged, head commit,
 draft, review verdict, run status and conclusion, attempt. This follows the
 rule that a fact must be true when written. A PR's state is "the state on its
-latest activity", which is a stored query evaluated when read. It also means
-re-asserting an entity is always byte-identical, so a `maxCount 1` never sees
-two values.
+latest activity", which is a stored query evaluated when read. Only immutable fields should have a single-value constraint.
 
 Not modeled: comment and review bodies, check logs and commit messages. Only
 identifiers, times, verdict words and `@` mentions are stored. Mentions are
@@ -229,7 +229,8 @@ the pattern of bobbin's `webhook-index.py`:
   kept.
 - **Drain.** A worker thread maps each pending entry and posts it with
   `planes._post("/episode")`. Before its first write it registers and labels
-  the `github` graph, both or neither. It then marks the entry `written`. A failed post
+  the `github` graph, both or neither. An unlabel also requires the edge
+  removal described in §2 before the entry can be marked `written`. A failed post
   stays pending with exponential backoff. A response that never arrives is
   safe to resend, because the episode is byte-identical (§3). An event the
   mapping cannot place is marked `quarantined` with its reason, never
@@ -404,7 +405,7 @@ first producer.
    carries no modelled fact is listed under the event's `ignored` key in
    `mappings/github.json` and settles `ignored` with its reason (aegis-ov41:
    `pull_request` enqueued/dequeued/auto_merge_enabled/
-   auto_merge_disabled, no label, merge-queue or auto-merge setting shape; `release.created`, whose fact is `published`).
+   auto_merge_disabled, no merge-queue or auto-merge setting shape; `release.created`, whose fact is `published`).
 6. **Receiver down.** GitHub marks the delivery failed and does not retry
    automatically. The poller's next cycle covers the gap from the Events API,
    which keeps 30 days and 300 events. A long outage can be replayed from the
