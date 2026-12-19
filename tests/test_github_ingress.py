@@ -8,7 +8,9 @@ below is a test value; no real secret is read anywhere in this file.
 
 from __future__ import annotations
 
+import contextlib
 import copy
+import io
 import hashlib
 import hmac
 import errno
@@ -375,7 +377,7 @@ class PendingCoalescingTests(unittest.TestCase):
             spool.conn.close()
 
     def test_identity_boundaries_uncertain_order_and_existing_states_are_untouched(self):
-        variants = [dict(run_attempt=2), dict(node_id="WFR_other"), dict(head_sha="a" * 40)]
+        variants = [dict(workflow_id=123), dict(head_sha="a" * 40)]
         for changes in variants:
             with self.subTest(changes=changes):
                 spool = gi.Spool(":memory:")
@@ -409,22 +411,44 @@ class PendingCoalescingTests(unittest.TestCase):
         self.assertEqual({"foreign": 2}, gi.drain_once(spool, actor="t", writer=Collect(),
                                                        repos={"other/repo"}, now=3))
 
-    def test_check_names_nodes_and_missing_attempts_abstain(self):
-        for change in ({"name": "different-check"}, {"node_id": "CR_other"}, {"run_attempt": None}):
-            spool = gi.Spool(":memory:")
-            pending = copy.deepcopy(delivery("check_run.completed")["body"])
-            pending["action"] = "created"
-            pending["check_run"].update(status="queued", conclusion=None, run_attempt=1,
-                                        html_url="https://github.com/example/project/checks/1",
-                                        updated_at="2026-11-01T01:00:00Z")
-            terminal = copy.deepcopy(pending)
-            terminal["action"] = "completed"
-            terminal["check_run"].update(status="completed", conclusion="success",
-                                         updated_at="2026-11-01T02:00:00Z")
-            terminal["check_run"].update(change)
-            spool.add("old", "check_run", pending, now=0)
-            spool.add("new", "check_run", terminal, now=1)
-            self.assertNotIn("superseded", gi.drain_once(spool, actor="t", writer=Collect(), now=2))
+    def test_completed_checks_across_batches_require_same_name_and_head(self):
+        for change in ({}, {"name": "different-check"}, {"head_sha": "a" * 40}):
+            with self.subTest(change=change):
+                spool = gi.Spool(":memory:")
+                old = copy.deepcopy(delivery("check_run.completed")["body"])
+                new = copy.deepcopy(old)
+                new["check_run"].update(node_id="CR_other", completed_at="2026-11-01T02:00:00Z", **change)
+                spool.add("old", "check_run", old, now=0)
+                spool.add("new", "check_run", new, now=1)
+                result = gi.drain_once(spool, actor="t", writer=Collect(), now=2, batch_limit=1)
+                self.assertEqual({"written": 1} if change else {"superseded": 1}, result)
+                self.assertEqual("new", spool.due(2)[0][0])
+                spool.purge(14, 100 * 86400)
+                self.assertEqual(int(not change), spool.counts().get("superseded", 0))
+
+    def test_workflow_preview_is_read_only_and_matches_drain(self):
+        for legacy in (True, False):
+            with tempfile.TemporaryDirectory() as tmp:
+                path = str(Path(tmp) / "spool.db")
+                spool = gi.Spool(path)
+                old = self.run_payload(terminal=True)
+                new = self.run_payload(terminal=True, node_id="WFR_other", run_attempt=2,
+                                       stamp="2026-11-01T02:00:00Z")
+                if legacy:
+                    for payload in (old, new):
+                        del payload["workflow_run"]["workflow_id"]
+                spool.add("old", "workflow_run", old, now=0)
+                spool.add("new", "workflow_run", new, now=1)
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    gi.main(["drain", "--preview-coalescing", "--spool", path, "--actor", "t"])
+                self.assertEqual({"pending": 2, "would_supersede": 1}, json.loads(output.getvalue()))
+                self.assertEqual({"pending": 2}, spool.counts())
+                self.assertEqual({"superseded": 1, "written": 1},
+                                 gi.drain_once(spool, actor="t", writer=Collect(), now=2))
+                spool.conn.close()
+
+    def test_other_repository_kept(self):
         spool = gi.Spool(":memory:")
         old = self.run_payload()
         other_repo = self.run_payload(terminal=True, stamp="2026-11-01T02:00:00Z")
@@ -613,8 +637,10 @@ class BatchTests(unittest.TestCase):
 
 class ReplayTests(unittest.TestCase):
     def test_recorded_deliveries_end_to_end(self):
-        counts, bodies = replay()
-        self.assertEqual({"written": 8, "ignored": 1, "quarantined": 1}, counts)
+        spool = gi.Spool(":memory:")
+        counts, bodies = replay(spool)
+        self.assertEqual({"written": 8, "ignored": 1}, counts)
+        self.assertEqual(1, spool.pending())
         self.assertEqual(8, len({b["name"] for b in bodies}))
 
     def test_replay_is_byte_identical(self):
@@ -1379,7 +1405,7 @@ class ReceiverTests(unittest.TestCase):
         """aegis-okdh: at MAX_PENDING the receiver answered 503 to every
         delivery, and GitHub does not redeliver on its own. An Actions job's
         check_run.created and a workflow_run.in_progress carry no fact a reader
-        needs, so they are recorded 'ignored' with the reason, take no pending
+        needs, so they are acknowledged without storage, take no pending
         slot, and are never refused. Outcomes (completed) still need a slot."""
         def variant(name, action, n, **fields):
             rec = copy.deepcopy(delivery(name))
@@ -1401,10 +1427,9 @@ class ReceiverTests(unittest.TestCase):
                 self.assertEqual((202, "ignored"), (status, out["outcome"]), rec["headers"])
                 self.assertIn("already record", out["reason"])
             self.assertFalse(self.wake.is_set())  # nothing for the drain
-            self.assertEqual({"pending": 1, "ignored": 2}, self.spool.counts())
-            reasons = dict(self.spool.conn.execute("SELECT event, reason FROM deliveries WHERE state='ignored'"))
-            self.assertIn("GitHub Actions job", reasons["check_run"])
-            self.assertIn("workflow_run.in_progress", reasons["workflow_run"])
+            self.assertEqual({"pending": 1}, self.spool.counts())
+            self.assertEqual({("check_run", "created"): 1, ("workflow_run", "in_progress"): 1},
+                             self.metrics.ignored)
             self.assertEqual(409, self.post(created)[0])  # still replay-protected
             self.assertEqual(503, self.post(delivery("check_run.completed"))[0])
             self.assertEqual(503, self.post(other_app)[0])  # not covered: needs a slot
@@ -1418,6 +1443,38 @@ class ReceiverTests(unittest.TestCase):
         self.assertEqual(202, self.post(delivery("check_run.completed"))[0])
         self.assertEqual({"written": 1}, gi.drain_once(self.spool, actor="t", writer=writer))
         self.assertEqual("completed", activity(writer.bodies[-1])["githubStatus"])
+
+    def test_mapping_ignored_never_stored_and_unknown_action_quarantined(self):
+        self.restart(recruitment_inbox=True)
+        rec = copy.deepcopy(delivery("pull_request.closed"))
+        rec["body"]["action"] = "enqueued"
+        with tempfile.TemporaryDirectory() as tmp:
+            self.metrics.path = Path(tmp) / "metrics.prom"
+            self.assertEqual("ignored", self.post(rec)[1]["outcome"])
+            self.assertIn('camayoc_github_ingress_events_total{event="pull_request",'
+                          'action="enqueued",outcome="ignored_at_receive"} 1', self.metrics.path.read_text())
+            self.metrics.path = None
+        self.assertEqual({}, self.spool.counts())
+        self.assertEqual(0, self.spool.recruitment_pending())
+        self.assertFalse(self.wake.is_set())
+        rec["body"]["action"] = "new_action"
+        self.assertEqual(202, self.post(rec)[0])
+        self.assertEqual({"quarantined": 1}, gi.drain_once(self.spool, actor="t", writer=Collect()))
+
+    def test_unknown_event_stays_pending_until_mapped_without_blocking_batch(self):
+        writer = Collect()
+        self.assertEqual(202, self.post(delivery("star.created"))[0])
+        self.assertEqual({"pending": 1}, self.spool.counts())
+        self.assertEqual({}, gi.drain_once(self.spool, actor="t", writer=writer))
+        self.assertEqual(202, self.post(delivery("check_run.completed"))[0])
+        self.assertEqual({"written": 1}, gi.drain_once(self.spool, actor="t", writer=writer, batch_limit=1))
+        self.assertEqual({"pending": 1, "written": 1}, self.spool.counts())
+
+        mapping, sha = gi.load_mapping()
+        mapping["events"]["star"] = {"actions": {}, "ignored": ["created"]}
+        self.assertEqual({"ignored": 1}, gi.drain_once(self.spool, actor="t", writer=writer,
+                                                       mapping=(mapping, sha)))
+        self.assertEqual(0, self.spool.pending())
 
     def test_refusals_spool_nothing(self):
         rec = delivery("pull_request.closed")
@@ -1444,7 +1501,6 @@ class ReceiverTests(unittest.TestCase):
             "PUT on the path": (405, dict(method="PUT")),
             "GET elsewhere": (404, dict(method="GET", path="/healthz", body=b"")),
             "oversize declared": (413, dict(length=str(gi.MAX_BODY + 1))),
-            "unknown event": (400, dict(extra={"X-GitHub-Event": "star"})),
             "malformed delivery id": (400, dict(extra={"X-GitHub-Delivery": "../../etc"})),
             "not json content type": (415, dict(extra={"Content-Type": "application/x-www-form-urlencoded"})),
         }
@@ -2388,7 +2444,7 @@ class RepositoryReferenceHttpTests(unittest.TestCase):
                 write(body)
 
             counts = gi.drain_once(spool, actor="tester", writer=interrupt_second, now=10)
-            self.assertEqual({"written": 1, "retry": 7, "ignored": 1, "quarantined": 1}, counts)
+            self.assertEqual({"written": 1, "retry": 7, "ignored": 1}, counts)
             counts = gi.drain_once(spool, actor="tester", writer=write, now=100)
             self.assertEqual({"written": 7}, counts,
                              list(spool.conn.execute("SELECT id, reason FROM deliveries")))

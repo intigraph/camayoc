@@ -20,7 +20,7 @@ so the webhook receiver and the budgeted poller cannot disagree about meaning:
   Internet-facing hardening (aegis-xxoa.5): only POST on the one path (405 for
   other methods there, a bare 404 elsewhere), error answers carry no body, a
   body cap, a header-count cap, a bounded number of concurrent requests, an
-  event allowlist (the mapped events + ping), and a token bucket on REJECTED
+  optional event allowlist, and a token bucket on REJECTED
   requests that answers 429 before reading the body once it is spent. Every
   request logs one line: verdict, status, event and delivery id (each only if
   well-formed), never a body or a header value. `--no-drain` holds no Quipu
@@ -130,16 +130,16 @@ class Ignored(Exception):
     """A delivery that is acknowledged and writes nothing (ping)."""
 
 
-def receive_ignored(event: str, payload: object) -> str | None:
-    """Why this delivery carries no fact any reader needs, or None.
-
-    Decided from the payload alone, so the receiver settles it 'ignored' without
-    taking a pending spool slot (aegis-okdh: the spool hit MAX_PENDING and the
-    receiver answered 503), and the drain settles an already-spooled one the
-    same way. episode_for still checks the mapping first."""
-    if not isinstance(payload, dict):
+def receive_ignored(event: str, payload: object, mapping: dict) -> str | None:
+    """Shared receiver and drain decision. Leave unknowns in the spool."""
+    action = payload.get("action") if isinstance(payload, dict) else None
+    rule = mapping["events"].get(event)
+    if not rule or not isinstance(action, str):
         return None
-    action = payload.get("action")
+    if action in rule.get("ignored", ()):
+        return f"{event}.{action} carries no modelled fact (mapping 'ignored')"
+    if action not in (rule["actions"] or ()):
+        return None
     if (event, action) in _REPEAT_TRANSITIONS:
         return f"{event}.{action} repeats a non-terminal state already recorded"
     if event == "check_run" and action == "created":
@@ -304,18 +304,15 @@ def episode_for(event: str, payload: object, *, actor: str, occurred_at: str | N
     if rule is None:
         raise Quarantined(f"no mapping for GitHub event {event!r}")
     action = payload.get("action")
+    skip = receive_ignored(event, payload, mapping)
+    if skip is not None:
+        raise Ignored(skip)
     if rule["actions"] is None:
         kind = event
     elif action in rule["actions"]:
         kind = f"{event}.{action}"
-    elif action in rule.get("ignored", ()):
-        raise Ignored(f"{event}.{action} carries no modelled fact (mapping 'ignored')")
     else:
         raise Quarantined(f"action {action!r} of {event!r} is not mapped")
-    skip = receive_ignored(event, payload)
-    if skip is not None:
-        raise Ignored(skip)
-
     repo = _repository(payload)
     full = repo["properties"]["githubFullName"]
     nodes = [repo]
@@ -557,7 +554,7 @@ def read_secret(path: Path) -> bytes:
 
 _KEEP = {"node_id", "id", "number", "html_url", "url", "state", "merged", "merged_at", "merge_commit_sha",
          "draft", "created_at", "updated_at", "closed_at", "submitted_at", "commit_id", "name", "head_sha",
-         "head_branch", "status", "conclusion", "run_attempt", "run_started_at", "started_at", "completed_at",
+         "head_branch", "status", "conclusion", "workflow_id", "run_attempt", "run_started_at", "started_at", "completed_at",
          "tag_name", "prerelease", "published_at", "full_name", "pushed_at", "mergeable", "mergeable_state"}
 _LOGIN = {"user", "author", "actor", "triggering_actor", "sender"}
 
@@ -634,7 +631,7 @@ CREATE TABLE IF NOT EXISTS repo_assertions (node TEXT PRIMARY KEY, digest TEXT N
 """
 
 # Range-bounded by deliveries_received: a pass reads only expired rows.
-PURGE_SQL = "DELETE FROM deliveries WHERE state NOT IN ('pending','hydrate') AND received_at<?"
+PURGE_SQL = "DELETE FROM deliveries WHERE state NOT IN ('pending','hydrate','superseded') AND received_at<?"
 
 
 def _secure_spool_file(path: str, mode: int, group_shared: bool) -> None:
@@ -815,27 +812,41 @@ class Spool:
         with self.lock:
             return self.conn.execute("SELECT 1 FROM deliveries WHERE id=?", (delivery,)).fetchone() is not None
 
-    def due(self, now: float, limit: int = 50) -> list[tuple]:
+    def due(self, now: float, limit: int = 50, *, events: tuple[str, ...] | None = None) -> list[tuple]:
+        # Filter before LIMIT so unmapped deliveries cannot starve a full batch.
+        event_filter = ""
+        if events is not None:
+            event_filter = " AND event IN (" + ",".join("?" for _ in events) + ")"
         with self.lock:
             return self.conn.execute(
                 "SELECT id, event, body, occurred_at, attempts FROM deliveries "
-                "WHERE state='pending' AND next_at<=? ORDER BY received_at, id LIMIT ?", (now, limit)).fetchall()
+                f"WHERE state='pending' AND next_at<=?{event_filter} ORDER BY received_at, id LIMIT ?",
+                (now, *(events or ()), limit)).fetchall()
 
-    def coalesce_pending(self, rows: list[tuple], *, actor: str, repos: set[str] | None,
-                         mapping: dict, mapping_sha: str) -> set[str]:
-        """Retain rows, but suppress unattempted pending states superseded in this batch.
+    def pending_runs(self, now: float):
+        """Stream a single snapshot without holding the receiver lock during mapping."""
+        with self.lock:
+            cursor = self.conn.execute(
+                "SELECT id,event,body,occurred_at FROM deliveries "
+                "WHERE state='pending' AND attempts=0 AND next_at<=? "
+                "AND event IN ('workflow_run','check_run')", (now,))
+        try:
+            while True:
+                with self.lock:
+                    rows = cursor.fetchmany(100)
+                if not rows:
+                    return
+                yield from rows
+        finally:
+            with self.lock:
+                cursor.close()
 
-        Only validated workflow/check events of the same repository, node, head
-        and attempt qualify. Terminal states are never suppressed. Missing or
-        equal timestamps, hydration, retries and other event types stay untouched.
-        No claim is made about events outside this bounded due snapshot. The
-        supported topology has one drain writer; this is not a multi-writer
-        lease protocol (the receiver may append concurrently).
-        """
+    def supersession_plan(self, now: float, *, actor: str, repos: set[str] | None,
+                          mapping: dict, mapping_sha: str) -> dict[str, str]:
+        """Find strictly older unattempted deliveries, including across batch boundaries."""
         candidates = []
-        for delivery, event, raw, occurred_at, attempts in rows:
-            if attempts or event not in ("workflow_run", "check_run", "check_suite"):
-                continue
+        latest = {}
+        for delivery, event, raw, occurred_at in self.pending_runs(now):
             try:
                 payload = json.loads(raw)
                 repo = payload["repository"]
@@ -850,28 +861,32 @@ class Spool:
                 when = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
                 if when.tzinfo is None:
                     continue
-                # Checks do not always identify a rerun attempt. In that case
-                # abstain: a reused check node must not collapse across attempts.
-                attempt = obj.get("run_attempt")
-                if not isinstance(attempt, int) or isinstance(attempt, bool) or attempt < 1:
-                    continue
-                identity = (event, repo["node_id"], repo["full_name"], obj["node_id"], obj.get("name"), obj.get("html_url"), obj["head_sha"], attempt)
-                candidates.append((delivery, identity, when, obj["status"] == "completed"))
-            except (Ignored, Quarantined, ValueError, TypeError, KeyError, AttributeError):
+                # Older redacted spools lack workflow_id. Keep those names in
+                # a separate namespace from known IDs to avoid ambiguous matches.
+                key = obj["name"]
+                if event == "workflow_run" and "workflow_id" in obj:
+                    key = _need(obj, "workflow_id", event, int)
+                    if key <= 0:
+                        continue
+                identity = (event, repo["full_name"], obj["head_sha"], key)
+                candidates.append((delivery, identity, when))
+                latest[identity] = max(latest.get(identity, (when, delivery)), (when, delivery))
+            except (Ignored, Quarantined, ValueError, TypeError, KeyError, AttributeError, OverflowError):
                 continue
-        latest = {}
-        for delivery, identity, when, _ in candidates:
-            latest[identity] = max(latest.get(identity, (when, delivery)), (when, delivery))
-        replacements = {delivery: latest[identity][1]
-                        for delivery, identity, when, terminal in candidates
-                        if not terminal and latest[identity][0] > when}
+        return {delivery: latest[identity][1] for delivery, identity, when in candidates
+                if latest[identity][0] > when}
+
+    def coalesce_pending(self, replacements: dict[str, str]) -> set[str]:
+        if not replacements:
+            return set()
         changed = set()
         with self.lock:
             self.conn.execute("BEGIN IMMEDIATE")
             try:
                 # Replacement rows remain queued; stale snapshots or another
                 # drainer's settlement cannot erase the only retained fact.
-                live = {delivery for delivery, *_ in rows if self.conn.execute(
+                ids = set(replacements).union(replacements.values())
+                live = {delivery for delivery in ids if self.conn.execute(
                     "SELECT 1 FROM deliveries WHERE id=? AND state='pending' AND attempts=0",
                     (delivery,)).fetchone()}
                 for delivery, replacement in replacements.items():
@@ -1317,8 +1332,11 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
             for entry in prepared:
                 settle(entry)
 
-    rows = spool.due(now, batch_limit)
-    superseded = spool.coalesce_pending(rows, actor=actor, repos=repos, mapping=mapping, mapping_sha=sha)
+    rows = spool.due(now, batch_limit, events=("ping", *mapping["events"]))
+    superseded = set()
+    if any(event in ("check_run", "workflow_run") for _, event, *_ in rows):
+        plan = spool.supersession_plan(now, actor=actor, repos=repos, mapping=mapping, mapping_sha=sha)
+        superseded = spool.coalesce_pending(plan)
     if superseded:
         out["superseded"] = len(superseded)
     for delivery, event, raw, occurred_at, attempts in rows:
@@ -1402,14 +1420,17 @@ class Metrics:
     def __init__(self, path: Path | None = None, clock=time.time):
         self.path, self.clock = path, clock
         self.counts: dict[str, int] = {}
+        self.ignored: dict[tuple[str, str], int] = {}
         # Starts at the start time, so "no accepted delivery for N hours" counts
         # from whichever is later: the last delivery or the restart.
         self.last_accepted = clock()
         self.lock = threading.Lock()
 
-    def record(self, verdict: str) -> None:
+    def record(self, verdict: str, ignored: tuple[str, str] | None = None) -> None:
         with self.lock:
             self.counts[verdict] = self.counts.get(verdict, 0) + 1
+            if ignored:
+                self.ignored[ignored] = self.ignored.get(ignored, 0) + 1
             if verdict == "accepted":
                 self.last_accepted = self.clock()
             if self.path is None:
@@ -1418,6 +1439,10 @@ class Metrics:
                      "# TYPE camayoc_github_ingress_requests_total counter"]
             lines += [f'camayoc_github_ingress_requests_total{{verdict="{v}"}} {n}'
                       for v, n in sorted(self.counts.items())]
+            lines += ["# TYPE camayoc_github_ingress_events_total counter"]
+            lines += [f'camayoc_github_ingress_events_total{{event="{event}",action="{action}",'
+                      f'outcome="ignored_at_receive"}} {n}'
+                      for (event, action), n in sorted(self.ignored.items())]
             lines += ["# HELP camayoc_github_ingress_last_accepted_timestamp_seconds Last accepted delivery, or process start if none since.",
                       "# TYPE camayoc_github_ingress_last_accepted_timestamp_seconds gauge",
                       f"camayoc_github_ingress_last_accepted_timestamp_seconds {self.last_accepted:.0f}"]
@@ -1599,14 +1624,13 @@ def make_handler(spool: Spool, secret: bytes, repos: set[str], path: str, wake: 
                  deadline: float | None = None, bodies: SeenBodies | None = None,
                  sources: SourceAllowlist | None = None, recruitment_inbox: bool = False,
                  max_pending: int | None = None):
-    """The webhook handler. `events` is the allowlist (None: the mapped events + ping).
+    """The webhook handler. `events` is an optional explicit allowlist.
 
     `deadline` bounds one whole connection (headers, body, answer) in wall-clock
     seconds. The socket timeout alone bounds each read, so a client trickling one
     byte per read could hold a slot forever. When the deadline passes, the socket
     is shut down, the request is counted as rejected and nothing is spooled."""
-    if events is None:
-        events = set(load_mapping()[0]["events"]) | {"ping"}
+    mapping, _ = load_mapping()
     cap = MAX_BODY if max_body is None else max_body
     # A deployment may raise the pending cap (disk, not correctness): at the cap
     # GitHub gets 503 and the delivery is lost, below it the drain only lags.
@@ -1636,13 +1660,13 @@ def make_handler(spool: Spool, secret: bytes, repos: set[str], path: str, wake: 
                 self.wfile.write(data)
 
         def _verdict(self, verdict: str, code: int, event: str = "", delivery: str = "",
-                     payload: dict | None = None) -> None:
+                     payload: dict | None = None, *, ignored_action: str | None = None) -> None:
             if self.expired:
                 return  # cut by the deadline: handle() records one deadline verdict, no answer
             self.answered = True
             if code >= 400 and verdict != "rate_limited":
                 limiter.spend()
-            metrics.record(verdict)
+            metrics.record(verdict, (event, ignored_action) if ignored_action else None)
             ev = event if _EVENT.fullmatch(event or "") else "-"
             dl = delivery if _DELIVERY.fullmatch(delivery or "") else "-"
             sys.stderr.write(f"github-ingress verdict={verdict} status={code} event={ev} delivery={dl}\n")
@@ -1725,7 +1749,7 @@ def make_handler(spool: Spool, secret: bytes, repos: set[str], path: str, wake: 
             delivery = self.headers.get("X-GitHub-Delivery", "")
             if not _EVENT.fullmatch(event) or not _DELIVERY.fullmatch(delivery):
                 return self._verdict("headers", 400)
-            if event not in events:
+            if events is not None and event not in events:
                 return self._verdict("event", 400, event, delivery)
             if (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
                 return self._verdict("content_type", 415, event, delivery)
@@ -1739,13 +1763,10 @@ def make_handler(spool: Spool, secret: bytes, repos: set[str], path: str, wake: 
             if full not in repos:
                 return self._verdict("ignored", 202, event, delivery,
                                      {"outcome": "ignored", "reason": "repository not watched"})
-            # An action no reader needs is recorded 'ignored' with its reason and
-            # takes no pending slot, so it is never refused for a full spool
-            # (aegis-okdh). The recruitment inbox still receives it unchanged.
-            skip = receive_ignored(event, payload)
+            skip = receive_ignored(event, payload, mapping)
             full = MAX_PENDING if max_pending is None else max_pending
-            if (skip is None and spool.pending() >= full or recruitment_inbox and
-                    spool.recruitment_pending() >= full):
+            if skip is None and (spool.pending() >= full or
+                                 recruitment_inbox and spool.recruitment_pending() >= full):
                 return self._verdict("spool_full", 503, event, delivery)
             if self.expired:
                 return  # the deadline already closed this connection; spool nothing
@@ -1755,14 +1776,14 @@ def make_handler(spool: Spool, secret: bytes, repos: set[str], path: str, wake: 
             if not bodies.check_and_add(body):
                 # The same signed body under a fresh delivery id: a captured replay.
                 return self._verdict("replay_body", 409, event, delivery)
-            outcome = spool.add(delivery, event, payload, verified_webhook=recruitment_inbox,
-                                state="pending" if skip is None else "ignored", reason=skip)
+            if skip is not None:
+                return self._verdict("ignored", 202, event, delivery,
+                                     {"outcome": "ignored", "reason": skip, "delivery": delivery},
+                                     ignored_action=payload["action"])
+            outcome = spool.add(delivery, event, payload, verified_webhook=recruitment_inbox)
             if outcome != "accepted":
                 bodies.forget(body)
                 return self._verdict("replay", 409, event, delivery)
-            if skip is not None:  # nothing for the drain to do: no wake
-                return self._verdict("ignored", 202, event, delivery,
-                                     {"outcome": "ignored", "reason": skip, "delivery": delivery})
             wake.set()
             self._verdict("accepted", 202, event, delivery, {"outcome": outcome, "delivery": delivery})
 
@@ -2177,7 +2198,10 @@ def main(argv: list[str] | None = None) -> int:
     d = sub.add_parser("drain", help="one drain pass over the spool, or a loop of them")
     d.add_argument("--spool", required=True)
     d.add_argument("--actor", required=True)
-    d.add_argument("--post", action="store_true")
+    output = d.add_mutually_exclusive_group()
+    output.add_argument("--post", action="store_true")
+    output.add_argument("--preview-coalescing", action="store_true",
+                        help="read-only count of superseded candidates across the spool, then exit")
     d.add_argument("--repo", action="append", help="owner/name; repeat (default: every repository)")
     d.add_argument("--loop", type=float, metavar="SECONDS",
                    help="keep draining every SECONDS, purging past --retain-days")
@@ -2240,9 +2264,20 @@ def main(argv: list[str] | None = None) -> int:
         for full in args.repo or []:
             if not _REPO.match(full):
                 ap.error(f"--repo {full!r} is not owner/name")
+        repos = set(args.repo) if args.repo else None
+        if args.preview_coalescing:
+            spool = Spool(args.spool, read_only=True)
+            try:
+                mapping, sha = load_mapping()
+                spool.conn.execute("BEGIN")
+                plan = spool.supersession_plan(time.time(), actor=args.actor, repos=repos,
+                                               mapping=mapping, mapping_sha=sha)
+                print(json.dumps({"pending": spool.counts().get("pending", 0), "would_supersede": len(plan)}))
+            finally:
+                spool.conn.close()
+            return 0
         spool = Spool(args.spool, group_shared=args.spool_group_shared)
         writer = Writer() if args.post else print_writer
-        repos = set(args.repo) if args.repo else None
         while True:
             print(json.dumps(drain_once(spool, actor=args.actor, writer=writer, repos=repos, batch_limit=args.batch_limit),
                              sort_keys=True), flush=True)
