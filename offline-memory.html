@@ -181,13 +181,24 @@
                     <main>
                         <h1 id="offline-memory-buffer"><a class="header" href="#offline-memory-buffer">Offline memory buffer</a></h1>
 <p><code>cy record</code> and the corresponding MCP tools buffer locally when Quipu is
-unreachable. When a queue already exists, another valid record joins its tail
-rather than overtaking it. Local field and secret checks apply before buffering;
-a refusal is never made valid by going offline. A queued result is pending, not
-confirmation that the record exists in Quipu.</p>
+unreachable or gives no answer in time; a timed-out write may already have
+landed, which replay's at-least-once semantics cover. While the queue holds
+any record, another valid record joins its tail without contacting Quipu,
+rather than overtaking it. Local field and secret checks apply before
+buffering; a refusal is never made valid by going offline. Store-side
+refusals of a queued record surface only at replay. A queued result
+(<code>status: queued</code>, exit 0) is pending, not confirmation that the record
+exists in Quipu; only <code>recorded</code> or <code>superseded</code> means it was written.
+<code>--dry-run</code> never queues.</p>
+<p>If the queue is unreadable, a new record is refused with exit 3
+(<code>Not recorded: offline queue is unreadable</code>) instead of being written
+around it. A full buffer or an oversized row also exits 3 with nothing
+queued.</p>
 <p>The FIFO is <code>$XDG_STATE_HOME/camayoc/memory-queue.jsonl</code>, falling back to
-<code>~/.local/state/camayoc/memory-queue.jsonl</code>. It is private (0600), with short
-exclusive locks for appending and acknowledging records. Network calls hold only
+<code>~/.local/state/camayoc/memory-queue.jsonl</code> (an empty <code>XDG_STATE_HOME</code> also
+falls back). It is private (0600; a newly created <code>camayoc</code> directory is
+0700) and is never followed through a symlink. Short exclusive locks guard
+appending and acknowledging records. Network calls hold only
 a separate replay lock, so producers can append during replay. Records are
 fsynced before returning <code>queued</code>. Legacy JSONL rows remain readable.</p>
 <p><code>cy flush</code> replays at most 100 records within a ten-second network budget. It
