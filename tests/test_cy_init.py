@@ -1,6 +1,7 @@
 """A fresh installed CLI store must support memory without manual shape loads."""
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -67,6 +68,100 @@ class ResourceTests(unittest.TestCase):
             start.assert_not_called()
 
 
+def server_defers():
+    out = subprocess.run([QUIPU_SERVER, '--version'], capture_output=True, text=True).stdout
+    match = re.search(r'(\d+)\.(\d+)\.(\d+)', out)
+    return bool(match) and tuple(map(int, match.groups())) >= initialize.DEFERRED_SINCE
+
+
+VOCAB = '@prefix ex: <urn:ex:> .\nex:Thing a <http://www.w3.org/2002/07/owl#Class> .\n'
+
+
+class DeferredVocabularyTests(unittest.TestCase):
+    """cy init must not derive inline under the quipu writer lock."""
+
+    def client(self, version='0.19.28', load=None, present='0'):
+        client = mock.Mock()
+        client.query.return_value = [{'n': present}]
+        writes = []
+
+        def request(path, body=None):
+            if path == '/version':
+                if isinstance(version, Exception):
+                    raise version
+                return {'version': version}
+            writes.append((path, body))
+            return load if load is not None else {
+                'materialize': 'deferred', 'materialization': {'complete': True}}
+        client._request.side_effect = request
+        return client, writes
+
+    def test_supported_store_gets_a_deferred_load(self):
+        client, writes = self.client()
+        initialize.load_vocabulary(client, VOCAB, 'ontology/x.ttl')
+        self.assertEqual([('/ontology', {'action': 'load', 'name': 'camayoc-x', 'turtle': VOCAB,
+                                         'materialize': 'deferred'})], writes)
+
+    def test_present_vocabulary_writes_nothing(self):
+        client, writes = self.client(version=AssertionError('no version read needed'), present='1')
+        initialize.load_vocabulary(client, VOCAB, 'ontology/x.ttl')
+        self.assertEqual([], writes)
+
+    def test_incomplete_materialization_is_a_failure(self):
+        for load in ({'materialize': 'deferred', 'materialization': {'complete': False,
+                      'error': 'snapshot failed', 'retry': {'action': 'materialize'}}},
+                     {'materialize': 'deferred', 'materialization': {}},
+                     {'materialize': 'deferred', 'materialization': {'complete': 'true'}}):
+            client, _ = self.client(load=load)
+            with self.subTest(load=load), self.assertRaisesRegex(quipu.QuipuError, 'incomplete'):
+                initialize.load_vocabulary(client, VOCAB, 'ontology/x.ttl')
+
+    def test_unconfirmed_deferred_load_is_a_failure(self):
+        for load in ({}, {'materialized': {'total': 3}}, {'materialize': 'deferred'},
+                     {'materialization': {'complete': True}}):
+            client, _ = self.client(load=load)
+            with self.subTest(load=load), self.assertRaisesRegex(quipu.QuipuError, 'did not confirm'):
+                initialize.load_vocabulary(client, VOCAB, 'ontology/x.ttl')
+
+    def test_refused_deferred_load_is_a_failure(self):
+        client, _ = self.client(load={'error': 'scheduled OWL materialisation requires a read pool'})
+        with self.assertRaisesRegex(quipu.QuipuError, 'refused setup'):
+            initialize.load_vocabulary(client, VOCAB, 'ontology/x.ttl')
+
+    def test_store_without_deferred_is_refused_before_any_write(self):
+        for version in ('0.17.9', '0.14.1', None, 'dev', quipu.QuipuError('/version failed: HTTP 404')):
+            client, writes = self.client(version=version)
+            with self.subTest(version=version), \
+                    self.assertRaisesRegex(quipu.QuipuError, 'No setup write attempted.*allow-inline-materialize'):
+                initialize.load_vocabulary(client, VOCAB, 'ontology/x.ttl')
+            self.assertEqual([], writes)
+
+    def test_explicit_flag_falls_back_to_inline_only_without_deferred(self):
+        client, writes = self.client(version='0.16.6', load={'materialized': {'total': 3}})
+        initialize.load_vocabulary(client, VOCAB, 'ontology/x.ttl', allow_inline=True)
+        self.assertEqual([('/ontology', {'action': 'load', 'name': 'camayoc-x', 'turtle': VOCAB})], writes)
+        # The flag never downgrades a store that supports deferred loads.
+        client, writes = self.client(version='0.18.0')
+        initialize.load_vocabulary(client, VOCAB, 'ontology/x.ttl', allow_inline=True)
+        self.assertEqual('deferred', writes[0][1]['materialize'])
+
+    def test_inline_environment_switch_is_exact(self):
+        for value, expected in (('1', True), (' 1 ', True), ('', False), ('0', False),
+                                ('true', False), (None, False)):
+            env = {} if value is None else {initialize.INLINE_ENV: value}
+            with self.subTest(value=value):
+                self.assertIs(expected, initialize.allow_inline_from_env(env))
+
+    def test_cli_flag_reaches_init(self):
+        from camayoc_cli import cli
+        with mock.patch.object(initialize, 'run', return_value=mock.Mock(code=0, lines=[])) as run, \
+                mock.patch.object(cli, '_emit', return_value=0):
+            cli.main(['init', '--person', 'p', '--agent', 'a', '--allow-inline-materialize'])
+            self.assertIs(True, run.call_args.kwargs['allow_inline'])
+            cli.main(['init', '--person', 'p', '--agent', 'a'])
+            self.assertIsNone(run.call_args.kwargs['allow_inline'])
+
+
 @requires_quipu_server
 class InitStoreTests(unittest.TestCase):
     def test_fresh_store_rerun_and_record(self):
@@ -84,6 +179,9 @@ class InitStoreTests(unittest.TestCase):
                    'QUIPU_AUTH_TOKEN': '', 'QUIPU_AUTH_TOKEN_FILE': '' if fresh_token else str(token),
                    'QUIPU_SERVER_BIN': QUIPU_SERVER, 'HOME': temp,
                    'XDG_STATE_HOME': str(project / 'state')}
+            if not server_defers():
+                # CI pins quipu-server releases that predate deferred loads.
+                env[initialize.INLINE_ENV] = '1'
             old = Path.cwd()
             os.chdir(project)
             try:

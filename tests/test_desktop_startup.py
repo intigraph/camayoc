@@ -41,7 +41,8 @@ class DesktopStartup(unittest.TestCase):
                     patch.object(desktop.quipu, 'Client') as client, \
                     patch.object(desktop.initialize, 'run') as provision:
                 self.assertEqual(desktop.main(), 0)
-                provision.assert_called_once_with('owner', 'claude-desktop', project=state)
+                provision.assert_called_once_with('owner', 'claude-desktop', project=state,
+                                                  allow_inline=True)
                 client.return_value.health.assert_called_once()
                 self.assertTrue(os.environ['QUIPU_SERVER'].startswith('http://127.0.0.1:'))
             self.assertEqual(launch.call_args.args[0][0], str(binary))

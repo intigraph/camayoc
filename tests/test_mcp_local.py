@@ -79,6 +79,8 @@ class LocalAcceptance(unittest.TestCase):
             store = project / 'data/camayoc'
             # Set the override too, so this acceptance uses the same path on every OS.
             env['CAMAYOC_DATA_DIR'] = str(store)
+            # CI's pinned quipu-server may predate deferred loads; accept inline explicitly.
+            env['CAMAYOC_ALLOW_INLINE_MATERIALIZE'] = '1'
             calls = [{'id': 1, 'method': 'initialize'}, {'id': 2, 'method': 'tools/list'},
                      request(3, 'record_decision', {'chose': 'Use a private local store.',
                          'by': BASE + 'person', 'about': BASE + 'assistant', 'topic': 'lease'}),
