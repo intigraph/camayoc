@@ -12,8 +12,10 @@ Two halves, deliberately separate:
   chaski emitter runs:
     TRACED    trackedBy or quechua:aboutWorkItem (ROOT or crew/declared)
               to a work item in ANY state:
-              an ontology-typed WorkItem, or a seeds board item (schema:Action
-              on the board), addressed by its seeds IRI or its a:<id> alias;
+              an ontology-typed WorkItem (ROOT, crew/declared, or crew/records,
+              where new items are projected), or a seeds board item
+              (schema:Action on the board), addressed by its seeds IRI or its
+              a:<id> alias;
               or a recorded fate: supersededBy another entity. governedBy is
               optional enrichment, not required (sattler ruling on aegis-2hj
               c74, 2026-12-02: requiring a Policy link on every Directive is
@@ -158,6 +160,10 @@ def _tracking(post, entity: str) -> tuple[bool, str | None]:
             items.add(seed or target)
             for graph in asserted:
                 sources.add((target, bb.A + "assignedTo", graph))
+        elif _typed(post, target, bb.A + "WorkItem", (observed,)):
+            # New items are typed only in the records projection; that proves
+            # tracking (cy record directive --tracked-by accepts it) but not a recipient.
+            items.add(seed or target)
         if seed:
             for graph in bb.graphs():
                 if not graph or graph in asserted:

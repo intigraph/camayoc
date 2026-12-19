@@ -241,20 +241,103 @@ def entity_exists(client: quipu.Client, iri: str) -> bool:
     return bool(rows)
 
 
+#: Where a seeds board item lives, by its own IRI. The directive lapse judge
+#: (scripts/directive_edges.py) reads the same prefix and board list.
+SEED_ITEM = "https://seeds.local/item/"
+BOARD_GRAPHS_ENV = "CAMAYOC_BOARD_GRAPHS"
+DEFAULT_BOARD_GRAPHS = "https://seeds.local/project/aegis"
+#: A seeds item id as the board spells it: `proj-2hj`, `proj-n0wc.5.3`.
+_SEED_ID = re.compile(r"^[a-z][a-z0-9]*-[a-z0-9]+(\.[0-9]+)*$")
+SCHEMA_ACTION = "https://schema.org/Action"
+
+
+def board_graphs(env=None) -> list[str]:
+    """Seeds board graphs, as the judge reads them; never the inferred plane."""
+    env = os.environ if env is None else env
+    boards = [g.strip() for g in env.get(BOARD_GRAPHS_ENV, DEFAULT_BOARD_GRAPHS).split(",") if g.strip()]
+    if planes.plane_for("inferred") in boards:
+        raise BadInput(planes.plane_for("inferred"))
+    return boards
+
+
+def seed_iri(target: str) -> str | None:
+    """The board IRI a trackedBy target names: the seeds IRI itself, or the
+    a:<id> alias. None for anything else."""
+    if target.startswith(SEED_ITEM):
+        return target
+    local = target[len(ns()):] if target.startswith(ns()) else None
+    return SEED_ITEM + local if local and _SEED_ID.match(local) else None
+
+
+class TrackingUnknown(Exception):
+    """A work-item lookup that could not prove presence or absence."""
+
+
+def _typed_in(client: quipu.Client, iri: str, cls: str, graph: str) -> bool:
+    try:
+        rows = client.query(f"SELECT ?t FROM {iri_ref(graph)} WHERE {{ BIND({iri_ref(iri)} AS ?t) "
+                            f"?t a {iri_ref(cls)} }} LIMIT 1", require_complete=True)
+    except quipu.TimedOut:
+        raise TrackingUnknown(graph) from None
+    except quipu.Unreachable:
+        raise  # store down: the offline queue takes the record, replay re-resolves
+    except quipu.QuipuError:
+        raise TrackingUnknown(graph) from None
+    return bool(rows)
+
+
+def tracked_work_item(client: quipu.Client, iri: str) -> bool:
+    """Whether a trackedBy target names a work item the lapse judge accepts.
+
+    An ontology-typed WorkItem in ROOT, crew/declared or crew/records, or a
+    seeds board item (schema:Action or WorkItem on the board or in
+    crew/records) addressed by its seeds IRI or its a:<id> alias. Never the
+    inferred plane. Raises TrackingUnknown when a read is incomplete or times
+    out, so the caller refuses instead of guessing.
+    """
+    a = ns()
+    boards = board_graphs()  # a misconfigured board list refuses before any match
+    records = planes.plane_for("observed")
+    for graph in dict.fromkeys([quipu.ROOT_GRAPH, planes.plane_for("declared"), records]):
+        if _typed_in(client, iri, a + "WorkItem", graph):
+            return True
+    seed = seed_iri(iri)
+    if seed:
+        for graph in dict.fromkeys([records, *boards]):
+            if (_typed_in(client, seed, SCHEMA_ACTION, graph) or
+                    _typed_in(client, seed, a + "WorkItem", graph)):
+                return True
+    return False
+
+
 def directive_traceability(client: quipu.Client, args: dict) -> list[str]:
     """Verify links against trusted typed records; never invent a policy."""
     graphs = [quipu.ROOT_GRAPH, planes.plane_for("declared")]
     dataset = " ".join(f"FROM {iri_ref(g)}" for g in dict.fromkeys(graphs))
     a = ns()
-    for name, target in (("trackedBy", "WorkItem"), ("governedBy", "Policy")):
-        for raw in _values(args.get(name)):
-            iri = to_iri(raw)
-            rows = client.query(f"SELECT ?target {dataset} WHERE {{ "
-                                f"BIND({iri_ref(iri)} AS ?target) "
-                                f"?target a <{a}{target}> }} LIMIT 1")
-            if not rows:
-                return [f"Not recorded: --{'tracked-by' if name == 'trackedBy' else 'governed-by'} "
-                        f"must reference an existing typed {target} in the trusted graph."]
+    if _values(args.get("trackedBy")):
+        try:
+            board_graphs()
+        except BadInput:
+            return [f"Not recorded: ${BOARD_GRAPHS_ENV} names the inferred plane; "
+                    "a board graph must hold board facts, not quarantined inferences."]
+    for raw in _values(args.get("trackedBy")):
+        iri = to_iri(raw)
+        try:
+            found = tracked_work_item(client, iri)
+        except TrackingUnknown:
+            return [f"Not recorded: --tracked-by {_shown(raw)} is UNKNOWN: a work-item read was "
+                    "incomplete or timed out. Retry once the store answers."]
+        if not found:
+            return ["Not recorded: --tracked-by must reference an existing typed WorkItem "
+                    "(ROOT, crew/declared or crew/records) or a seeds board item."]
+    for raw in _values(args.get("governedBy")):
+        iri = to_iri(raw)
+        rows = client.query(f"SELECT ?target {dataset} WHERE {{ "
+                            f"BIND({iri_ref(iri)} AS ?target) "
+                            f"?target a <{a}Policy> }} LIMIT 1")
+        if not rows:
+            return ["Not recorded: --governed-by must reference an existing typed Policy in the trusted graph."]
     if args.get("trackedBy") and not args.get("governedBy"):
         rows = client.query(f"SELECT DISTINCT ?policy {dataset} WHERE {{ "
                             f"?policy a <{a}Policy> . FILTER(isIRI(?policy)) }} "
@@ -385,7 +468,8 @@ def record(entity_name: str, args: dict, *, supersede: str | None = None, flags:
                 except BadInput:
                     unknown.append(f"Not recorded: {f['flag']} {_shown(v)} is not an entity IRI or local name.")
                     continue
-                if iri != ns() + CREW and not entity_exists(client, iri):
+                verified = entity_name == "directive" and f["name"] == "trackedBy"
+                if iri != ns() + CREW and not verified and not entity_exists(client, iri):
                     near = nearest(client, local_name(iri))
                     hint = f" Nearest: {', '.join(near)}." if near else ""
                     unknown.append(f"Not recorded: {f['flag']} '{v}' is not an entity in quipu.{hint}")
