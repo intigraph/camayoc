@@ -30,8 +30,6 @@ def public(node):
             return URIRef(f"{W3ID}{owner}/id/{kind}/{rest}")
     if text.startswith(f"{A}repo_"):
         return URIRef(f"{W3ID}{text[len(str(A)) + 5:]}/id/repo")
-    if text == f"{A}repo-embedded-knowledge-databases-directive-2026-09-03":
-        return URIRef(f"{W3ID}stack/id/repo-embedded-knowledge-databases-directive-2026-09-03")
     if text.startswith(IDEA) and not text.startswith(IDEA + "publication-policy/"):
         return URIRef(f"{W3ID}quipu/id/idea/{text[len(IDEA):]}")
     return node
@@ -186,9 +184,11 @@ class RepositoryQuery(unittest.TestCase):
             jobs.add((directive, RDF.type, A.Directive))
             jobs.add((directive, RDFS.label, Literal("Stack directive")))
             jobs.add((profile, RDFS.seeAlso, directive))
+            jobs.add((profile, RDF.type, directive))
+            jobs.add((profile, directive, DOC.old))
         self.assertEqual(set(source.query(QUERY).graph), {allowed})
 
-    def test_build_refuses_every_former_name_alias(self):
+    def test_build_refuses_aliases_and_stack_directive(self):
         spec = importlib.util.spec_from_file_location(
             "share_builder", Path(__file__).resolve().parents[1] / "scripts/build-repository-share.py")
         builder = importlib.util.module_from_spec(spec)
@@ -215,6 +215,11 @@ class RepositoryQuery(unittest.TestCase):
                 "public to public": f"<{new}> {same} <https://w3id.org/intigraph/quipu/id/doc/README.md> .",
                 "second link": f"<{new}> {same} <{own}> .\n<{new}> {same} <{own}> .",
             }
+            slug = "repo-embedded-knowledge-databases-directive-2026-09-03"
+            for directive in (A[slug], URIRef(W3ID + "stack/id/" + slug)):
+                refused[f"predicate {directive}"] = f"<{new}> <{directive}> <{own}> ."
+                refused[f"subject {directive}"] = f"<{directive}> <{RDF.type}> <{A.Directive}> ."
+                refused[f"reference {directive}"] = f"<{new}> <{RDFS.seeAlso}> <{directive}> ."
             for name, line in refused.items():
                 with self.subTest(name=name):
                     export.write_text(line + "\n")

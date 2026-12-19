@@ -230,8 +230,6 @@ def former_name(public):
         return f"{FORMER_NAME_LEGACY}repo_{owner}"
     if owner == "quipu" and kind == "idea" and tail:
         return "https://quipu.dev/knowledge/" + tail
-    if owner == "stack" and rest == "repo-embedded-knowledge-databases-directive-2026-09-03":
-        return FORMER_NAME_LEGACY + rest
     return None
 
 
@@ -243,11 +241,15 @@ def verify_public_names(export):
     Returns the number of distinct public entity subjects.
     """
     same_as = "<http://www.w3.org/2002/07/owl#sameAs>"
+    slug = "repo-embedded-knowledge-databases-directive-2026-09-03"
+    directive = {f"<{FORMER_NAME_LEGACY}{slug}>", f"<https://w3id.org/intigraph/stack/id/{slug}>"}
     subjects = set()
     for line in Path(export).read_text().splitlines():
         parts = line.split(None, 2)
         if len(parts) < 3:
             continue
+        if parts[0] in directive or parts[1] in directive or parts[2].rstrip(" .\t") in directive:
+            raise ValueError("stack directive published")
         if parts[1] == same_as:
             raise ValueError(f"owl:sameAs alias published: {parts[0]}")
         if parts[0].startswith("<") and former_name(parts[0][1:-1]) is not None:

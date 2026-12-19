@@ -76,6 +76,13 @@ WHERE {
     GRAPH <urn:camayoc:jobs-source> { ?s ?p ?o }
   }
   FILTER(?p != owl:sameAs)
+  # Reject both directive names before rewriting, even in class position.
+  FILTER(?s NOT IN (aegis:repo-embedded-knowledge-databases-directive-2026-09-03,
+      <https://w3id.org/intigraph/stack/id/repo-embedded-knowledge-databases-directive-2026-09-03>))
+  FILTER(?p NOT IN (aegis:repo-embedded-knowledge-databases-directive-2026-09-03,
+      <https://w3id.org/intigraph/stack/id/repo-embedded-knowledge-databases-directive-2026-09-03>))
+  FILTER(?o NOT IN (aegis:repo-embedded-knowledge-databases-directive-2026-09-03,
+      <https://w3id.org/intigraph/stack/id/repo-embedded-knowledge-databases-directive-2026-09-03>))
   # Versioned crew memory is internal source, including references attached to
   # otherwise public context nodes. Internal backups use a separate explicit scope.
   FILTER(!STRSTARTS(STR(?s), "urn:quipu:memory:"))
@@ -108,8 +115,6 @@ WHERE {
        IRI(REPLACE(?subjectText, "^http://aegis[.]gastown[.]local/ontology/(code|doc|chunk)/([^/]+)/", "https://w3id.org/intigraph/$2/id/$1/")), ?unmapped),
     IF(REGEX(?subjectText, "^http://aegis[.]gastown[.]local/ontology/repo_[A-Za-z0-9-]+$"),
        IRI(CONCAT(REPLACE(?subjectText, "^http://aegis[.]gastown[.]local/ontology/repo_", "https://w3id.org/intigraph/"), "/id/repo")), ?unmapped),
-    IF(?subjectText = "http://aegis.gastown.local/ontology/repo-embedded-knowledge-databases-directive-2026-09-03",
-       <https://w3id.org/intigraph/stack/id/repo-embedded-knowledge-databases-directive-2026-09-03>, ?unmapped),
     IF(STRSTARTS(?subjectText, "https://quipu.dev/knowledge/") && !STRSTARTS(?subjectText, "https://quipu.dev/knowledge/publication-policy/"),
        IRI(CONCAT("https://w3id.org/intigraph/quipu/id/idea/", STRAFTER(?subjectText, "https://quipu.dev/knowledge/"))), ?unmapped),
     ?s) AS ?publicSubject)
@@ -120,12 +125,7 @@ WHERE {
        IRI(REPLACE(?objectText, "^http://aegis[.]gastown[.]local/ontology/(code|doc|chunk)/([^/]+)/", "https://w3id.org/intigraph/$2/id/$1/")), ?unmapped),
     IF(REGEX(?objectText, "^http://aegis[.]gastown[.]local/ontology/repo_[A-Za-z0-9-]+$"),
        IRI(CONCAT(REPLACE(?objectText, "^http://aegis[.]gastown[.]local/ontology/repo_", "https://w3id.org/intigraph/"), "/id/repo")), ?unmapped),
-    IF(?objectText = "http://aegis.gastown.local/ontology/repo-embedded-knowledge-databases-directive-2026-09-03",
-       <https://w3id.org/intigraph/stack/id/repo-embedded-knowledge-databases-directive-2026-09-03>, ?unmapped),
     IF(STRSTARTS(?objectText, "https://quipu.dev/knowledge/") && !STRSTARTS(?objectText, "https://quipu.dev/knowledge/publication-policy/"),
        IRI(CONCAT("https://w3id.org/intigraph/quipu/id/idea/", STRAFTER(?objectText, "https://quipu.dev/knowledge/"))), ?unmapped),
     ?o) AS ?publicObject)
-  # Exclude both spellings after public-name normalization, including references.
-  FILTER(?publicSubject != <https://w3id.org/intigraph/stack/id/repo-embedded-knowledge-databases-directive-2026-09-03>)
-  FILTER(?publicObject != <https://w3id.org/intigraph/stack/id/repo-embedded-knowledge-databases-directive-2026-09-03>)
 }
