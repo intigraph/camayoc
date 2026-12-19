@@ -637,6 +637,14 @@ class TracedRuling2hj(unittest.TestCase):
         q.add(A + "new", A + "trackedBy", A + "aegis-0zz3")
         self.assertEqual(de.judge(q, "new", NOW)["verdict"], de.TRACED)
 
+    def test_a_work_item_typed_only_in_records_is_traced_without_owner(self):
+        q = board()
+        records = bb.planes.plane_for("observed")
+        q.g.setdefault(records, set())
+        q.add(A + "sample-n3w", "a", A + "WorkItem", records)
+        q.add(A + "new", A + "trackedBy", A + "sample-n3w", de.DECLARED)
+        self.assertEqual(de.judge(q, "new", NOW)["verdict"], de.TRACED)
+
     def test_a_dangling_tracker_is_not_traced(self):
         q = board()
         q.add(A + "new", A + "trackedBy", A + "aegis-nosuch", de.DECLARED)

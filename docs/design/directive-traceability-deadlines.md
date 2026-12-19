@@ -53,8 +53,15 @@ failures still fail the batch; they are not quarantined as item data.
 
 ## Directive tracking compatibility
 
-`cy record directive --tracked-by` resolves a typed WorkItem in ROOT or
-the declared plane. It writes the same `quechua:aboutWorkItem` link as
+`cy record directive --tracked-by` accepts exactly the targets the lapse
+judge (`scripts/directive_edges.py`) counts as tracked: a typed WorkItem in
+ROOT, the declared plane or the records plane (where new work items are
+projected; they are no longer promoted into ROOT), or a seeds board item
+(`schema:Action` on a `CAMAYOC_BOARD_GRAPHS` board) named by its seeds IRI or
+its `a:<id>` alias. It never reads the inferred plane. A lookup that times out
+or comes back truncated refuses the record as UNKNOWN rather than guessing;
+an unreachable store still queues it, and replay resolves the target again.
+It writes the same `quechua:aboutWorkItem` link as
 operator capture and mirrors that target to `aegis:trackedBy` for the pinned
 compatibility shape. Both links come from one argument. The overdue query
 accepts either spelling and still requires a typed Policy and WorkItem.
