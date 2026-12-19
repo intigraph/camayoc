@@ -1,0 +1,93 @@
+# promtool test rules config/prometheus/stored-query-drift_test.yml
+rule_files:
+  - stored-query-drift.rules.yml
+evaluation_interval: 1m
+tests:
+  # A query changed on main: drift > 0 until delivery, then 0. Under 1 h of
+  # drift does not fire; drift that outlives an hour does, and clears with sync.
+  - interval: 5m
+    input_series:
+      - series: 'camayoc_stored_queries{state="missing",instance="h",job="camayoc"}'
+        values: '0 1x23 0x12'
+      - series: 'camayoc_stored_queries{state="differ",instance="h",job="camayoc"}'
+        values: '0x36'
+      - series: 'camayoc_stored_queries{state="packaged",instance="h",job="camayoc"}'
+        values: '68x36'
+      - series: 'camayoc_stored_query_drift_check_success{instance="h",job="camayoc"}'
+        values: '1x36'
+      - series: 'camayoc_stored_query_drift_check_timestamp_seconds{instance="h",job="camayoc"}'
+        values: '0+300x36'
+    alert_rule_test:
+      - eval_time: 55m
+        alertname: CamayocStoredQueryDrift
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: CamayocStoredQueryDrift
+        exp_alerts:
+          - exp_labels: {severity: warning, service: camayoc, instance: h, job: camayoc}
+            exp_annotations:
+              summary: Quipu serves camayoc stored queries that differ from their source
+              description: >-
+                1 camayoc stored queries are missing or differ from their
+                source for more than 1 h. Use the checkout of main and the plane the
+                scheduled check uses (camayoc_stored_query_drift_source_info and
+                camayoc_stored_query_drift_plane_info): run `cy queries check
+                --source DIR --plane-ns NS` for the names, then `cy queries sync
+                --source DIR --plane-ns NS` registers them. Without --source an older
+                installed package can read clean or roll back newer definitions.
+      - eval_time: 125m
+        alertname: CamayocStoredQueryDrift
+        exp_alerts: []
+      - eval_time: 125m
+        alertname: CamayocStoredQueryDriftUnknown
+        exp_alerts: []
+      - eval_time: 125m
+        alertname: CamayocStoredQueryDriftCheckStale
+        exp_alerts: []
+  # An unread store writes success 0 and no counts: unknown, never zero.
+  - interval: 5m
+    input_series:
+      - series: 'camayoc_stored_query_drift_check_success{instance="h",job="camayoc"}'
+        values: '0x20'
+      - series: 'camayoc_stored_query_drift_check_timestamp_seconds{instance="h",job="camayoc"}'
+        values: '0+300x20'
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: CamayocStoredQueryDriftUnknown
+        exp_alerts:
+          - exp_labels: {severity: warning, service: camayoc, instance: h, job: camayoc}
+            exp_annotations:
+              summary: The camayoc stored-query drift check cannot read its store or source
+              description: >-
+                The drift check has failed for more than 1 h, so drift is unknown,
+                not zero. Its stderr names the unread store or source.
+      - eval_time: 70m
+        alertname: CamayocStoredQueryDrift
+        exp_alerts: []
+  # The check stopped running: the last count is stale, not current.
+  - interval: 5m
+    input_series:
+      - series: 'camayoc_stored_query_drift_check_timestamp_seconds{instance="h",job="camayoc"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 100m
+        alertname: CamayocStoredQueryDriftCheckStale
+        exp_alerts: []
+      - eval_time: 140m
+        alertname: CamayocStoredQueryDriftCheckStale
+        exp_alerts:
+          - exp_labels: {severity: warning, service: camayoc, instance: h, job: camayoc}
+            exp_annotations: &stale
+              summary: The camayoc stored-query drift check has not run for 2 h
+              description: >-
+                The drift check has not written its gauge for 2 h, or never has; a
+                gauge that stopped updating reports a stale count as current.
+  # A check that was never deployed writes no gauge at all.
+  - interval: 5m
+    input_series: []
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: CamayocStoredQueryDriftCheckStale
+        exp_alerts:
+          - exp_labels: {severity: warning, service: camayoc}
+            exp_annotations: *stale

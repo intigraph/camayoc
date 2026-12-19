@@ -120,8 +120,32 @@ packaged definitions, 1 on drift and 3 when the store could not be read
 Prometheus gauges: `camayoc_stored_queries{state="missing"|"differ"|"packaged"}`,
 `camayoc_stored_query_drift_check_success` (0 when the store could not be read;
 the counts are then omitted, so drift is unknown rather than zero),
-`camayoc_stored_query_drift_check_timestamp_seconds` and
-`camayoc_stored_query_drift_plane_info{plane_ns="..."}`.
+`camayoc_stored_query_drift_check_timestamp_seconds`,
+`camayoc_stored_query_drift_plane_info{plane_ns="..."}` and
+`camayoc_stored_query_drift_source_info{source="packaged"|"checkout"}`.
+
+`--source DIR` compares against (or registers) the `queries/*.json` of a
+camayoc checkout instead of the installed package. A store whose installed
+camayoc is behind main checks clean against its own package, so measure drift
+against a checkout of main.
+
+**Delivery wiring is pending.** Nothing in this repository registers a merged
+query yet: CI only tests the rules, so a query merged to main stays unserved,
+and the drift alert stays firing, until the store is synced. The companion
+deployment change still has to (1) update a checkout of main, (2) run
+`cy queries sync --source DIR --plane-ns NS --textfile PATH` through the store's
+authenticated write path after each delivery, (3) run
+`cy queries check --source DIR --plane-ns NS --textfile PATH` on a schedule and
+(4) load the alert rules. Its acceptance probe is a changed query that reads as
+drift before delivery and clean after it with no hand step. Until that lands,
+run the sync by hand with the same checkout and plane. Quipu's own stored
+queries are a separate handoff; this check does not cover them. A checkout that holds
+no manifests, holds an unreadable one, or defines a query twice gives exit 3
+and success 0. That result is unknown, not zero.
+`config/prometheus/stored-query-drift.rules.yml` alerts when drift stays above
+0 for more than 1 h, when the check fails for 1 h, and when the gauge has not
+been written for 2 h. Its promtool tests are in
+`config/prometheus/stored-query-drift_test.yml`.
 
 The cost queries' records-plane default depends on the plane namespace
 (`--plane-ns`, default `$CAMAYOC_PLANE_NS`). The sync that registers the queries

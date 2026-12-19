@@ -150,6 +150,9 @@ def build_parser() -> argparse.ArgumentParser:
     qs.add_argument("--plane-ns", metavar="IRI",
                     help="plane namespace the cost queries' records default resolves in (default "
                          "$CAMAYOC_PLANE_NS); the registering sync and every check must use the same one")
+    qs.add_argument("--source", metavar="DIR",
+                    help="compare with (or register) the queries/*.json of this camayoc checkout instead of the "
+                         "installed package; a checkout of main measures drift from main")
     qs.add_argument("--json", action="store_true")
 
     pr = sub.add_parser("prime", help="agent primer and live state (stack-prime/1)")
@@ -242,7 +245,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "queries":
         from . import query_drift
         return query_drift.run(args.queries_action, textfile=args.textfile, as_json=args.json,
-                               plane_ns=args.plane_ns)
+                               plane_ns=args.plane_ns, source=args.source)
     if args.command == "prime":
         return prime.run(brief=args.brief, as_json=args.json, static=args.static, section=args.section)
     try:
