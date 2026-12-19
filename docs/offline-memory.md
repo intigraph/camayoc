@@ -1,14 +1,26 @@
 # Offline memory buffer
 
 `cy record` and the corresponding MCP tools buffer locally when Quipu is
-unreachable. When a queue already exists, another valid record joins its tail
-rather than overtaking it. Local field and secret checks apply before buffering;
-a refusal is never made valid by going offline. A queued result is pending, not
-confirmation that the record exists in Quipu.
+unreachable or gives no answer in time; a timed-out write may already have
+landed, which replay's at-least-once semantics cover. While the queue holds
+any record, another valid record joins its tail without contacting Quipu,
+rather than overtaking it. Local field and secret checks apply before
+buffering; a refusal is never made valid by going offline. Store-side
+refusals of a queued record surface only at replay. A queued result
+(`status: queued`, exit 0) is pending, not confirmation that the record
+exists in Quipu; only `recorded` or `superseded` means it was written.
+`--dry-run` never queues.
+
+If the queue is unreadable, a new record is refused with exit 3
+(`Not recorded: offline queue is unreadable`) instead of being written
+around it. A full buffer or an oversized row also exits 3 with nothing
+queued.
 
 The FIFO is `$XDG_STATE_HOME/camayoc/memory-queue.jsonl`, falling back to
-`~/.local/state/camayoc/memory-queue.jsonl`. It is private (0600), with short
-exclusive locks for appending and acknowledging records. Network calls hold only
+`~/.local/state/camayoc/memory-queue.jsonl` (an empty `XDG_STATE_HOME` also
+falls back). It is private (0600; a newly created `camayoc` directory is
+0700) and is never followed through a symlink. Short exclusive locks guard
+appending and acknowledging records. Network calls hold only
 a separate replay lock, so producers can append during replay. Records are
 fsynced before returning `queued`. Legacy JSONL rows remain readable.
 
