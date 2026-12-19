@@ -630,6 +630,249 @@ pending-age limit is not reset by requeue.</p>
 it cannot be combined with <code>--requeue</code>. Capture flush exits 1 while quarantine
 needs attention. See <a href="design/memory-capture.html">the capture design</a> for the
 failure and retention details. The typed FIFO's refusal policy is unchanged.</p>
+<div style="break-before: page; page-break-before: always;"></div><h1 id="claude-desktop-extension"><a class="header" href="#claude-desktop-extension">Claude Desktop extension</a></h1>
+<p>The release workflow builds <code>camayoc-&lt;version&gt;-macos-arm64.mcpb</code> for Apple
+Silicon and <code>camayoc-&lt;version&gt;-macos-x64.mcpb</code> for Intel Macs. Each contains a
+frozen <code>cy</code>, its memory resources, and Quipu server v0.14.1. Python, uv,
+Homebrew and a separate Quipu installation are unnecessary.</p>
+<p>Download the matching extension from the release and double-click it to install
+in Claude Desktop. Enable Camayoc Memory when prompted. Ask Claude to record:</p>
+<blockquote>
+<p>Record a decision by owner, about owner, on the new topic desktop-trial:
+I chose to keep my decisions in local memory.</p>
+</blockquote>
+<p>Then ask Claude to recall decisions on <code>desktop-trial</code>. <code>owner</code> is the initial
+person and <code>claude-desktop</code> is the initial agent. New plain-name topics are
+registered automatically by this extension; entity names still need to exist
+in the store. The extension exposes only the generated memory tools, with no
+job or external command interfaces. Other <code>cy</code> modes retain their existing tools.</p>
+<p>The manifest launches <code>server/cy desktop-mcp</code>. It starts its bundled server on
+loopback with a private credential, provisions the ontology, shapes, queries and
+identities through the normal initialization gate, then serves MCP on stdio.
+Inherited Quipu endpoints and credentials are ignored. State stays in
+<code>~/Library/Application Support/Camayoc</code>, independently of extension upgrades.
+Closing the MCP session stops its server. A second simultaneous session refuses
+the database lock; reconnect after closing the first session. Removing the
+extension preserves memory. Back up the state directory with Claude closed.</p>
+<h2 id="release-proof-and-manual-acceptance"><a class="header" href="#release-proof-and-manual-acceptance">Release proof and manual acceptance</a></h2>
+<p><code>desktop-bundle.yml</code> freezes and builds on native arm64 and Intel macOS runners.
+It verifies pinned Quipu archive checksums, runs MCPB 2.1.2 validation and packing,
+then unpacks the resulting bundle into a clean HOME. The smoke proof executes
+the manifest command from an unrelated directory with a minimal PATH. It checks
+first-use store creation, a new-topic decision and recall, memory-only discovery,
+refusal of an external interface command, and recall after a complete restart.
+Release publication depends on both native proofs and attaches both bundles and
+their checksums alongside the existing source and wheel artifacts.</p>
+<h3 id="developer-id-signing-and-notarization"><a class="header" href="#developer-id-signing-and-notarization">Developer ID signing and notarization</a></h3>
+<p>With Developer ID credentials configured, the macOS job signs every Mach-O file
+in the frozen <code>cy</code>, its embedded Python framework and <code>quipu-server</code> with the
+hardened runtime and a secure timestamp, before packing. After the smoke proof
+it submits the packed bundle to Apple's notary service and requires <code>Accepted</code>.
+It then unpacks the bundle with <code>ditto</code> and requires each binary to pass
+<code>codesign --verify --strict</code> with a Developer ID authority, a timestamp and the
+hardened runtime. Both <code>server/cy</code> and <code>server/quipu-server</code> must also pass
+<code>codesign --verify --strict --check-notarization -R=notarized</code>. CI logs
+<code>spctl --assess --type execute</code> for diagnosis because that assessment can
+reject standalone tools as non-apps. A bare binary cannot hold a stapled
+ticket, so Gatekeeper checks notarization online at first launch.</p>
+<p>Signed builds validate the manifest with MCPB and pack the ZIP with <code>ditto</code>
+to preserve framework symlinks. On the first credentialed run, compare
+<code>Python.framework/Versions/Current</code> and its target in the frozen tree, the
+unpacked archive and the Claude Desktop installation. Record any flattened
+links and the result of <code>codesign --verify --strict</code> on the installed
+framework. The CI extraction cannot prove how Claude Desktop handles links.</p>
+<p>Configure the GitHub <code>macos-release</code> environment with required reviewers and
+restrict deployments to version tags (<code>v*</code>) and the <code>main</code> branch for manual
+releases. Dispatch from <code>main</code> with the existing tag as input. Keep the
+<code>desktop-proof</code> environment secret-free. Pull requests always build ad-hoc
+and skip credential selection, signing and notarization.</p>
+<p>Store these six secrets only in <code>macos-release</code>. Remove any repository or
+organization copies available to this repository. The secrets are <code>MACOS_DEVELOPER_ID_P12</code> (base64
+Developer ID Application certificate and key), <code>MACOS_DEVELOPER_ID_P12_PASSWORD</code>,
+<code>MACOS_DEVELOPER_ID_IDENTITY</code> (the certificate's common name),
+<code>APPLE_NOTARY_KEY</code> (base64 App Store Connect API <code>.p8</code> key), <code>APPLE_NOTARY_KEY_ID</code>
+and <code>APPLE_NOTARY_ISSUER</code>. If only some are set, the job refuses. If none are set,
+the bundle stays ad-hoc signed. The job warns, and the release notes tell
+the user to expect a Gatekeeper prompt and allow it once in System Settings &gt;
+Privacy &amp; Security &gt; Open Anyway. After the credentials are in place, set the
+repository variable <code>REQUIRE_MACOS_NOTARIZATION=true</code>. Releases then refuse to
+build an ad-hoc macOS bundle. Pull requests never require signing.</p>
+<p>The release's <code>SHA256SUMS</code> lists every <code>.mcpb</code> bundle alongside the source
+archive and wheel. The per-platform <code>desktop-*.sha256</code> receipts remain.</p>
+<p>CI cannot establish Claude Desktop installation or Gatekeeper behavior on a
+downloaded, quarantined bundle. Before declaring desktop acceptance complete,
+Stiwi must double-click the downloaded artifact on his Mac, record and recall
+the example above, and record the release version, architecture, macOS and
+Claude Desktop versions, exact Gatekeeper result, and read-back result on the
+release's acceptance record. A successful command-line smoke proof does not
+close this human gate.</p>
+<p>To reproduce a native build after freezing <code>cy</code> into <code>dist/cy</code> and obtaining the
+checksum-verified native <code>quipu-server</code>:</p>
+<pre><code class="language-sh">python scripts/build_desktop_bundle.py --cy-dir dist/cy \
+  --quipu-server native/quipu-server --arch arm64 --output bundles
+python scripts/smoke_desktop_bundle.py bundles/*.mcpb
+</code></pre>
+<h2 id="windows-packaging-support"><a class="header" href="#windows-packaging-support">Windows packaging support</a></h2>
+<p>The runtime and packager support Windows x64. Windows state lives in
+<code>%APPDATA%\Camayoc</code>; an absent or relative <code>APPDATA</code> is refused. The manifest
+launches <code>server/cy.exe desktop-mcp</code>, alongside <code>server/quipu-server.exe</code>.
+Native Windows byte-range locking holds the database for the whole MCP session
+and refuses a second session, just as the existing macOS lock does.</p>
+<p>The desktop workflow builds Windows x64 on <code>windows-latest</code>, using the released
+<code>quipu-ai-v0.19.13</code> Windows archive. It checks the archive against both a pinned
+SHA256 and the publisher checksum before extracting it. The executable checksum
+and store version are included in the bundle receipt. macOS retains its existing
+store pin. Every platform must pass its native manifest smoke before the release
+workflow publishes bundles and their checksum receipts. Cut the release tag only
+after the Windows workflow has passed on the merged source.</p>
+<p>For a native Windows packaging check, freeze <code>cy</code> with PyInstaller and place the
+verified released <code>quipu-server.exe</code> and its license in <code>native</code>, then run:</p>
+<pre><code class="language-powershell">python scripts/build_desktop_bundle.py --cy-dir dist/cy `
+  --quipu-server native/quipu-server.exe --platform win32 --arch x64 `
+  --quipu-version $StoreVersion --quipu-sha256 $StoreExecutableSha256 --output bundles
+python scripts/smoke_desktop_bundle.py (Get-ChildItem bundles/*.mcpb).FullName
+</code></pre>
+<p>Set <code>$StoreVersion</code> to the released store version and <code>$StoreExecutableSha256</code>
+to the SHA256 of the extracted executable, after verifying the release archive
+against its publisher checksum. Both inputs are required on Windows; a mismatch
+is refused before staging. The bundle includes them in <code>quipu-source.json</code>.
+The workflow selects the Windows store version and archive checksum explicitly.</p>
+<p>This produces <code>camayoc-&lt;version&gt;-windows-x64.mcpb</code>. The smoke harness uses an
+isolated Windows profile and APPDATA, starts the manifest command, provisions
+memory, records and recalls a decision, stops, and verifies recall after restart.
+The platform unit workflow exercises native lock contention on Windows, macOS
+and Linux. The desktop workflow runs the actual Windows bundle smoke against the released
+server before uploading the artifact.</p>
+<h3 id="windows-manual-acceptance"><a class="header" href="#windows-manual-acceptance">Windows manual acceptance</a></h3>
+<p>The user-facing install steps are in the <a href="windows-desktop.html">Windows install guide</a>.
+The Windows bundle is not Authenticode-signed. CI cannot establish Claude Desktop
+installation, SmartScreen or antivirus behavior on a downloaded bundle, so
+Windows desktop acceptance stays open until a person runs it on a clean
+Windows 10 or 11 machine with only Claude Desktop installed (no Python, Rust
+or WSL) and records:</p>
+<ul>
+<li>the release version, Windows edition and build, and Claude Desktop version;</li>
+<li>local store: install by double-click, the <code>%APPDATA%\Camayoc</code> store created
+on first use, the example decision recorded, Claude Desktop fully quit and
+reopened, and the recall result;</li>
+<li>the exact SmartScreen and antivirus screens, if any, and what was clicked;</li>
+<li>recall under a user profile whose path has a space and a non-ASCII character;</li>
+<li>recall after installing a newer release over the old extension;</li>
+<li>read-only connector: the connector URL added under Settings → Connectors →
+Add custom connector, <code>list_questions</code> and one <code>ask</code> returning rows, and the
+Claude plan used.</li>
+</ul>
+<p>The bundle smoke above, run by hand on real Windows hardware with an isolated
+<code>APPDATA</code>, is useful evidence for the store but does not close this gate.</p>
+<p>The platform unit workflow also exercises CLI imports, a stubbed store startup,
+provisioning dispatch, MCP discovery and clean shutdown without downloading a
+server. Native queue tests cover append, read and acknowledgement. On Windows,
+queue files are flushed with <code>fsync</code>; directory <code>fsync</code> is unavailable through
+the Windows CRT, so directory-entry crash durability follows the OS guarantees.</p>
+<div style="break-before: page; page-break-before: always;"></div><h1 id="camayoc-memory-on-windows-install-guide"><a class="header" href="#camayoc-memory-on-windows-install-guide">Camayoc Memory on Windows: install guide</a></h1>
+<p>This page is for someone using Claude Desktop on Windows who wants Claude to
+remember decisions between conversations. You do not need Python, a terminal
+or any other software besides Claude Desktop.</p>
+<p><strong>Status:</strong> the Windows extension is built and tested automatically on every
+release. Hands-on testing on a fresh Windows PC through Claude Desktop is not
+finished yet. Screens may differ slightly from what is described here. If they
+do, please report what you saw (see the last section).</p>
+<h2 id="what-you-need"><a class="header" href="#what-you-need">What you need</a></h2>
+<ul>
+<li>Windows 10 or 11, 64-bit, on an Intel or AMD processor. Windows on ARM
+(for example a Snapdragon laptop) has not been tested.</li>
+<li>Claude Desktop, installed and signed in.</li>
+<li>About 200 MB of free disk space.</li>
+</ul>
+<h2 id="install-1"><a class="header" href="#install-1">Install</a></h2>
+<ol>
+<li>Open the latest Camayoc release page:
+<a href="https://github.com/intigraph/camayoc/releases/latest">https://github.com/intigraph/camayoc/releases/latest</a></li>
+<li>Under <strong>Assets</strong>, click the file whose name ends in <code>windows-x64.mcpb</code>, for
+example <code>camayoc-0.1.13-windows-x64.mcpb</code>. Your browser saves it to your
+Downloads folder. Do not pick a file containing <code>macos</code>.</li>
+<li>Open Claude Desktop. Open the Downloads folder and double-click the
+<code>.mcpb</code> file. If Windows asks which app should open it, choose Claude.
+You can also drag the file onto the Claude Desktop window, or use
+<strong>Settings → Extensions</strong> and install it from there.</li>
+<li>Claude Desktop shows an install screen for <strong>Camayoc Memory</strong>. Click
+<strong>Install</strong>, then make sure the extension is switched on.</li>
+</ol>
+<h3 id="if-windows-or-your-antivirus-objects"><a class="header" href="#if-windows-or-your-antivirus-objects">If Windows or your antivirus objects</a></h3>
+<p>The extension is not yet signed with a Microsoft-recognized certificate, so
+Windows may be cautious about it.</p>
+<ul>
+<li><strong>"Windows protected your PC"</strong> (a blue SmartScreen window): click
+<strong>More info</strong>, check that the file name is the Camayoc file you just
+downloaded, then click <strong>Run anyway</strong>.</li>
+<li><strong>Antivirus removed or quarantined a file</strong> (for example Microsoft Defender
+reports a threat in <code>cy.exe</code> or <code>quipu-server.exe</code>): the extension will fail
+to start. Only restore the file if you downloaded it from the release page
+above. In Defender: <strong>Windows Security → Virus &amp; threat protection →
+Protection history</strong>, choose the item, then <strong>Actions → Restore</strong>. Then turn
+the extension off and on again in Claude Desktop.</li>
+</ul>
+<p>If you are unsure, stop and ask whoever sent you this guide. Do not turn
+off your antivirus.</p>
+<h2 id="first-use"><a class="header" href="#first-use">First use</a></h2>
+<p>Start a new conversation in Claude Desktop and type:</p>
+<blockquote>
+<p>Record a decision by owner, about owner, on the new topic desktop-trial:
+I chose to keep my decisions in local memory.</p>
+</blockquote>
+<p>Claude asks for permission to use the Camayoc Memory tool the first time.
+Allow it. The first start can take up to a minute while the memory store is
+set up.</p>
+<p>Then fully quit Claude Desktop: right-click its icon near the clock in the
+taskbar and choose <strong>Quit</strong>. Closing the window is not enough. Open Claude
+Desktop again, start a new conversation and type:</p>
+<blockquote>
+<p>Recall my decisions on desktop-trial.</p>
+</blockquote>
+<p>Claude should answer with the decision you recorded. If it does, everything
+works.</p>
+<h2 id="where-your-memory-is-kept"><a class="header" href="#where-your-memory-is-kept">Where your memory is kept</a></h2>
+<p>Your memory lives on your own PC, in <code>%APPDATA%\Camayoc</code>. To open the
+folder, paste that into the File Explorer address bar. It usually means
+<code>C:\Users\&lt;your name&gt;\AppData\Roaming\Camayoc</code>. Nothing is sent to a server
+by this extension, apart from your conversation with Claude itself.</p>
+<ul>
+<li>Updating or removing the extension keeps your memory.</li>
+<li>To back it up, quit Claude Desktop and copy the <code>Camayoc</code> folder.</li>
+<li>Only one Claude Desktop window can use the memory at a time. If Claude says
+the store is locked, quit every Claude Desktop window and open it again.</li>
+</ul>
+<h2 id="the-read-only-knowledge-connector-optional"><a class="header" href="#the-read-only-knowledge-connector-optional">The read-only knowledge connector (optional)</a></h2>
+<p>Separately from the extension, you may be given a web address for a
+<strong>read-only connector</strong>. It lets Claude answer a fixed list of questions about
+a published knowledge pack. It cannot see or change your memory.</p>
+<ol>
+<li>In Claude Desktop, open <strong>Settings → Connectors</strong>.</li>
+<li>Click <strong>Add custom connector</strong>. Enter a name, for example
+<code>Camayoc knowledge</code>, and paste the web address you were given.
+Leave the advanced settings empty, then click <strong>Add</strong>.</li>
+<li>In a new conversation, ask: <em>"List the questions the Camayoc knowledge
+connector can answer"</em>, then ask one of them.</li>
+</ol>
+<p>Adding a custom connector depends on your Claude plan. If you do not see
+<strong>Add custom connector</strong>, or it is greyed out, your plan does not allow it,
+or on a Team or Enterprise plan an administrator has to add it for you.
+Anthropic's current rules are in
+<a href="https://support.claude.com/en/articles/11175166-getting-started-with-custom-connectors-using-remote-mcp">Getting started with custom connectors</a>.
+The memory extension above works without a connector.</p>
+<h2 id="if-something-goes-wrong"><a class="header" href="#if-something-goes-wrong">If something goes wrong</a></h2>
+<ul>
+<li><strong>The extension shows an error or stays disconnected:</strong> turn it off and on
+under <strong>Settings → Extensions</strong>. If that does not help, quit and reopen
+Claude Desktop.</li>
+<li><strong>Claude says it has no memory tools:</strong> check that Camayoc Memory is
+switched on under <strong>Settings → Extensions</strong>, and start a new conversation.</li>
+<li><strong>Still stuck:</strong> open an issue at
+<a href="https://github.com/intigraph/camayoc/issues">https://github.com/intigraph/camayoc/issues</a> or tell the person who sent
+you this guide. Include your Windows version, your Claude Desktop version
+(<strong>Help → About</strong>), the exact error text and any SmartScreen or antivirus
+message. Do not include the contents of your memory folder.</li>
+</ul>
 <div style="break-before: page; page-break-before: always;"></div><h1 id="using-it-with-agents"><a class="header" href="#using-it-with-agents">Using it with agents</a></h1>
 <h2 id="the-claude-code-plugin"><a class="header" href="#the-claude-code-plugin">The Claude Code plugin</a></h2>
 <p>Camayoc ships as a <strong>Claude Code plugin</strong>. In Claude Code:</p>

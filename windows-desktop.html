@@ -1,0 +1,338 @@
+<!DOCTYPE HTML>
+<html lang="en" class="coal sidebar-visible" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>Windows install guide - camayoc</title>
+
+
+        <!-- Custom HTML head -->
+
+        <meta name="description" content="Governed memory for agents: what the knots mean, and how knowledge earns its way into the graph">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="favicon.svg">
+        <link rel="shortcut icon" href="favicon.png">
+        <link rel="stylesheet" href="css/variables.css">
+        <link rel="stylesheet" href="css/general.css">
+        <link rel="stylesheet" href="css/chrome.css">
+        <link rel="stylesheet" href="css/print.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="FontAwesome/css/font-awesome.css">
+        <link rel="stylesheet" href="fonts/fonts.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" id="highlight-css" href="highlight.css">
+        <link rel="stylesheet" id="tomorrow-night-css" href="tomorrow-night.css">
+        <link rel="stylesheet" id="ayu-highlight-css" href="ayu-highlight.css">
+
+        <!-- Custom theme stylesheets -->
+        <link rel="stylesheet" href="custom/css/custom.css">
+
+
+        <!-- Provide site root and default themes to javascript -->
+        <script>
+            const path_to_root = "";
+            const default_light_theme = "coal";
+            const default_dark_theme = "coal";
+            window.path_to_searchindex_js = "searchindex.js";
+        </script>
+        <!-- Start loading toc.js asap -->
+        <script src="toc.js"></script>
+    </head>
+    <body>
+    <div id="mdbook-help-container">
+        <div id="mdbook-help-popup">
+            <h2 class="mdbook-help-title">Keyboard shortcuts</h2>
+            <div>
+                <p>Press <kbd>←</kbd> or <kbd>→</kbd> to navigate between chapters</p>
+                <p>Press <kbd>S</kbd> or <kbd>/</kbd> to search in the book</p>
+                <p>Press <kbd>?</kbd> to show this help</p>
+                <p>Press <kbd>Esc</kbd> to hide this help</p>
+            </div>
+        </div>
+    </div>
+    <div id="body-container">
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                let theme = localStorage.getItem('mdbook-theme');
+                let sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            const default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? default_dark_theme : default_light_theme;
+            let theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            const html = document.documentElement;
+            html.classList.remove('coal')
+            html.classList.add(theme);
+            html.classList.add("js");
+        </script>
+
+        <input type="checkbox" id="sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            let sidebar = null;
+            const sidebar_toggle = document.getElementById("sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+                sidebar_toggle.checked = false;
+            }
+            if (sidebar === 'visible') {
+                sidebar_toggle.checked = true;
+            } else {
+                html.classList.remove('sidebar-visible');
+            }
+        </script>
+
+        <nav id="sidebar" class="sidebar" aria-label="Table of contents">
+            <!-- populated by js -->
+            <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
+            <noscript>
+                <iframe class="sidebar-iframe-outer" src="toc.html"></iframe>
+            </noscript>
+            <div id="sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <div id="page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                <div id="menu-bar-hover-placeholder"></div>
+                <div id="menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="sidebar-toggle" class="icon-button" for="sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="sidebar">
+                            <i class="fa fa-bars"></i>
+                        </label>
+                        <button id="theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="theme-list">
+                            <i class="fa fa-paint-brush"></i>
+                        </button>
+                        <ul id="theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="default_theme">Auto</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="ayu">Ayu</button></li>
+                        </ul>
+                        <button id="search-toggle" class="icon-button" type="button" title="Search (`/`)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="/ s" aria-controls="searchbar">
+                            <i class="fa fa-search"></i>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">camayoc</h1>
+
+                    <div class="right-buttons">
+                        <a href="print.html" title="Print this book" aria-label="Print this book">
+                            <i id="print-button" class="fa fa-print"></i>
+                        </a>
+                        <a href="https://github.com/intigraph/camayoc" title="Git repository" aria-label="Git repository">
+                            <i id="git-repository-button" class="fa fa-github"></i>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="search-wrapper" class="hidden">
+                    <form id="searchbar-outer" class="searchbar-outer">
+                        <div class="search-wrapper">
+                            <input type="search" id="searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="searchresults-outer" aria-describedby="searchresults-header">
+                            <div class="spinner-wrapper">
+                                <i class="fa fa-spinner fa-spin"></i>
+                            </div>
+                        </div>
+                    </form>
+                    <div id="searchresults-outer" class="searchresults-outer hidden">
+                        <div id="searchresults-header" class="searchresults-header"></div>
+                        <ul id="searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="content" class="content">
+                    <main>
+                        <h1 id="camayoc-memory-on-windows-install-guide"><a class="header" href="#camayoc-memory-on-windows-install-guide">Camayoc Memory on Windows: install guide</a></h1>
+<p>This page is for someone using Claude Desktop on Windows who wants Claude to
+remember decisions between conversations. You do not need Python, a terminal
+or any other software besides Claude Desktop.</p>
+<p><strong>Status:</strong> the Windows extension is built and tested automatically on every
+release. Hands-on testing on a fresh Windows PC through Claude Desktop is not
+finished yet. Screens may differ slightly from what is described here. If they
+do, please report what you saw (see the last section).</p>
+<h2 id="what-you-need"><a class="header" href="#what-you-need">What you need</a></h2>
+<ul>
+<li>Windows 10 or 11, 64-bit, on an Intel or AMD processor. Windows on ARM
+(for example a Snapdragon laptop) has not been tested.</li>
+<li>Claude Desktop, installed and signed in.</li>
+<li>About 200 MB of free disk space.</li>
+</ul>
+<h2 id="install"><a class="header" href="#install">Install</a></h2>
+<ol>
+<li>Open the latest Camayoc release page:
+<a href="https://github.com/intigraph/camayoc/releases/latest">https://github.com/intigraph/camayoc/releases/latest</a></li>
+<li>Under <strong>Assets</strong>, click the file whose name ends in <code>windows-x64.mcpb</code>, for
+example <code>camayoc-0.1.13-windows-x64.mcpb</code>. Your browser saves it to your
+Downloads folder. Do not pick a file containing <code>macos</code>.</li>
+<li>Open Claude Desktop. Open the Downloads folder and double-click the
+<code>.mcpb</code> file. If Windows asks which app should open it, choose Claude.
+You can also drag the file onto the Claude Desktop window, or use
+<strong>Settings → Extensions</strong> and install it from there.</li>
+<li>Claude Desktop shows an install screen for <strong>Camayoc Memory</strong>. Click
+<strong>Install</strong>, then make sure the extension is switched on.</li>
+</ol>
+<h3 id="if-windows-or-your-antivirus-objects"><a class="header" href="#if-windows-or-your-antivirus-objects">If Windows or your antivirus objects</a></h3>
+<p>The extension is not yet signed with a Microsoft-recognized certificate, so
+Windows may be cautious about it.</p>
+<ul>
+<li><strong>"Windows protected your PC"</strong> (a blue SmartScreen window): click
+<strong>More info</strong>, check that the file name is the Camayoc file you just
+downloaded, then click <strong>Run anyway</strong>.</li>
+<li><strong>Antivirus removed or quarantined a file</strong> (for example Microsoft Defender
+reports a threat in <code>cy.exe</code> or <code>quipu-server.exe</code>): the extension will fail
+to start. Only restore the file if you downloaded it from the release page
+above. In Defender: <strong>Windows Security → Virus &amp; threat protection →
+Protection history</strong>, choose the item, then <strong>Actions → Restore</strong>. Then turn
+the extension off and on again in Claude Desktop.</li>
+</ul>
+<p>If you are unsure, stop and ask whoever sent you this guide. Do not turn
+off your antivirus.</p>
+<h2 id="first-use"><a class="header" href="#first-use">First use</a></h2>
+<p>Start a new conversation in Claude Desktop and type:</p>
+<blockquote>
+<p>Record a decision by owner, about owner, on the new topic desktop-trial:
+I chose to keep my decisions in local memory.</p>
+</blockquote>
+<p>Claude asks for permission to use the Camayoc Memory tool the first time.
+Allow it. The first start can take up to a minute while the memory store is
+set up.</p>
+<p>Then fully quit Claude Desktop: right-click its icon near the clock in the
+taskbar and choose <strong>Quit</strong>. Closing the window is not enough. Open Claude
+Desktop again, start a new conversation and type:</p>
+<blockquote>
+<p>Recall my decisions on desktop-trial.</p>
+</blockquote>
+<p>Claude should answer with the decision you recorded. If it does, everything
+works.</p>
+<h2 id="where-your-memory-is-kept"><a class="header" href="#where-your-memory-is-kept">Where your memory is kept</a></h2>
+<p>Your memory lives on your own PC, in <code>%APPDATA%\Camayoc</code>. To open the
+folder, paste that into the File Explorer address bar. It usually means
+<code>C:\Users\&lt;your name&gt;\AppData\Roaming\Camayoc</code>. Nothing is sent to a server
+by this extension, apart from your conversation with Claude itself.</p>
+<ul>
+<li>Updating or removing the extension keeps your memory.</li>
+<li>To back it up, quit Claude Desktop and copy the <code>Camayoc</code> folder.</li>
+<li>Only one Claude Desktop window can use the memory at a time. If Claude says
+the store is locked, quit every Claude Desktop window and open it again.</li>
+</ul>
+<h2 id="the-read-only-knowledge-connector-optional"><a class="header" href="#the-read-only-knowledge-connector-optional">The read-only knowledge connector (optional)</a></h2>
+<p>Separately from the extension, you may be given a web address for a
+<strong>read-only connector</strong>. It lets Claude answer a fixed list of questions about
+a published knowledge pack. It cannot see or change your memory.</p>
+<ol>
+<li>In Claude Desktop, open <strong>Settings → Connectors</strong>.</li>
+<li>Click <strong>Add custom connector</strong>. Enter a name, for example
+<code>Camayoc knowledge</code>, and paste the web address you were given.
+Leave the advanced settings empty, then click <strong>Add</strong>.</li>
+<li>In a new conversation, ask: <em>"List the questions the Camayoc knowledge
+connector can answer"</em>, then ask one of them.</li>
+</ol>
+<p>Adding a custom connector depends on your Claude plan. If you do not see
+<strong>Add custom connector</strong>, or it is greyed out, your plan does not allow it,
+or on a Team or Enterprise plan an administrator has to add it for you.
+Anthropic's current rules are in
+<a href="https://support.claude.com/en/articles/11175166-getting-started-with-custom-connectors-using-remote-mcp">Getting started with custom connectors</a>.
+The memory extension above works without a connector.</p>
+<h2 id="if-something-goes-wrong"><a class="header" href="#if-something-goes-wrong">If something goes wrong</a></h2>
+<ul>
+<li><strong>The extension shows an error or stays disconnected:</strong> turn it off and on
+under <strong>Settings → Extensions</strong>. If that does not help, quit and reopen
+Claude Desktop.</li>
+<li><strong>Claude says it has no memory tools:</strong> check that Camayoc Memory is
+switched on under <strong>Settings → Extensions</strong>, and start a new conversation.</li>
+<li><strong>Still stuck:</strong> open an issue at
+<a href="https://github.com/intigraph/camayoc/issues">https://github.com/intigraph/camayoc/issues</a> or tell the person who sent
+you this guide. Include your Windows version, your Claude Desktop version
+(<strong>Help → About</strong>), the exact error text and any SmartScreen or antivirus
+message. Do not include the contents of your memory folder.</li>
+</ul>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="desktop-extension.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <i class="fa fa-angle-left"></i>
+                            </a>
+
+                            <a rel="next prefetch" href="agents.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <i class="fa fa-angle-right"></i>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="desktop-extension.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <i class="fa fa-angle-left"></i>
+                    </a>
+
+                    <a rel="next prefetch" href="agents.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <i class="fa fa-angle-right"></i>
+                    </a>
+            </nav>
+
+        </div>
+
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="elasticlunr.min.js"></script>
+        <script src="mark.min.js"></script>
+        <script src="searcher.js"></script>
+
+        <script src="clipboard.min.js"></script>
+        <script src="highlight.js"></script>
+        <script src="book.js"></script>
+
+        <!-- Custom JS scripts -->
+
+
+
+    </div>
+    </body>
+</html>
