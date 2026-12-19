@@ -93,16 +93,60 @@ def checked(client, path, body):
     return result
 
 
-def load_vocabulary(client, text, source):
+# The first quipu-server release whose /ontology load accepts
+# "materialize": "deferred". Older servers ignore the field and derive inline,
+# holding the writer lock for the whole derivation.
+DEFERRED_SINCE = (0, 18, 0)
+INLINE_ENV = 'CAMAYOC_ALLOW_INLINE_MATERIALIZE'
+
+
+def allow_inline_from_env(env=None):
+    return (os.environ if env is None else env).get(INLINE_ENV, '').strip() == '1'
+
+
+def supports_deferred(client):
+    """True or False from the server's advertised version; None when unknown."""
+    try:
+        version = client._request('/version').get('version')
+    except quipu.QuipuError:
+        return None
+    match = re.match(r'(\d+)\.(\d+)\.(\d+)', version) if isinstance(version, str) else None
+    if not match:
+        return None
+    return tuple(int(n) for n in match.groups()) >= DEFERRED_SINCE
+
+
+def load_vocabulary(client, text, source, allow_inline=False):
     prefixes = dict(re.findall(r'^@prefix\s+([\w-]*):\s*<([^>]+)>\s*\.', text, re.M))
     terms = sorted({prefixes[p] + n for p, n in re.findall(r'^([\w-]+):([\w-]+)\s+a\s+', text, re.M)})
     values = ' '.join(memory.iri_ref(i) for i in terms)
     rows = client.query(f'SELECT (COUNT(DISTINCT ?s) AS ?n) WHERE {{ VALUES ?s {{ {values} }} ?s a ?t }}')
     if not rows:
         raise quipu.QuipuError('Vocabulary presence is unknown; no setup write attempted.')
-    if int(quipu.value(rows[0]['n'])) != len(terms):
-        checked(client, '/ontology', {'action': 'load', 'name': 'camayoc-' + Path(source).stem,
-                                      'turtle': text})
+    if int(quipu.value(rows[0]['n'])) == len(terms):
+        return
+    body = {'action': 'load', 'name': 'camayoc-' + Path(source).stem, 'turtle': text}
+    deferred = supports_deferred(client)
+    if deferred is not True:
+        if not allow_inline:
+            state = 'does not support' if deferred is False else 'could not confirm support for'
+            raise quipu.QuipuError(
+                f'The store {state} deferred ontology materialization (quipu-server '
+                f'{".".join(map(str, DEFERRED_SINCE))} or later); an inline load blocks every '
+                f'writer while it derives. No setup write attempted. Upgrade the store, or '
+                f'accept the inline load with --allow-inline-materialize or {INLINE_ENV}=1.')
+        checked(client, '/ontology', body)
+        return
+    result = checked(client, '/ontology', {**body, 'materialize': 'deferred'})
+    progress = result.get('materialization')
+    if result.get('materialize') != 'deferred' or not isinstance(progress, dict):
+        raise quipu.QuipuError(f'{source}: the store did not confirm a deferred load; '
+                               'materialization state unknown, readiness unproved.')
+    if progress.get('complete') is not True:
+        detail = str(progress.get('error') or 'no detail')[:300]
+        raise quipu.QuipuError(
+            f'{source}: vocabulary loaded but materialization is incomplete ({detail}); '
+            'run /ontology action=materialize on the store before relying on it. Readiness unproved.')
 
 
 def register_queries(client, resources, plane_ns=None):
@@ -112,19 +156,21 @@ def register_queries(client, resources, plane_ns=None):
             checked(client, '/queries', query_manifest.resolve(json.loads(text), plane_ns))
 
 
-def run(person, agent, project=None):
+def run(person, agent, project=None, allow_inline=None):
     # Validate all names before starting or writing anything.
     identities = [(memory.to_iri(person), 'Person', person),
                   (memory.to_iri(agent), 'Principal', agent)]
     if identities[0][0] == identities[1][0]:
         raise quipu.QuipuError('Choose distinct person and agent identities.')
+    if allow_inline is None:
+        allow_inline = allow_inline_from_env()
     resources = json.loads((Path(__file__).parent / 'data/init-resources.json').read_text())
     client = quipu.Client()
     ensure_server(client, Path(project or Path.cwd()).resolve())
     if not quipu.has_token():
         raise quipu.QuipuError('Configure an accepted Quipu credential before loading memory.')
     for path in ('ontology/core.ttl', 'ontology/agent-memory.ttl'):
-        load_vocabulary(client, resources[path], path)
+        load_vocabulary(client, resources[path], path, allow_inline)
     for path in ('shapes/core.shapes.ttl', 'shapes/agent-memory.shapes.ttl',
                  'shapes/observation-debt.shapes.ttl', 'shapes/desire-path.shapes.ttl'):
         checked(client, '/shapes', {'action': 'load', 'name': {'core.shapes.ttl': 'camayoc-core',
