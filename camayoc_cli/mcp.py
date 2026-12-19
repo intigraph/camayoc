@@ -20,11 +20,12 @@ PROTOCOL = "2025-06-18"
 
 def tools() -> list[dict]:
     from . import grant, interfaces
-    interface_tools = json.loads((interfaces.DATA / "interface-mcp-tools.json").read_text())["tools"]
-    names = {c['name'].replace('.', '_').replace('-', '_'): c['name']
-             for d in interfaces.definitions().values() for c in d['commands']}
+    domains, interface_tools, _ = interfaces.catalog()
+    names = {interfaces.tool_name(c['name']): c['name']
+             for d in domains.values() for c in d['commands']}
+    enabled = interfaces.enabled()
     interface_tools = [t for t in interface_tools
-                       if names[t['name']].split('.')[0] in interfaces.enabled()]
+                       if names[t['name']].split('.')[0] in enabled]
     for tool in interface_tools:
         bindings = grant.bound(names[tool['name']])
         schema = tool['inputSchema']

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+import sys
 
 import competency
 import jev
@@ -83,7 +84,20 @@ def description(command):
 
 def main(argv=None):
     domains = json.loads((ROOT / 'camayoc_cli/data/interfaces.json').read_text())
+    pre = argparse.ArgumentParser(add_help=False)
+    pre.add_argument('--declarations', type=Path)
+    known, _ = pre.parse_known_args(argv)
+    if known.declarations:
+        # Same reader and duplicate rule as the runtime loader.
+        sys.path.insert(0, str(ROOT))
+        from camayoc_cli import interfaces
+        local, _ = interfaces.read(known.declarations)
+        if set(local) & set(domains):
+            raise SystemExit('REFUSED: host-local domain duplicates a packaged domain')
+        domains.update(local)
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--declarations', type=Path, metavar='DIR',
+                        help='also evaluate a generated host-local declaration directory')
     parser.add_argument('--domain', choices=sorted(domains))
     parser.add_argument('--json', action='store_true', help='emit structured results')
     parser.add_argument('--require-run', action='store_true',
