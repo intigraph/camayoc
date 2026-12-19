@@ -5,6 +5,8 @@
 - [Getting started](getting-started.md)
 - [Installation reference](installation-reference.md)
 - [Offline memory](offline-memory.md)
+- [Claude Desktop extension](desktop-extension.md)
+- [Windows install guide](windows-desktop.md)
 - [Using it with agents](agents.md)
 - [Reference](reference.md)
 - [Governance resources](governance.md)

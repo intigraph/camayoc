@@ -135,6 +135,29 @@ The platform unit workflow exercises native lock contention on Windows, macOS
 and Linux. The desktop workflow runs the actual Windows bundle smoke against the released
 server before uploading the artifact.
 
+### Windows manual acceptance
+
+The user-facing install steps are in the [Windows install guide](windows-desktop.md).
+The Windows bundle is not Authenticode-signed. CI cannot establish Claude Desktop
+installation, SmartScreen or antivirus behavior on a downloaded bundle, so
+Windows desktop acceptance stays open until a person runs it on a clean
+Windows 10 or 11 machine with only Claude Desktop installed (no Python, Rust
+or WSL) and records:
+
+- the release version, Windows edition and build, and Claude Desktop version;
+- local store: install by double-click, the `%APPDATA%\Camayoc` store created
+  on first use, the example decision recorded, Claude Desktop fully quit and
+  reopened, and the recall result;
+- the exact SmartScreen and antivirus screens, if any, and what was clicked;
+- recall under a user profile whose path has a space and a non-ASCII character;
+- recall after installing a newer release over the old extension;
+- read-only connector: the connector URL added under Settings → Connectors →
+  Add custom connector, `list_questions` and one `ask` returning rows, and the
+  Claude plan used.
+
+The bundle smoke above, run by hand on real Windows hardware with an isolated
+`APPDATA`, is useful evidence for the store but does not close this gate.
+
 The platform unit workflow also exercises CLI imports, a stubbed store startup,
 provisioning dispatch, MCP discovery and clean shutdown without downloading a
 server. Native queue tests cover append, read and acknowledgement. On Windows,
