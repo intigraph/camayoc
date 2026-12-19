@@ -51,8 +51,28 @@ shapes are in `shapes/github.shapes.ttl`.
 | `GitHubWorkflowRun` | Actions workflow run | `node_id` | `github.<node_id>` |
 | `GitHubCheckRun` | check run | `node_id` | `github.<node_id>` |
 | `GitHubRelease` | release | `node_id` | `github.<node_id>` |
+| `GitHubBranch` | push or PR head/base | owning repository `node_id` + full ref | `github.branch.<digest>` |
+| `GitHubLabel` | PR label with global id | label `node_id` | `github.<node_id>` |
+| `GitHubLabel` | PR label without global id | repository `node_id` + case-folded label name | `github.label.<digest>` |
 | `GitHubPush` | push (no node id) | repository `node_id` + ref + before + after | `github.push.<digest>` |
 | `GitHubActivity` | one observed change to any of the above | activity key (below) | `github.activity.<digest>` |
+
+For Chaski, prepend the configured ontology namespace to the node name.
+For branches and fallback labels, join the two key fields with one NUL,
+encode as UTF-8 and take the first 32 lowercase hex digits of SHA-256.
+Use Unicode case folding for label names. Preserve branch case and slashes.
+Prefix PR refs with `refs/heads/` to match branch pushes. Tags are excluded.
+A fork head uses its own repository. A numeric repository ID matching
+the base also identifies a same-repository head. Skip heads whose owner is
+missing or ambiguous.
+
+Load the GitHub shapes before enabling ingress. Quipu attaches episode
+provenance to both classes. Both label actions link the activity to the
+label via `githubLabel`. A labeled event also asserts that edge on the PR.
+After writing an unlabeled episode the writer removes only the PR edge in
+the same graph via `/update`. The two requests are separate and the spool
+marks the delivery written only after both succeed. The update uses
+`QUIPU_BASE_NS` or the GitHub shapes' `aegis:` prefix.
 
 GitHub node ids are global, opaque and stable across renames and transfers.
 Within one id format they are unique across object types. Older repositories
@@ -60,14 +80,14 @@ can return legacy base64 ids, which may contain `=`, `+` or `/`. Those ids are
 hashed (`github.b<sha256[:32]>`) instead of being sanitized. Sanitizing could
 merge two ids. The exact id is always kept in `aegis:githubNodeId`.
 
-**Entities carry only facts that never change**: node id, database id,
-number, full name at first sight, URL, author and creation time. **Changing
+**Stable entity facts** include node id, database id,
+number, full name at first sight, URL, author and creation time. Labels
+retain observed names across renames. The PR membership edge above is a
+projection of the recorded label actions in delivery order. **Changing
 state goes on `GitHubActivity`**: PR open, closed or merged, head commit,
 draft, review verdict, run status and conclusion, attempt. This follows the
 rule that a fact must be true when written. A PR's state is "the state on its
-latest activity", which is a stored query evaluated when read. It also means
-re-asserting an entity is always byte-identical, so a `maxCount 1` never sees
-two values.
+latest activity", which is a stored query evaluated when read. Only immutable fields should have a single-value constraint.
 
 Not modeled: comment and review bodies, check logs and commit messages. Only
 identifiers, times, verdict words and `@` mentions are stored. Mentions are
@@ -101,6 +121,7 @@ reported it. Time is used only where an action can repeat:
 | `pull_request.closed` | PR node id, `closed_at` |
 | `pull_request.synchronize` | PR node id, new head sha |
 | `pull_request.observed` | PR node id, head sha, state, merged, `updated_at` |
+| `pull_request.labeled` / `.unlabeled` | PR node id, label node name, `updated_at` |
 | other `pull_request.*` | PR node id, `updated_at` |
 | `pull_request_review.submitted`, `.dismissed` | review node id |
 | `*_comment.created` | comment node id |
@@ -208,7 +229,8 @@ the pattern of bobbin's `webhook-index.py`:
   kept.
 - **Drain.** A worker thread maps each pending entry and posts it with
   `planes._post("/episode")`. Before its first write it registers and labels
-  the `github` graph, both or neither. It then marks the entry `written`. A failed post
+  the `github` graph, both or neither. An unlabel also requires the edge
+  removal described in §2 before the entry can be marked `written`. A failed post
   stays pending with exponential backoff. A response that never arrives is
   safe to resend, because the episode is byte-identical (§3). An event the
   mapping cannot place is marked `quarantined` with its reason, never
@@ -382,8 +404,8 @@ first producer.
    counted. It is never guessed or dropped. An action that is known but
    carries no modelled fact is listed under the event's `ignored` key in
    `mappings/github.json` and settles `ignored` with its reason (aegis-ov41:
-   `pull_request` labeled/unlabeled/enqueued/dequeued/auto_merge_enabled/
-   auto_merge_disabled, no label, merge-queue or auto-merge setting shape; `release.created`, whose fact is `published`).
+   `pull_request` enqueued/dequeued/auto_merge_enabled/
+   auto_merge_disabled, no merge-queue or auto-merge setting shape; `release.created`, whose fact is `published`).
 6. **Receiver down.** GitHub marks the delivery failed and does not retry
    automatically. The poller's next cycle covers the gap from the Events API,
    which keeps 30 days and 300 events. A long outage can be replayed from the

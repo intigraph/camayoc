@@ -14,6 +14,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+import urllib.parse
 
 from quipu_bin_guard import QUIPU_MEMORY_SERVER, requires_quipu_memory_server
 
@@ -43,9 +44,11 @@ def lab(*, base_ns=None, server=QUIPU_MEMORY_SERVER):
                                      '--bind', f'127.0.0.1:{port}'], cwd=root,
                                     env=env, stdout=log, stderr=log)
 
-            def post(path, body):
-                req = urllib.request.Request(base+path, json.dumps(body).encode(), headers={
-                    'Content-Type': 'application/json', 'X-Quipu-Client': 'agent-adhoc'})
+            def post(path, body, *, form=False):
+                data = urllib.parse.urlencode(body) if form else json.dumps(body)
+                mime = 'application/x-www-form-urlencoded' if form else 'application/json'
+                req = urllib.request.Request(base+path, data.encode(), headers={
+                    'Content-Type': mime, 'X-Quipu-Client': 'agent-adhoc'})
                 try:
                     with urllib.request.urlopen(req, timeout=15) as response:
                         return response.status, json.load(response)

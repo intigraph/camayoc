@@ -91,7 +91,59 @@ def replay(spool=None) -> tuple[dict, list[dict]]:
     return counts, writer.bodies
 
 
+def label_delivery(action, **label):
+    return dict(delivery("pull_request.opened")["body"], action=action,
+                label=label or {"name": "Needs review", "node_id": "LA_review"})
+
+
 class MappingTests(unittest.TestCase):
+    def test_branch_identity_and_forks(self):
+        def branches(body):
+            return {n["properties"]["githubRef"]: n["name"] for n in body["nodes"]
+                    if n["type"] == "GitHubBranch"}
+
+        push = branches(episode("push"))
+        opened = branches(episode("pull_request.opened"))
+        self.assertEqual(2, len(opened))
+        self.assertEqual(opened["refs/heads/main"], push["refs/heads/main"])
+        payload = delivery("pull_request.opened")["body"]
+        payload["pull_request"]["head"].update(ref="main", repo={"full_name": "fork/widget", "node_id": "R_fork"})
+        body, _ = gi.episode_for("pull_request", gi.redact(payload), actor="test")
+        body, _ = gi.elide_repository(body, gi.repository_digest(body)[1])
+        self.assertIn("github.R_fork", [n["name"] for n in body["nodes"]])
+        fork = "github.branch." + hashlib.sha256(b"R_fork\0refs/heads/main").hexdigest()[:32]
+        self.assertIn({"source": fork, "target": "github.R_fork", "relation": "inGitHubRepository"}, body["edges"])
+        payload["pull_request"]["head"].update(ref="topic", repo={"id": payload["repository"]["id"]})
+        self.assertEqual(2, len(branches(gi.episode_for("pull_request", gi.redact(payload), actor="test")[0])))
+        payload["pull_request"]["head"]["repo"] = {"id": 999}
+        self.assertEqual(push, branches(gi.episode_for("pull_request", gi.redact(payload), actor="test")[0]))
+        tag = dict(delivery("push")["body"], ref="refs/tags/v1")
+        self.assertFalse(branches(gi.episode_for("push", tag, actor="test")[0]))
+
+    def test_label_replay_and_membership(self):
+        import planes
+        from unittest.mock import patch
+        spool = gi.Spool(":memory:")
+        for i, action in enumerate(("labeled", "unlabeled") * 2):
+            spool.add(str(i), "pull_request", gi.redact(label_delivery(action)), now=i)
+        with patch.object(planes, "_post", return_value={"retracted": 1}) as post:
+            result = gi.drain_once(spool, actor="test", writer=gi.Writer(), now=10)
+        self.assertEqual({"written": 2, "duplicate": 2}, result)
+        added, removed = [c.args[1] for c in post.call_args_list if c.args[0] == "/episode"]
+        edge = {"source": added["nodes"][1]["name"], "target": "github.LA_review", "relation": "githubLabel"}
+        self.assertIn(edge, added["edges"])
+        self.assertNotIn(edge, removed["edges"])
+        self.assertIn("GitHubLabel", [n["type"] for n in removed["nodes"]])
+        self.assertEqual("/update", post.call_args.args[0])
+        self.assertEqual(gi.label_retraction(removed), post.call_args.args[1])
+
+        def fallback(name):
+            body, key = gi.episode_for("pull_request", label_delivery("labeled", name=name), actor="test")
+            return next(n["name"] for n in body["nodes"] if n["type"] == "GitHubLabel"), key
+        self.assertEqual(fallback("Review"), fallback("review"))
+        self.assertNotEqual(fallback("Review")[1], fallback("Bug")[1])
+
+
     def test_admitted_kinds_are_exactly_the_shape_closed_set(self):
         shapes = (ROOT / "shapes/github.shapes.ttl").read_text()
         block = shapes[shapes.index("sh:path aegis:githubEventKind ; sh:minCount 1 ; sh:maxCount 1 ; sh:in ("):]
@@ -257,7 +309,7 @@ class MappingTests(unittest.TestCase):
         # production. They carry no modelled fact, so the mapping records the
         # decision to acknowledge them without a write.
         mapping, _ = gi.load_mapping()
-        for event, actions in {"pull_request": ["labeled", "unlabeled", "enqueued", "dequeued",
+        for event, actions in {"pull_request": ["enqueued", "dequeued",
                                                   "auto_merge_enabled", "auto_merge_disabled"],
                                "release": ["created"]}.items():
             self.assertEqual(actions, mapping["events"][event]["ignored"])
@@ -275,7 +327,7 @@ class MappingTests(unittest.TestCase):
             rec["body"]["action"] = action
             spool.add(action, "pull_request", rec["body"])
         writer = Collect()
-        self.assertEqual({"ignored": 6}, gi.drain_once(spool, actor="t", writer=writer))
+        self.assertEqual({"ignored": 4}, gi.drain_once(spool, actor="t", writer=writer))
         self.assertEqual([], writer.bodies)
 
     def test_legacy_node_ids_are_hashed_not_sanitized(self):
@@ -2255,6 +2307,34 @@ class SpoolPrivacyTests(unittest.TestCase):
 
 @requires_quipu_github_server
 class RepositoryReferenceHttpTests(unittest.TestCase):
+    def test_label_removal_preserves_subjects_and_provenance(self):
+        from test_memory_write_safe_profiles import lab
+        with lab(base_ns=ONT, server=QUIPU_GITHUB_SERVER) as post:
+            self.assertEqual(200, post("/shapes", {"action": "load", "name": "github-test",
+                             "turtle": (ROOT / "shapes/github.shapes.ttl").read_text()})[0])
+            self.assertEqual(200, post("/graph/create", {"graph": GRAPH})[0])
+
+            def rows(pattern):
+                status, result = post("/query", {"query": f"PREFIX a: <{ONT}> SELECT * WHERE {{ GRAPH <{GRAPH}> {{ {pattern} }} }}"})
+                self.assertEqual(200, status, result)
+                return result["rows"]
+
+            membership = "?pr a a:GitHubPullRequest ; a:githubLabel a:github.LA_review ."
+            for action in ("labeled", "unlabeled"):
+                body, _ = gi.episode_for("pull_request", label_delivery(action), actor="tester")
+                status, result = post("/episode", body)
+                self.assertEqual(200, status, result)
+                self.assertNotEqual(False, result.get("conforms"), result)
+                self.assertTrue(rows(membership))
+            for count in (1, 0):
+                status, result = post("/update", gi.label_retraction(body), form=True)
+                self.assertEqual(200, status, result)
+                self.assertEqual(count, result["retracted"])
+                self.assertFalse(rows(membership))
+            for cls in ("GitHubBranch", "GitHubLabel"):
+                self.assertTrue(rows(f"?subject a a:{cls} ; <http://www.w3.org/ns/prov#wasGeneratedBy> ?episode ."))
+
+
     def test_edge_only_references_keep_repository_rows_flat(self):
         from test_memory_write_safe_profiles import lab
         with lab(base_ns="http://aegis.gastown.local/ontology/", server=QUIPU_GITHUB_SERVER) as post:
