@@ -8,7 +8,9 @@ below is a test value; no real secret is read anywhere in this file.
 
 from __future__ import annotations
 
+import contextlib
 import copy
+import io
 import hashlib
 import hmac
 import errno
@@ -375,7 +377,7 @@ class PendingCoalescingTests(unittest.TestCase):
             spool.conn.close()
 
     def test_identity_boundaries_uncertain_order_and_existing_states_are_untouched(self):
-        variants = [dict(run_attempt=2), dict(node_id="WFR_other"), dict(head_sha="a" * 40)]
+        variants = [dict(workflow_id=123), dict(head_sha="a" * 40)]
         for changes in variants:
             with self.subTest(changes=changes):
                 spool = gi.Spool(":memory:")
@@ -409,22 +411,44 @@ class PendingCoalescingTests(unittest.TestCase):
         self.assertEqual({"foreign": 2}, gi.drain_once(spool, actor="t", writer=Collect(),
                                                        repos={"other/repo"}, now=3))
 
-    def test_check_names_nodes_and_missing_attempts_abstain(self):
-        for change in ({"name": "different-check"}, {"node_id": "CR_other"}, {"run_attempt": None}):
-            spool = gi.Spool(":memory:")
-            pending = copy.deepcopy(delivery("check_run.completed")["body"])
-            pending["action"] = "created"
-            pending["check_run"].update(status="queued", conclusion=None, run_attempt=1,
-                                        html_url="https://github.com/example/project/checks/1",
-                                        updated_at="2026-11-01T01:00:00Z")
-            terminal = copy.deepcopy(pending)
-            terminal["action"] = "completed"
-            terminal["check_run"].update(status="completed", conclusion="success",
-                                         updated_at="2026-11-01T02:00:00Z")
-            terminal["check_run"].update(change)
-            spool.add("old", "check_run", pending, now=0)
-            spool.add("new", "check_run", terminal, now=1)
-            self.assertNotIn("superseded", gi.drain_once(spool, actor="t", writer=Collect(), now=2))
+    def test_completed_checks_across_batches_require_same_name_and_head(self):
+        for change in ({}, {"name": "different-check"}, {"head_sha": "a" * 40}):
+            with self.subTest(change=change):
+                spool = gi.Spool(":memory:")
+                old = copy.deepcopy(delivery("check_run.completed")["body"])
+                new = copy.deepcopy(old)
+                new["check_run"].update(node_id="CR_other", completed_at="2026-11-01T02:00:00Z", **change)
+                spool.add("old", "check_run", old, now=0)
+                spool.add("new", "check_run", new, now=1)
+                result = gi.drain_once(spool, actor="t", writer=Collect(), now=2, batch_limit=1)
+                self.assertEqual({"written": 1} if change else {"superseded": 1}, result)
+                self.assertEqual("new", spool.due(2)[0][0])
+                spool.purge(14, 100 * 86400)
+                self.assertEqual(int(not change), spool.counts().get("superseded", 0))
+
+    def test_workflow_preview_is_read_only_and_matches_drain(self):
+        for legacy in (True, False):
+            with tempfile.TemporaryDirectory() as tmp:
+                path = str(Path(tmp) / "spool.db")
+                spool = gi.Spool(path)
+                old = self.run_payload(terminal=True)
+                new = self.run_payload(terminal=True, node_id="WFR_other", run_attempt=2,
+                                       stamp="2026-11-01T02:00:00Z")
+                if legacy:
+                    for payload in (old, new):
+                        del payload["workflow_run"]["workflow_id"]
+                spool.add("old", "workflow_run", old, now=0)
+                spool.add("new", "workflow_run", new, now=1)
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    gi.main(["drain", "--preview-coalescing", "--spool", path, "--actor", "t"])
+                self.assertEqual({"pending": 2, "would_supersede": 1}, json.loads(output.getvalue()))
+                self.assertEqual({"pending": 2}, spool.counts())
+                self.assertEqual({"superseded": 1, "written": 1},
+                                 gi.drain_once(spool, actor="t", writer=Collect(), now=2))
+                spool.conn.close()
+
+    def test_other_repository_kept(self):
         spool = gi.Spool(":memory:")
         old = self.run_payload()
         other_repo = self.run_payload(terminal=True, stamp="2026-11-01T02:00:00Z")

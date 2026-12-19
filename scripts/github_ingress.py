@@ -554,7 +554,7 @@ def read_secret(path: Path) -> bytes:
 
 _KEEP = {"node_id", "id", "number", "html_url", "url", "state", "merged", "merged_at", "merge_commit_sha",
          "draft", "created_at", "updated_at", "closed_at", "submitted_at", "commit_id", "name", "head_sha",
-         "head_branch", "status", "conclusion", "run_attempt", "run_started_at", "started_at", "completed_at",
+         "head_branch", "status", "conclusion", "workflow_id", "run_attempt", "run_started_at", "started_at", "completed_at",
          "tag_name", "prerelease", "published_at", "full_name", "pushed_at", "mergeable", "mergeable_state"}
 _LOGIN = {"user", "author", "actor", "triggering_actor", "sender"}
 
@@ -631,7 +631,7 @@ CREATE TABLE IF NOT EXISTS repo_assertions (node TEXT PRIMARY KEY, digest TEXT N
 """
 
 # Range-bounded by deliveries_received: a pass reads only expired rows.
-PURGE_SQL = "DELETE FROM deliveries WHERE state NOT IN ('pending','hydrate') AND received_at<?"
+PURGE_SQL = "DELETE FROM deliveries WHERE state NOT IN ('pending','hydrate','superseded') AND received_at<?"
 
 
 def _secure_spool_file(path: str, mode: int, group_shared: bool) -> None:
@@ -818,21 +818,30 @@ class Spool:
                 "SELECT id, event, body, occurred_at, attempts FROM deliveries "
                 "WHERE state='pending' AND next_at<=? ORDER BY received_at, id LIMIT ?", (now, limit)).fetchall()
 
-    def coalesce_pending(self, rows: list[tuple], *, actor: str, repos: set[str] | None,
-                         mapping: dict, mapping_sha: str) -> set[str]:
-        """Retain rows, but suppress unattempted pending states superseded in this batch.
+    def pending_runs(self, now: float):
+        """Stream a single snapshot without holding the receiver lock during mapping."""
+        with self.lock:
+            cursor = self.conn.execute(
+                "SELECT id,event,body,occurred_at FROM deliveries "
+                "WHERE state='pending' AND attempts=0 AND next_at<=? "
+                "AND event IN ('workflow_run','check_run')", (now,))
+        try:
+            while True:
+                with self.lock:
+                    rows = cursor.fetchmany(100)
+                if not rows:
+                    return
+                yield from rows
+        finally:
+            with self.lock:
+                cursor.close()
 
-        Only validated workflow/check events of the same repository, node, head
-        and attempt qualify. Terminal states are never suppressed. Missing or
-        equal timestamps, hydration, retries and other event types stay untouched.
-        No claim is made about events outside this bounded due snapshot. The
-        supported topology has one drain writer; this is not a multi-writer
-        lease protocol (the receiver may append concurrently).
-        """
+    def supersession_plan(self, now: float, *, actor: str, repos: set[str] | None,
+                          mapping: dict, mapping_sha: str) -> dict[str, str]:
+        """Find strictly older unattempted deliveries, including across batch boundaries."""
         candidates = []
-        for delivery, event, raw, occurred_at, attempts in rows:
-            if attempts or event not in ("workflow_run", "check_run", "check_suite"):
-                continue
+        latest = {}
+        for delivery, event, raw, occurred_at in self.pending_runs(now):
             try:
                 payload = json.loads(raw)
                 repo = payload["repository"]
@@ -847,28 +856,32 @@ class Spool:
                 when = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
                 if when.tzinfo is None:
                     continue
-                # Checks do not always identify a rerun attempt. In that case
-                # abstain: a reused check node must not collapse across attempts.
-                attempt = obj.get("run_attempt")
-                if not isinstance(attempt, int) or isinstance(attempt, bool) or attempt < 1:
-                    continue
-                identity = (event, repo["node_id"], repo["full_name"], obj["node_id"], obj.get("name"), obj.get("html_url"), obj["head_sha"], attempt)
-                candidates.append((delivery, identity, when, obj["status"] == "completed"))
-            except (Ignored, Quarantined, ValueError, TypeError, KeyError, AttributeError):
+                # Older redacted spools lack workflow_id. Keep those names in
+                # a separate namespace from known IDs to avoid ambiguous matches.
+                key = obj["name"]
+                if event == "workflow_run" and "workflow_id" in obj:
+                    key = _need(obj, "workflow_id", event, int)
+                    if key <= 0:
+                        continue
+                identity = (event, repo["full_name"], obj["head_sha"], key)
+                candidates.append((delivery, identity, when))
+                latest[identity] = max(latest.get(identity, (when, delivery)), (when, delivery))
+            except (Ignored, Quarantined, ValueError, TypeError, KeyError, AttributeError, OverflowError):
                 continue
-        latest = {}
-        for delivery, identity, when, _ in candidates:
-            latest[identity] = max(latest.get(identity, (when, delivery)), (when, delivery))
-        replacements = {delivery: latest[identity][1]
-                        for delivery, identity, when, terminal in candidates
-                        if not terminal and latest[identity][0] > when}
+        return {delivery: latest[identity][1] for delivery, identity, when in candidates
+                if latest[identity][0] > when}
+
+    def coalesce_pending(self, replacements: dict[str, str]) -> set[str]:
+        if not replacements:
+            return set()
         changed = set()
         with self.lock:
             self.conn.execute("BEGIN IMMEDIATE")
             try:
                 # Replacement rows remain queued; stale snapshots or another
                 # drainer's settlement cannot erase the only retained fact.
-                live = {delivery for delivery, *_ in rows if self.conn.execute(
+                ids = set(replacements).union(replacements.values())
+                live = {delivery for delivery in ids if self.conn.execute(
                     "SELECT 1 FROM deliveries WHERE id=? AND state='pending' AND attempts=0",
                     (delivery,)).fetchone()}
                 for delivery, replacement in replacements.items():
@@ -1315,7 +1328,10 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
                 settle(entry)
 
     rows = spool.due(now, batch_limit)
-    superseded = spool.coalesce_pending(rows, actor=actor, repos=repos, mapping=mapping, mapping_sha=sha)
+    superseded = set()
+    if any(event in ("check_run", "workflow_run") for _, event, *_ in rows):
+        plan = spool.supersession_plan(now, actor=actor, repos=repos, mapping=mapping, mapping_sha=sha)
+        superseded = spool.coalesce_pending(plan)
     if superseded:
         out["superseded"] = len(superseded)
     for delivery, event, raw, occurred_at, attempts in rows:
@@ -2177,7 +2193,10 @@ def main(argv: list[str] | None = None) -> int:
     d = sub.add_parser("drain", help="one drain pass over the spool, or a loop of them")
     d.add_argument("--spool", required=True)
     d.add_argument("--actor", required=True)
-    d.add_argument("--post", action="store_true")
+    output = d.add_mutually_exclusive_group()
+    output.add_argument("--post", action="store_true")
+    output.add_argument("--preview-coalescing", action="store_true",
+                        help="read-only count of superseded candidates across the spool, then exit")
     d.add_argument("--repo", action="append", help="owner/name; repeat (default: every repository)")
     d.add_argument("--loop", type=float, metavar="SECONDS",
                    help="keep draining every SECONDS, purging past --retain-days")
@@ -2240,9 +2259,20 @@ def main(argv: list[str] | None = None) -> int:
         for full in args.repo or []:
             if not _REPO.match(full):
                 ap.error(f"--repo {full!r} is not owner/name")
+        repos = set(args.repo) if args.repo else None
+        if args.preview_coalescing:
+            spool = Spool(args.spool, read_only=True)
+            try:
+                mapping, sha = load_mapping()
+                spool.conn.execute("BEGIN")
+                plan = spool.supersession_plan(time.time(), actor=args.actor, repos=repos,
+                                               mapping=mapping, mapping_sha=sha)
+                print(json.dumps({"pending": spool.counts().get("pending", 0), "would_supersede": len(plan)}))
+            finally:
+                spool.conn.close()
+            return 0
         spool = Spool(args.spool, group_shared=args.spool_group_shared)
         writer = Writer() if args.post else print_writer
-        repos = set(args.repo) if args.repo else None
         while True:
             print(json.dumps(drain_once(spool, actor=args.actor, writer=writer, repos=repos, batch_limit=args.batch_limit),
                              sort_keys=True), flush=True)
