@@ -4321,23 +4321,41 @@ shapes are in <code>shapes/github.shapes.ttl</code>.</p>
 <tr><td><code>GitHubWorkflowRun</code></td><td>Actions workflow run</td><td><code>node_id</code></td><td><code>github.&lt;node_id&gt;</code></td></tr>
 <tr><td><code>GitHubCheckRun</code></td><td>check run</td><td><code>node_id</code></td><td><code>github.&lt;node_id&gt;</code></td></tr>
 <tr><td><code>GitHubRelease</code></td><td>release</td><td><code>node_id</code></td><td><code>github.&lt;node_id&gt;</code></td></tr>
+<tr><td><code>GitHubBranch</code></td><td>push or PR head/base</td><td>owning repository <code>node_id</code> + full ref</td><td><code>github.branch.&lt;digest&gt;</code></td></tr>
+<tr><td><code>GitHubLabel</code></td><td>PR label with global id</td><td>label <code>node_id</code></td><td><code>github.&lt;node_id&gt;</code></td></tr>
+<tr><td><code>GitHubLabel</code></td><td>PR label without global id</td><td>repository <code>node_id</code> + case-folded label name</td><td><code>github.label.&lt;digest&gt;</code></td></tr>
 <tr><td><code>GitHubPush</code></td><td>push (no node id)</td><td>repository <code>node_id</code> + ref + before + after</td><td><code>github.push.&lt;digest&gt;</code></td></tr>
 <tr><td><code>GitHubActivity</code></td><td>one observed change to any of the above</td><td>activity key (below)</td><td><code>github.activity.&lt;digest&gt;</code></td></tr>
 </tbody></table>
 </div>
+<p>For Chaski, prepend the configured ontology namespace to the node name.
+For branches and fallback labels, join the two key fields with one NUL,
+encode as UTF-8 and take the first 32 lowercase hex digits of SHA-256.
+Use Unicode case folding for label names. Preserve branch case and slashes.
+Prefix PR refs with <code>refs/heads/</code> to match branch pushes. Tags are excluded.
+A fork head uses its own repository. A numeric repository ID matching
+the base also identifies a same-repository head. Skip heads whose owner is
+missing or ambiguous.</p>
+<p>Load the GitHub shapes before enabling ingress. Quipu attaches episode
+provenance to both classes. Both label actions link the activity to the
+label via <code>githubLabel</code>. A labeled event also asserts that edge on the PR.
+After writing an unlabeled episode the writer removes only the PR edge in
+the same graph via <code>/update</code>. The two requests are separate and the spool
+marks the delivery written only after both succeed. The update uses
+<code>QUIPU_BASE_NS</code> or the GitHub shapes' <code>aegis:</code> prefix.</p>
 <p>GitHub node ids are global, opaque and stable across renames and transfers.
 Within one id format they are unique across object types. Older repositories
 can return legacy base64 ids, which may contain <code>=</code>, <code>+</code> or <code>/</code>. Those ids are
 hashed (<code>github.b&lt;sha256[:32]&gt;</code>) instead of being sanitized. Sanitizing could
 merge two ids. The exact id is always kept in <code>aegis:githubNodeId</code>.</p>
-<p><strong>Entities carry only facts that never change</strong>: node id, database id,
-number, full name at first sight, URL, author and creation time. <strong>Changing
+<p><strong>Stable entity facts</strong> include node id, database id,
+number, full name at first sight, URL, author and creation time. Labels
+retain observed names across renames. The PR membership edge above is a
+projection of the recorded label actions in delivery order. <strong>Changing
 state goes on <code>GitHubActivity</code></strong>: PR open, closed or merged, head commit,
 draft, review verdict, run status and conclusion, attempt. This follows the
 rule that a fact must be true when written. A PR's state is "the state on its
-latest activity", which is a stored query evaluated when read. It also means
-re-asserting an entity is always byte-identical, so a <code>maxCount 1</code> never sees
-two values.</p>
+latest activity", which is a stored query evaluated when read. Only immutable fields should have a single-value constraint.</p>
 <p>Not modeled: comment and review bodies, check logs and commit messages. Only
 identifiers, times, verdict words and <code>@</code> mentions are stored. Mentions are
 extracted from the text, which is then discarded. The <code>changes.py</code> rule applies
@@ -4366,6 +4384,7 @@ reported it. Time is used only where an action can repeat:</p>
 <tr><td><code>pull_request.closed</code></td><td>PR node id, <code>closed_at</code></td></tr>
 <tr><td><code>pull_request.synchronize</code></td><td>PR node id, new head sha</td></tr>
 <tr><td><code>pull_request.observed</code></td><td>PR node id, head sha, state, merged, <code>updated_at</code></td></tr>
+<tr><td><code>pull_request.labeled</code> / <code>.unlabeled</code></td><td>PR node id, label node name, <code>updated_at</code></td></tr>
 <tr><td>other <code>pull_request.*</code></td><td>PR node id, <code>updated_at</code></td></tr>
 <tr><td><code>pull_request_review.submitted</code>, <code>.dismissed</code></td><td>review node id</td></tr>
 <tr><td><code>*_comment.created</code></td><td>comment node id</td></tr>
@@ -4474,7 +4493,8 @@ kept.</p>
 <li>
 <p><strong>Drain.</strong> A worker thread maps each pending entry and posts it with
 <code>planes._post("/episode")</code>. Before its first write it registers and labels
-the <code>github</code> graph, both or neither. It then marks the entry <code>written</code>. A failed post
+the <code>github</code> graph, both or neither. An unlabel also requires the edge
+removal described in §2 before the entry can be marked <code>written</code>. A failed post
 stays pending with exponential backoff. A response that never arrives is
 safe to resend, because the episode is byte-identical (§3). An event the
 mapping cannot place is marked <code>quarantined</code> with its reason, never
@@ -4671,8 +4691,8 @@ and minimum 14 days).</p>
 counted. It is never guessed or dropped. An action that is known but
 carries no modelled fact is listed under the event's <code>ignored</code> key in
 <code>mappings/github.json</code> and settles <code>ignored</code> with its reason (aegis-ov41:
-<code>pull_request</code> labeled/unlabeled/enqueued/dequeued/auto_merge_enabled/
-auto_merge_disabled, no label, merge-queue or auto-merge setting shape; <code>release.created</code>, whose fact is <code>published</code>).</p>
+<code>pull_request</code> enqueued/dequeued/auto_merge_enabled/
+auto_merge_disabled, no merge-queue or auto-merge setting shape; <code>release.created</code>, whose fact is <code>published</code>).</p>
 </li>
 <li>
 <p><strong>Receiver down.</strong> GitHub marks the delivery failed and does not retry
