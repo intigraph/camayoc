@@ -230,29 +230,42 @@ def former_name(public):
         return f"{FORMER_NAME_LEGACY}repo_{owner}"
     if owner == "quipu" and kind == "idea" and tail:
         return "https://quipu.dev/knowledge/" + tail
-    if owner == "stack" and rest == "repo-embedded-knowledge-databases-directive-2026-09-03":
-        return FORMER_NAME_LEGACY + rest
     return None
 
 
-def verify_former_names(export):
-    """Admit owl:sameAs only from a public name to its exact former name."""
+def verify_public_names(export):
+    """Publish public entity names only, with no aliases (quipu #1254).
+
+    No owl:sameAs is published at all: former internal names stay internal.
+    The engine's receiver verifier refuses any alias, so refuse it here first.
+    Returns the number of distinct public entity subjects.
+    """
     same_as = "<http://www.w3.org/2002/07/owl#sameAs>"
-    linked = set()
-    for line in Path(export).read_text().splitlines():
-        parts = line.split(" ", 2)
-        if len(parts) < 3 or parts[1] != same_as:
+    slug = "repo-embedded-knowledge-databases-directive-2026-09-03"
+    directive = {f"<{FORMER_NAME_LEGACY}{slug}>", f"<https://w3id.org/intigraph/stack/id/{slug}>"}
+    subjects = set()
+    # N-Triples allows adjacent IRIs and trailing comments. Read only the
+    # leading terms so text inside literals and comments cannot match.
+    terms = re.compile(r"\s*(<[^>]*>|_:[^\s<]+)\s*(<[^>]*>)\s*(<[^>]*>)?")
+    escape = re.compile(r"\\(?:u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8})")
+
+    def decode_iri(term):
+        return escape.sub(lambda m: chr(int(m[0][2:], 16)), term) if term else None
+
+    for line in Path(export).read_text().split("\n"):
+        if not line.strip() or line.lstrip().startswith("#"):
             continue
-        subject, value = parts[0], parts[2].rstrip(" .")
-        if not (subject.startswith("<") and value.startswith("<")):
-            raise ValueError("owl:sameAs between non-IRIs")
-        expected = former_name(subject[1:-1])
-        if expected is None or value[1:-1] != expected:
-            raise ValueError(f"owl:sameAs is not a former-name link: {subject} {value}")
-        if subject in linked:
-            raise ValueError(f"more than one former name: {subject}")
-        linked.add(subject)
-    return len(linked)
+        match = terms.match(line)
+        if not match:
+            raise ValueError("invalid N-Triples subject or predicate")
+        subject, predicate, obj = map(decode_iri, match.groups())
+        if directive.intersection((subject, predicate, obj)):
+            raise ValueError("stack directive published")
+        if predicate == same_as:
+            raise ValueError(f"owl:sameAs alias published: {subject}")
+        if subject.startswith("<") and former_name(subject[1:-1]) is not None:
+            subjects.add(subject)
+    return len(subjects)
 
 
 def load_jobs(source, binary, database, run):
@@ -392,7 +405,7 @@ batch_size = 64
     if not (stage / "shapes.ttl").is_file() or (stage / "shapes.ttl").stat().st_size == 0:
         raise ValueError("repository share omitted receiver shapes")
     provider_contract.verify_manifest(stage, expected_provider)
-    verify_former_names(stage / "export.nt")
+    verify_public_names(stage / "export.nt")
     receiver = private / "receiver.db"
     run([binary, "shapes", "load", "repository-share", stage / "shapes.ttl", "--db", receiver])
     imported = json.loads(run([binary, "import", stage, "--db", receiver]))
