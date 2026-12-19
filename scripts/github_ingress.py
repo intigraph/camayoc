@@ -179,7 +179,7 @@ def admitted_kinds(mapping: dict) -> set[str]:
 def node_name(node_id: str) -> str:
     """Entity node name for a GitHub node id. Ids outside [A-Za-z0-9_-] (legacy
     base64) are hashed, never sanitized: sanitizing could merge two ids."""
-    if _NODE.match(node_id):
+    if _NODE.fullmatch(node_id):
         return f"github.{node_id}"
     return "github.b" + hashlib.sha256(node_id.encode()).hexdigest()[:32]
 
@@ -276,6 +276,16 @@ def _thread(payload: dict, key: str, repo: dict) -> dict:
     return _entity(cls, obj, key, repo, number=True, label=f"{full}#{number}")
 
 
+def _label(payload: dict, repo: dict) -> dict:
+    label = payload.get("label")
+    name = _need(label, "name", "label")
+    if _opt(label, "node_id"):
+        return _entity("GitHubLabel", label, "label", repo, extra={"githubName": name}, label=name)
+    key = _digest(repo["properties"]["githubNodeId"], name.casefold())[:32]
+    return {"name": "github.label." + key, "type": "GitHubLabel",
+            "description": name, "properties": {"githubName": name}}
+
+
 def episode_for(event: str, payload: object, *, actor: str, occurred_at: str | None = None,
                 mapping: dict | None = None, mapping_sha: str | None = None) -> tuple[dict, str]:
     """(the governed /episode body, the activity key digest) for one delivery.
@@ -312,6 +322,14 @@ def episode_for(event: str, payload: object, *, actor: str, occurred_at: str | N
     edges: list[dict] = []
     state: dict = {}
     texts: list[object] = []
+    branches = {}
+    label = None
+
+    def add_branch(owner, ref):
+        if not ref.removeprefix("refs/heads/").strip():
+            raise Quarantined("empty branch ref")
+        name = "github.branch." + _digest(owner["properties"]["githubNodeId"], ref)[:32]
+        branches[name] = (owner, ref)
 
     if event == "push":
         ref = _need(payload, "ref", "push")
@@ -322,6 +340,8 @@ def episode_for(event: str, payload: object, *, actor: str, occurred_at: str | N
         subject = {"name": "github.push." + _digest(repo["properties"]["githubNodeId"], ref, before, after)[:32],
                    "type": "GitHubPush", "description": f"{full} {ref} {before[:12]}..{after[:12]}",
                    "properties": {"githubRef": ref, "githubBeforeSha": before, "githubAfterSha": after}}
+        if ref.startswith("refs/heads/"):
+            add_branch(repo, ref)
         if isinstance(payload.get("forced"), bool):
             subject["properties"]["githubForced"] = payload["forced"]
         key = _digest(kind, repo["properties"]["githubNodeId"], ref, before, after)
@@ -338,6 +358,11 @@ def episode_for(event: str, payload: object, *, actor: str, occurred_at: str | N
             subject = _thread(payload, "pull_request", repo)
             head = _need(_need(obj, "head", "pull_request", dict), "sha", "pull_request.head")
             base = _need(_need(obj, "base", "pull_request", dict), "ref", "pull_request.base")
+            add_branch(repo, "refs/heads/" + base)
+            side = obj["head"]
+            if _opt(side, "ref") and side.get("repo", repo) is not None:
+                owner = _repository({"repository": side["repo"]}) if "repo" in side else repo
+                add_branch(owner, "refs/heads/" + side["ref"])
             st = _need(obj, "state", "pull_request")
             if st not in ("open", "closed"):
                 raise Quarantined(f"pull_request.state {st!r} is not open/closed")
@@ -363,7 +388,13 @@ def episode_for(event: str, payload: object, *, actor: str, occurred_at: str | N
             if action in ("opened", "edited"):
                 texts.append(obj.get("body"))
             when = {"opened": obj.get("created_at"), "closed": obj.get("closed_at")}.get(action, obj.get("updated_at"))
-            if action == "observed":
+            if action in ("labeled", "unlabeled"):
+                label = _label(payload, repo)
+                nodes.append(label)
+                key = _digest(kind, node_id, label["name"], when)
+                if action == "labeled":
+                    edges.append({"source": subject["name"], "target": label["name"], "relation": "githubLabel"})
+            elif action == "observed":
                 # Legacy list sightings retain their semantic identity. Detail
                 # transitions also bind their once-retained observation time:
                 # a return to a prior state is a new append-only observation.
@@ -457,6 +488,12 @@ def episode_for(event: str, payload: object, *, actor: str, occurred_at: str | N
     edges.append({"source": subject["name"], "target": repo["name"], "relation": "inGitHubRepository"})
     for node in nodes[1:]:  # the thread a review or comment belongs to
         edges.append({"source": node["name"], "target": repo["name"], "relation": "inGitHubRepository"})
+    for name, (owner, ref) in branches.items():
+        if owner["name"] != repo["name"]:
+            nodes.append(owner)
+        nodes.append({"name": name, "type": "GitHubBranch", "description": ref,
+                      "properties": {"githubRef": ref}})
+        edges.append({"source": name, "target": owner["name"], "relation": "inGitHubRepository"})
     props = {"sourceKind": "observed", "githubEventKind": kind, "githubActivityKey": key,
              "occurredAt": occurred}
     sender = _login(payload.get("sender"))
@@ -468,6 +505,8 @@ def episode_for(event: str, payload: object, *, actor: str, occurred_at: str | N
         props["githubMentions"] = named
     activity = {"name": f"github.activity.{key[:32]}", "type": "GitHubActivity",
                 "description": f"{kind} on {subject['description']}", "properties": props}
+    if label:
+        edges.append({"source": activity["name"], "target": label["name"], "relation": "githubLabel"})
     edges += [{"source": activity["name"], "target": subject["name"], "relation": "aboutGitHubEntity"},
               {"source": activity["name"], "target": repo["name"], "relation": "inGitHubRepository"}]
     body = {
@@ -528,6 +567,10 @@ def _slim(obj: object) -> object:
     for side in ("head", "base"):
         if isinstance(obj.get(side), dict):
             out[side] = {k: obj[side][k] for k in ("sha", "ref") if k in obj[side]}
+            if side == "head" and "repo" in obj[side]:
+                repo = obj[side]["repo"]
+                out[side]["repo"] = ({k: repo[k] for k in ("node_id", "full_name") if k in repo}
+                                     if isinstance(repo, dict) else None)
     if isinstance(obj.get("check_suite"), dict) and "head_branch" in obj["check_suite"]:
         out["check_suite"] = {"head_branch": obj["check_suite"]["head_branch"]}
     if "pull_request" in obj:  # an issue that is a PR: keep only the marker
@@ -550,7 +593,7 @@ def redact(payload: object) -> object:
     for k, v in payload.items():
         if k == "sender" and isinstance(v, dict):
             out[k] = {"login": v.get("login")} if isinstance(v.get("login"), str) else {}
-        elif k in ("repository", "pull_request", "review", "comment", "issue", "check_run",
+        elif k in ("repository", "label", "pull_request", "review", "comment", "issue", "check_run",
                  "check_suite", "workflow_run", "release", "discussion"):
             out[k] = _slim(v)
     return out
@@ -996,6 +1039,20 @@ class Spool:
 
 # ---- drain ------------------------------------------------------------------
 
+def label_retraction(body: dict) -> dict:
+    """Match the exact PR membership in the same graph. Replays may match zero rows."""
+    ns = os.environ.get("QUIPU_BASE_NS")
+    if not ns:
+        shapes = (ROOT / "shapes/github.shapes.ttl").read_text()
+        ns = re.search(r"@prefix aegis:\s+<([^>]+)>", shapes).group(1)
+    pr = body["nodes"][1]["name"]
+    label = next(n["name"] for n in body["nodes"] if n["type"] == "GitHubLabel")
+    triple = f"<{ns}{pr}> <{ns}githubLabel> <{ns}{label}> ."
+    pattern = f"GRAPH <{body['graph']}> {{ {triple} }}"
+    return {"actor": body["actor"], "source": body["source"],
+            "update": f"DELETE {{ {pattern} }} WHERE {{ {pattern} }}"}
+
+
 class Writer:
     """Posts episodes; registers and labels the github graph once."""
 
@@ -1027,6 +1084,11 @@ class Writer:
             if permanent_refusal(exc):
                 raise EpisodeRefused(str(exc)) from exc
             raise
+
+        if body["nodes"][0]["properties"]["githubEventKind"] == "pull_request.unlabeled":
+            result = planes._post("/update", label_retraction(body), client=CLIENT, form=True)
+            if type(result.get("retracted")) is not int or result["retracted"] not in (0, 1):
+                raise RuntimeError("unconfirmed label retraction")
 
 
 class EpisodeRefused(Exception):
@@ -1066,11 +1128,15 @@ def elide_repository(body: dict, written_digest: str | None) -> tuple[dict, bool
     if found is None or written_digest is None or found[1] != written_digest:
         return body, False
     return dict(body, nodes=[n for n in body["nodes"]
-                             if n.get("type") != "GitHubRepository"]), True
+                             if n["name"] != found[0]]), True
 
 
 def compatible_episodes(bodies: list[dict], candidate: dict) -> bool:
     """Keep conflicting representations of a shared node in separate writes."""
+    # An unlabel must finish its graph update before any subsequent relabel.
+    if any(b["nodes"][0]["properties"]["githubEventKind"] == "pull_request.unlabeled"
+           for b in [*bodies, candidate]):
+        return False
     nodes = {node["name"]: node for body in bodies for node in body["nodes"]}
     return all(node["name"] not in nodes or nodes[node["name"]] == node
                for node in candidate["nodes"])

@@ -51,8 +51,27 @@ shapes are in `shapes/github.shapes.ttl`.
 | `GitHubWorkflowRun` | Actions workflow run | `node_id` | `github.<node_id>` |
 | `GitHubCheckRun` | check run | `node_id` | `github.<node_id>` |
 | `GitHubRelease` | release | `node_id` | `github.<node_id>` |
+| `GitHubBranch` | push or PR head/base | owning repository `node_id` + full ref | `github.branch.<digest>` |
+| `GitHubLabel` | PR label with global id | label `node_id` | `github.<node_id>` |
+| `GitHubLabel` | PR label without global id | repository `node_id` + case-folded label name | `github.label.<digest>` |
 | `GitHubPush` | push (no node id) | repository `node_id` + ref + before + after | `github.push.<digest>` |
 | `GitHubActivity` | one observed change to any of the above | activity key (below) | `github.activity.<digest>` |
+
+For Chaski, prepend the configured ontology namespace to the node name.
+For branches and fallback labels, join the two key fields with one NUL,
+encode as UTF-8 and take the first 32 lowercase hex digits of SHA-256.
+Use Unicode case folding for label names. Preserve branch case and slashes.
+Prefix PR refs with `refs/heads/` to match branch pushes. Tags are excluded.
+A fork head uses its own repository. A deleted head with a null repository
+is skipped.
+
+Load the GitHub shapes before enabling ingress. Quipu attaches episode
+provenance to both classes. Both label actions link the activity to the
+label via `githubLabel`. A labeled event also asserts that edge on the PR.
+After writing an unlabeled episode the writer removes only the PR edge in
+the same graph via `/update`. The two requests are separate and the spool
+marks the delivery written only after both succeed. The update uses
+`QUIPU_BASE_NS` or the GitHub shapes' `aegis:` prefix.
 
 GitHub node ids are global, opaque and stable across renames and transfers.
 Within one id format they are unique across object types. Older repositories
@@ -101,6 +120,7 @@ reported it. Time is used only where an action can repeat:
 | `pull_request.closed` | PR node id, `closed_at` |
 | `pull_request.synchronize` | PR node id, new head sha |
 | `pull_request.observed` | PR node id, head sha, state, merged, `updated_at` |
+| `pull_request.labeled` / `.unlabeled` | PR node id, label node name, `updated_at` |
 | other `pull_request.*` | PR node id, `updated_at` |
 | `pull_request_review.submitted`, `.dismissed` | review node id |
 | `*_comment.created` | comment node id |
@@ -382,7 +402,7 @@ first producer.
    counted. It is never guessed or dropped. An action that is known but
    carries no modelled fact is listed under the event's `ignored` key in
    `mappings/github.json` and settles `ignored` with its reason (aegis-ov41:
-   `pull_request` labeled/unlabeled/enqueued/dequeued/auto_merge_enabled/
+   `pull_request` enqueued/dequeued/auto_merge_enabled/
    auto_merge_disabled, no label, merge-queue or auto-merge setting shape; `release.created`, whose fact is `published`).
 6. **Receiver down.** GitHub marks the delivery failed and does not retry
    automatically. The poller's next cycle covers the gap from the Events API,

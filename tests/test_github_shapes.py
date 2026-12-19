@@ -104,6 +104,13 @@ class GitHubShapes(unittest.TestCase):
         self.assert_one_violation(activity(aegis__githubEventKind='"check_suite.completed"'),
                                   'OR', None)
 
+    def test_branch_and_label_constraints(self):
+        branch = 'aegis:branch a aegis:GitHubBranch ; aegis:inGitHubRepository aegis:github.R_repo ; aegis:githubRef "refs/heads/main" .'
+        label = 'aegis:label a aegis:GitHubLabel ; aegis:inGitHubRepository aegis:github.R_repo ; aegis:githubName "review" .'
+        self.assertTrue(self.valid(CONTEXT + branch + "\n" + label))
+        self.assert_one_violation(CONTEXT + branch.replace("heads", "tags"), "Pattern", "githubRef")
+        self.assert_one_violation(CONTEXT + label.replace(' ; aegis:githubName "review"', ''), "MinCount", "githubName")
+
     def test_example_data_set_is_valid(self):
         out = self.report(EXAMPLE.read_text(), prefix=False)
         self.assertTrue(out.lstrip().startswith("valid"), out)
