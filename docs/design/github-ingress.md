@@ -256,9 +256,15 @@ filter, so the receiver narrows what it accepts itself:
 - Order of checks: rejected-request rate limit, path, source ranges (when
   set), header count (at most 64,
   431), `Content-Length` (required, 411; at most `--max-body`, 413, unread),
-  HMAC over the raw body (401), event and delivery headers, an event allowlist
-  (the mapped events plus `ping`, else 400), `application/json` (415), and only
-  then the JSON parse.
+  HMAC over the raw body (401), event and delivery header syntax (400),
+  optional explicit event allowlist, `application/json` (415), then JSON.
+  By default, signed unknown events for watched repositories enter the spool
+  for quarantine. The receiver and drain share the ignored-action classifier.
+  The receiver acknowledges matches with 202 before either inbox can fill,
+  stores no delivery or recruitment row and increments
+  `camayoc_github_ingress_events_total` with `event`, `action` and
+  `outcome="ignored_at_receive"`. Only the in-memory body replay check remains
+  for these deliveries.
 - A validly signed delivery whose id is already in the spool is a replay. It
   gets 409 and is not spooled again. The same signed body under a fresh
   delivery id (a captured body) also gets 409 (`replay_body`), from a bounded,
@@ -611,23 +617,28 @@ deliveries are not reconstructed, and deploying this source never replays rows.
 ### Bounded drain passes and pending-state coalescing (aegis-7ah)
 
 `drain`, integrated `serve`, and `poll` accept `--batch-limit` (default 50,
-range 1 through 10000). This limits due deliveries examined per pass; it does
-not promise a wall-clock duration or increase concurrent writes.
+range 1 through 10000). This bounds the due batch selected for writing.
+When that batch contains CI runs, the drain also streams the due, unattempted
+check and workflow runs across the spool before writing. It marks older
+deliveries `superseded` and keeps the original order for the remaining writes.
 
-Before writing, a pass may mark an unattempted pending workflow/check state
-`superseded` if a strictly newer validated event in that same bounded batch
-has the same repository, event type, node, name, URL, head SHA and explicit
-positive run attempt. The original row and redacted body remain unchanged;
-its reason names the retained replacement delivery. Terminal states always
-remain queued. Equal/missing timestamps, missing check attempts, retries
-(possibly already applied), hydration, foreign repositories and unrelated
-kinds are never coalesced. Events outside the batch are not searched.
+Each event type groups by repository and head SHA, then check name or
+workflow ID. Older redacted workflow rows without IDs group by workflow name
+only among themselves. A strictly newer validated event can replace even a
+completed result that is still queued. Equal or missing event times, retries,
+hydration, foreign repositories and already settled rows stay untouched.
+The transaction checks that both deliveries are still pending and unattempted.
+The reason names the replacement. Superseded rows retain their redacted
+bodies indefinitely, so monitor disk usage. The separate recruitment inbox
+is unchanged by coalescing. Run one drain writer per spool.
 
-This supports one drain writer with a concurrently appending receiver, not
-multiple drain processes. Settlement is transactional and rechecks pending
-state/attempts. A failed terminal write remains retryable across restart.
-Normal investigation retention still applies; coalescing itself deletes no
-rows and does not rewrite the independent recruitment inbox.
+To measure a consistent copy without changing it, run the following with the
+same repository filters as the drain. The result counts pending rows and
+those eligible for supersession across the snapshot.
+
+```sh
+python3 scripts/github_ingress.py drain --preview-coalescing --spool COPY.db --actor preview
+```
 
 ### Batched writes: measured throughput
 
