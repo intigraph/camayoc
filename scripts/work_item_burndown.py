@@ -115,7 +115,8 @@ def state(scope, subject, row):
         priority = int(priority)
     if isinstance(version, str) and re.fullmatch(r'[1-9][0-9]*', version):
         version = int(version)
-    if status not in (native.STATES | {'hooked', 'tombstone'}) or type(priority) is not int or not 0 <= priority <= 4 or integer(version) < 1:
+    # An uncounted nonterminal state must never look like an exit from scope.
+    if status not in (ACTIVE | {'closed', 'tombstone'}) or type(priority) is not int or not 0 <= priority <= 4 or integer(version) < 1:
         raise Unknown('invalid event state')
     owner = one(S + 'agent', True)
     if owner is not None:

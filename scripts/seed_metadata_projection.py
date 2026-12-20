@@ -23,10 +23,13 @@ def safe_iri(value):
 
 
 def description(record:nw.Record) -> str:
-    return json.dumps({'id':record.id,'title':record.title,'description':record.description,
-                     'labels':record.labels,'kind':record.kind,'native_action':record.action,
-                     'source_graph':record.graph,'source_version':record.version},
-                    ensure_ascii=False,sort_keys=True,separators=(',',':'))
+    metadata = {'id':record.id,'title':record.title,'description':record.description,
+                'labels':record.labels,'kind':record.kind,'native_action':record.action,
+                'source_graph':record.graph,'source_version':record.version}
+    # Preserve exact same-version readback for previously supported snapshots.
+    if record.status in nw.REVIEW_STATES:
+        metadata['status'] = record.status
+    return json.dumps(metadata,ensure_ascii=False,sort_keys=True,separators=(',',':'))
 
 
 def body(record:nw.Record,*,plane:str,actor:str):

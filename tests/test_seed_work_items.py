@@ -85,6 +85,16 @@ class NativeReader(unittest.TestCase):
         reader=nw.Reader(lambda *args:{'rows':rows()},nw.Board(GRAPH,'demo'))
         with self.assertRaises(nw.NativeUnknown):reader.get(ID)
 
+    def test_review_states_are_preserved_without_closure(self):
+        for status in ('in_review', 'awaiting_acceptance'):
+            with self.subTest(status=status):
+                reader,_ = self.read(rows(**{nw.SEEDS+'status':status}))
+                record = reader.get(ID)
+                self.assertEqual(record.status, status)
+                self.assertEqual(record.tracker_record()['status'], status)
+                with self.assertRaises(nw.NativeUnknown):
+                    record.closure_record()
+
     def test_status_conflict_and_unknown_refuse(self):
         for status in ('unknown','closed,open',None):
             reader,_=self.read(rows(**{nw.SEEDS+'status':status}))
