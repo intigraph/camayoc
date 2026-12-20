@@ -28,6 +28,7 @@ import tempfile
 import threading
 import urllib.error
 import unittest
+from unittest.mock import patch
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
@@ -421,10 +422,37 @@ class PendingCoalescingTests(unittest.TestCase):
                 spool.add("old", "check_run", old, now=0)
                 spool.add("new", "check_run", new, now=1)
                 result = gi.drain_once(spool, actor="t", writer=Collect(), now=2, batch_limit=1)
-                self.assertEqual({"written": 1} if change else {"superseded": 1}, result)
-                self.assertEqual("new", spool.due(2)[0][0])
+                self.assertEqual({"written": 1} if change else {"superseded": 1, "written": 1}, result)
+                self.assertEqual(["new"] if change else [], [row[0] for row in spool.due(2)])
                 spool.purge(14, 100 * 86400)
                 self.assertEqual(int(not change), spool.counts().get("superseded", 0))
+
+    def test_refill_preserves_due_retry_order_and_limit(self):
+        spool = gi.Spool(":memory:")
+        for i in range(50):
+            spool.add(f"old-{i}", "workflow_run", self.run_payload(), now=i)
+        for i in range(50):
+            spool.add(f"retry-{i:02}", "ping", {}, now=51)
+        spool.conn.execute("UPDATE deliveries SET attempts=1 WHERE event='ping'")
+        spool.conn.execute("UPDATE deliveries SET next_at=200 WHERE id='retry-00'")
+        spool.add("winner", "workflow_run", self.run_payload(terminal=True,
+                  stamp="2026-11-01T02:00:00Z"), now=52)
+        spool.add("tail", "ping", {}, now=53)
+        self.assertEqual({"superseded": 50, "ignored": 49, "written": 1},
+                         gi.drain_once(spool, actor="t", writer=Collect(), now=100))
+        self.assertEqual(["retry-00", "tail"], [row[0] for row in spool.due(200)])
+
+    def test_run_scan_bounds_and_expiry_leave_unproven_rows_intact(self):
+        for expire in (False, True):
+            spool = gi.Spool(":memory:")
+            for i in range(3):
+                spool.add(str(i), "workflow_run", self.run_payload(
+                    stamp=f"2026-11-01T0{i+1}:00:00Z"), now=i)
+            with patch.object(gi, "RUN_SCAN_LIMIT", 3 if expire else 1), \
+                    patch.object(gi.time, "monotonic", side_effect=[0, 0, 0, 2]):
+                result = gi.drain_once(spool, actor="t", writer=Collect(), now=3, batch_limit=1)
+            self.assertEqual({"written": 1}, result)
+            self.assertEqual(["1", "2"], [row[0] for row in spool.due(3)])
 
     def test_workflow_preview_is_read_only_and_matches_drain(self):
         for legacy in (True, False):

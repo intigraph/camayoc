@@ -81,6 +81,8 @@ MAPPING_FILE = ROOT / "mappings" / "github.json"
 GRAPH_NAME = "github"
 RETAIN_DAYS = 14  # minimum settled evidence window (aegis-ov41 / aegis-i76h)
 BODY_REPLAY_TTL = 2 * 86400  # independent bounded in-memory replay cache
+RUN_SCAN_LIMIT = 500
+RUN_SCAN_SECONDS = 1.0
 MAX_PENDING = 10000  # above this the receiver answers 503 instead of filling the disk
 MAX_PENDING_CEILING = 100000  # bound for serve --max-pending (~4 GB of spool)
 GROUP = "github"
@@ -609,6 +611,8 @@ CREATE TABLE IF NOT EXISTS deliveries (
   received_at REAL NOT NULL, state TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
   next_at REAL NOT NULL DEFAULT 0, activity TEXT, reason TEXT);
 CREATE INDEX IF NOT EXISTS deliveries_due ON deliveries (state, next_at);
+CREATE INDEX IF NOT EXISTS deliveries_run_order ON deliveries (received_at, id)
+  WHERE state='pending' AND attempts=0 AND event IN ('workflow_run','check_run');
 -- Retention purge runs every drain pass; without this index it scanned the
 -- whole table, bodies included, each time. Existing spools build it on open.
 CREATE INDEX IF NOT EXISTS deliveries_received ON deliveries (received_at);
@@ -823,13 +827,17 @@ class Spool:
                 f"WHERE state='pending' AND next_at<=?{event_filter} ORDER BY received_at, id LIMIT ?",
                 (now, *(events or ()), limit)).fetchall()
 
-    def pending_runs(self, now: float):
+    def pending_runs(self, now: float, limit: int):
         """Stream a single snapshot without holding the receiver lock during mapping."""
         with self.lock:
+            # Bound the ordered index walk even if many rows are not due.
+            # Full-spool preview also works on older read-only databases.
+            index = "INDEXED BY deliveries_run_order" if limit >= 0 else ""
             cursor = self.conn.execute(
-                "SELECT id,event,body,occurred_at FROM deliveries "
-                "WHERE state='pending' AND attempts=0 AND next_at<=? "
-                "AND event IN ('workflow_run','check_run')", (now,))
+                "SELECT id,event,body,occurred_at FROM ("
+                f"SELECT id,event,body,occurred_at,next_at FROM deliveries {index} "
+                "WHERE state='pending' AND attempts=0 AND event IN ('workflow_run','check_run') "
+                "ORDER BY received_at,id LIMIT ?) WHERE next_at<=?", (limit, now))
         try:
             while True:
                 with self.lock:
@@ -842,11 +850,15 @@ class Spool:
                 cursor.close()
 
     def supersession_plan(self, now: float, *, actor: str, repos: set[str] | None,
-                          mapping: dict, mapping_sha: str) -> dict[str, str]:
+                          mapping: dict, mapping_sha: str, bounded: bool = False) -> dict[str, str]:
         """Find strictly older unattempted deliveries, including across batch boundaries."""
         candidates = []
         latest = {}
-        for delivery, event, raw, occurred_at in self.pending_runs(now):
+        deadline = time.monotonic() + RUN_SCAN_SECONDS if bounded else None
+        for delivery, event, raw, occurred_at in self.pending_runs(now, RUN_SCAN_LIMIT if bounded else -1):
+            # Never choose a winner from a timing-dependent partial window.
+            if deadline is not None and time.monotonic() >= deadline:
+                return {}
             try:
                 payload = json.loads(raw)
                 repo = payload["repository"]
@@ -875,6 +887,18 @@ class Spool:
                 continue
         return {delivery: latest[identity][1] for delivery, identity, when in candidates
                 if latest[identity][0] > when}
+
+    def select_due(self, now, limit, *, actor, repos, mapping, mapping_sha):
+        events = ("ping", *mapping["events"])
+        rows = self.due(now, limit, events=events)
+        # Keep the existing trigger. Only a committed supersession can
+        # open slots, and the ordered query then includes due retries too.
+        if not any(event in ("check_run", "workflow_run") for _, event, *_ in rows):
+            return rows, 0
+        plan = self.supersession_plan(now, actor=actor, repos=repos, mapping=mapping,
+                                      mapping_sha=mapping_sha, bounded=True)
+        changed = self.coalesce_pending(plan)
+        return self.due(now, limit, events=events), len(changed)
 
     def coalesce_pending(self, replacements: dict[str, str]) -> set[str]:
         if not replacements:
@@ -1332,16 +1356,11 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
             for entry in prepared:
                 settle(entry)
 
-    rows = spool.due(now, batch_limit, events=("ping", *mapping["events"]))
-    superseded = set()
-    if any(event in ("check_run", "workflow_run") for _, event, *_ in rows):
-        plan = spool.supersession_plan(now, actor=actor, repos=repos, mapping=mapping, mapping_sha=sha)
-        superseded = spool.coalesce_pending(plan)
+    rows, superseded = spool.select_due(now, batch_limit, actor=actor, repos=repos,
+                                        mapping=mapping, mapping_sha=sha)
     if superseded:
-        out["superseded"] = len(superseded)
+        out["superseded"] = superseded
     for delivery, event, raw, occurred_at, attempts in rows:
-        if delivery in superseded:
-            continue
         try:
             payload = json.loads(raw)
             full = ((payload.get("repository") or {}).get("full_name") if isinstance(payload, dict) else None)
