@@ -970,7 +970,7 @@ class StopTheBatchTests(unittest.TestCase):
 
     def test_reconcile_indeterminate_episode_before_retry(self):
         import planes
-        for outcome in ("present", "absent", "failure", "truncated", "partial", "conflict", "batch", "unlabel"):
+        for outcome in ("present", "absent", "failure", "truncated", "partial", "conflict", "batch", "unlabel", "existing"):
             with self.subTest(outcome=outcome):
                 count = 3 if outcome == "batch" else 1
                 spool = self.spool(0 if outcome == "unlabel" else count)
@@ -985,8 +985,10 @@ class StopTheBatchTests(unittest.TestCase):
                             raise sent_and_lost()
                     if path == "/update":
                         updates.append(body)
-                        return {"retracted": 1}
+                        return {"retracted": 1, "asserted": 1}
                     if path == "/query":
+                        if body["query"].startswith("ASK"):
+                            return {"result": outcome == "existing"}
                         reads.append(body["query"])
                         if outcome == "failure":
                             raise sent_and_lost()
@@ -1006,11 +1008,13 @@ class StopTheBatchTests(unittest.TestCase):
                     result = gi.drain_once(spool, actor="t", writer=gi.Writer(), now=100)
                     self.assertEqual(1, len(reads))
                     self.assertIn(f"GRAPH <{gi.graph_iri()}>", reads[0])
-                    self.assertIn(f"<{gi.base_namespace()}episode_{sends[0]['name'].replace(':', '_')}>", reads[0])
+                    self.assertIn(f"<{gi._base_ns()}episode_{sends[0]['name'].replace(':', '_')}>", reads[0])
                     self.assertIn("generatedAtTime", reads[0])
-                    self.assertIn(f"<{gi.base_namespace()}contentHash>", reads[0])
+                    self.assertIn(f"<{gi._base_ns()}contentHash>", reads[0])
                     self.assertEqual(2 if outcome == "absent" else 1, len(sends))
-                    self.assertEqual(int(outcome == "unlabel"), len(updates))
+                    self.assertEqual(int(outcome in ("unlabel", "existing")), len(updates))
+                    if outcome == "existing":
+                        self.assertFalse(any(n["type"] == "GitHubRepository" for n in sends[0]["nodes"]))
                     if outcome in ("failure", "truncated", "partial", "conflict"):
                         self.assertEqual({"retry": 1}, result)
                         self.assertEqual({"pending": 1}, spool.counts())
@@ -2461,6 +2465,56 @@ class SpoolPrivacyTests(unittest.TestCase):
 
 @requires_quipu_github_server
 class RepositoryReferenceHttpTests(unittest.TestCase):
+    def test_rename_replaces_only_changed_repository_fields(self):
+        import planes
+        from test_memory_write_safe_profiles import lab
+
+        with lab(base_ns=ONT, server=QUIPU_GITHUB_SERVER) as post:
+            self.assertEqual(200, post("/shapes", {"action": "load", "name": "github-test",
+                             "turtle": (ROOT / "shapes/github.shapes.ttl").read_text()})[0])
+            self.assertEqual(200, post("/graph/create", {"graph": GRAPH})[0])
+            writer = gi.Writer()
+            writer.ensured.add(GRAPH)
+            spool = gi.Spool(":memory:")
+
+            def send(path, body, *, client, form=False):
+                status, result = post(path, body, form=form)
+                self.assertEqual(200, status, result)
+                return result
+
+            def snapshot():
+                with sqlite3.connect(post.db_path) as db:
+                    return set(db.execute(
+                        "SELECT e.iri, a.iri, hex(f.v), f.tx FROM facts f "
+                        "JOIN terms e ON e.id=f.e JOIN terms a ON a.id=f.a WHERE f.valid_to IS NULL"))
+
+            first = delivery("issue_comment.created")["body"]
+            second = delivery("pull_request.opened")["body"]
+            name = "intigraph/renamed"
+            url = "https://github.com/" + name
+            second["repository"].update(full_name=name, html_url=url)
+            repo = ONT + gi.node_name(first["repository"]["node_id"])
+            with patch.object(planes, "_post", send), patch.dict(os.environ, QUIPU_BASE_NS=ONT):
+                spool.add("first", "issue_comment", first, now=0)
+                self.assertEqual({"written": 1}, gi.drain_once(spool, actor="tester", writer=writer, now=1))
+                before = snapshot()
+                spool.add("second", "pull_request", second, now=2)
+                self.assertEqual({"written": 1}, gi.drain_once(spool, actor="tester", writer=writer, now=3),
+                                 list(spool.conn.execute("SELECT reason FROM deliveries")))
+                after = snapshot()
+
+            changed = {ONT + "githubUrl", ONT + "githubFullName", "http://www.w3.org/2000/01/rdf-schema#comment"}
+            self.assertEqual({row for row in before if row[0] == repo and row[1] in changed}, before - after)
+            added = [row for row in after - before if row[0] == repo]
+            self.assertCountEqual(changed, [row[1] for row in added])
+            self.assertEqual(1, len({row[3] for row in added}))
+            status, result = post("/query", {"query": f"PREFIX a: <{ONT}> SELECT ?name ?url ?activity WHERE {{ "
+                                   f"GRAPH <{GRAPH}> {{ <{repo}> a:githubFullName ?name ; a:githubUrl ?url . "
+                                   f"?activity a a:GitHubActivity ; a:inGitHubRepository <{repo}> . }} }}"})
+            self.assertEqual(200, status, result)
+            self.assertEqual([(name, url)] * 2, [(r["name"], r["url"]) for r in result["rows"]])
+
+
     def test_label_removal_preserves_subjects_and_provenance(self):
         from test_memory_write_safe_profiles import lab
         with lab(base_ns=ONT, server=QUIPU_GITHUB_SERVER) as post:
@@ -2586,9 +2640,9 @@ class QuipuRoundTripTests(unittest.TestCase):
 
     def test_episode_hash_matches_store(self):
         for body in self.bodies:
-            iri = gi.base_namespace() + "episode_" + body["name"].replace(":", "_")
+            iri = gi._base_ns() + "episode_" + body["name"].replace(":", "_")
             out = self.read(f"SELECT ?hash WHERE {{ GRAPH <{GRAPH}> {{ "
-                            f"<{iri}> <{gi.base_namespace()}contentHash> ?hash }} }}")
+                            f"<{iri}> <{gi._base_ns()}contentHash> ?hash }} }}")
             self.assertIn(gi.episode_content_hash(body), out)
 
     def test_exported_window_conforms_to_the_shapes(self):
