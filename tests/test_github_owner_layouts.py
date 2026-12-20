@@ -1,5 +1,9 @@
 """Synthetic offline owner comparisons."""
 
+from contextlib import closing
+from datetime import date
+import hashlib
+import sqlite3
 import json
 import os
 from pathlib import Path
@@ -113,3 +117,36 @@ class LayoutTests(unittest.TestCase):
             refused = run()
             self.assertEqual((refused.returncode, refused.stdout), (2, b""))
             self.assertIn(b"duplicate", refused.stderr)
+
+    def test_census_outputs_with_authorized_rename(self):
+        from scripts import github_graph_census
+
+        with patch.object(sys, "path", [str(Path(tool.__file__).parent), *sys.path]):
+            import github_spool_census
+
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, HOME=home):
+            snapshot = Path(home) / "graph.nq"
+            snapshot.write_text("".join(
+                f"<urn:s{i}> <urn:inGitHubRepository> <urn:{i}> <urn:g> .\n" for i in "ABC"))
+            graph = github_graph_census.census(snapshot, "urn:g", "urn:", 3)
+            path = Path(home) / "spool.db"
+            watches = {"org/old": "A", "org/new": "A", "org/b": "B", "org/c": "C"}
+            with closing(sqlite3.connect(path)) as db:
+                db.executescript(github_spool_census.SCHEMA)
+                for i, name in enumerate(["org/old", "org/new"]):
+                    body = json.dumps({"repository": {"full_name": name, "node_id": "A"}}).encode()
+                    db.execute("INSERT INTO deliveries(id,received_at,body,event,occurred_at) "
+                               "VALUES(?,?,?,'push','2025-01-01T00:00:00Z')",
+                               (f"{i:08d}", 1735689600 + 3600 * i, body))
+                db.commit()
+            start, end = "2025-01-01", "2025-01-02"
+            coverage = dict(history_complete=True, intervals=[[start, end]],
+                            sha256=[hashlib.sha256(path.read_bytes()).hexdigest()])
+            spool = github_spool_census.census([path], dict(watches=watches, coverage=coverage),
+                                               date.fromisoformat(start), date.fromisoformat(end))
+            scope = dict(verified=True, graph="urn:g", quads=3, start=start, end=end,
+                         repositories={f"urn:{i}": i for i in "ABC"}, hot=["A", "B"],
+                         first_receipts={start: 2})
+            owner = tool.compare(graph, spool, scope)["layouts"]["C"]["owners"][0]
+            self.assertEqual(owner["daily"][start], dict(first_receipts=2, peak_hourly_lower=1,
+                                                         peak_hourly_upper=1))
