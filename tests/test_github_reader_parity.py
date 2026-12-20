@@ -13,14 +13,12 @@ except ModuleNotFoundError as exc:
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import github_reader_parity as parity
-import planes
 
 
 class ReaderParityTests(unittest.TestCase):
     def setUp(self):
-        namespace = patch.object(planes, "PLANE_NS", "https://example.org/plane/")
-        namespace.start()
-        self.addCleanup(namespace.stop)
+        # Resolve the same module as graph_iri's deferred import after discovery.
+        self.enterContext(patch("planes.PLANE_NS", "https://example.org/plane/"))
         self.inputs = parity.evidence()
         self.manifest = parity.dataset.build(*self.inputs)
         self.graphs = parity.members(self.manifest)
