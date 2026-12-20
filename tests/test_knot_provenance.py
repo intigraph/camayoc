@@ -133,6 +133,8 @@ class KnotWriteInventoryTests(unittest.TestCase):
                    "links and the exact batch; it has no HTTP client and writes no graph data",
                    "produce_infrastructure.py": "serializes only local offline fixtures; "
                    "no HTTP client, source fetch or ingress transport",
+                   "github_graph_census.py": "reads episode ownership from an offline export; "
+                   "no network transport or graph writes",
                    "directive_edges.py": "anchors a Directive's grace window on "
                    "its capture episode (aegis-q9m5mp.47); writes only governedBy, "
                    "trackedBy and inferredAt",
