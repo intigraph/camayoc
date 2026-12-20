@@ -14,6 +14,7 @@ from pyoxigraph import BlankNode, NamedNode, RdfFormat, parse
 TYPE = NamedNode("http://www.w3.org/1999/02/22-rdf-syntax-ns#type")
 GENERATED = NamedNode("http://www.w3.org/ns/prov#wasGeneratedBy")
 DERIVED = NamedNode("http://www.w3.org/ns/prov#wasDerivedFrom")
+MAX_REPOSITORIES = 10000
 MAX_LINE = 8 * 1024 * 1024
 
 
@@ -26,7 +27,7 @@ def ingest(db, stream, graph, membership, repository):
         if len(line) > MAX_LINE:
             raise ValueError(f"oversized line {number}")
         try:
-            for q in parse(line, RdfFormat.N_QUADS, rename_blank_nodes=False):
+            for q in parse(line.decode("utf-8"), RdfFormat.N_QUADS, rename_blank_nodes=False):
                 if q.graph_name != graph:
                     continue
                 if q.predicate == membership and not isinstance(q.object, NamedNode):
@@ -38,7 +39,7 @@ def ingest(db, stream, graph, membership, repository):
                 db.execute("INSERT OR IGNORE INTO facts VALUES (?,?,?)",
                            (str(q.subject), str(q.predicate), str(q.object)))
                 records += 1
-        except SyntaxError:
+        except (UnicodeDecodeError, SyntaxError):
             raise ValueError(f"invalid N-Quads at line {number}") from None
     return records
 
@@ -107,6 +108,8 @@ def census(path, graph, namespace, expected):
             elif repo is None:
                 ambiguous = count
             else:
+                if len(repositories) >= MAX_REPOSITORIES:
+                    raise ValueError("repository report exceeds census bound")
                 assigned += count
                 repositories[repo[1:-1]] = dict(quads=count, foreign_references=foreign)
         reconciled = assigned + ambiguous + unassigned == total == expected

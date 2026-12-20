@@ -80,7 +80,7 @@ class CensusTests(unittest.TestCase):
         self.assertFalse(self.run_tool("", 0, 1)["qualified"])
 
     def test_malformed_tail_never_emits_totals(self):
-        for tail in (b"<urn:broken>", b"\xff", quad("<urn:o>", MEMBER, '"bad"').encode(),
+        for tail in (b"<urn:broken>", b"#\xff", b"\xff", quad("<urn:o>", MEMBER, '"bad"').encode(),
                      b'<urn:s> <urn:p> "bad\\q" <urn:other> .'):
             with self.subTest(tail=tail):
                 self.run_tool(BASE.encode() + tail, 1, 2)
