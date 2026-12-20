@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 try:
     import tomllib
 except ModuleNotFoundError:  # Python 3.10
@@ -24,6 +25,15 @@ ENV_DECLARATIONS = 'CAMAYOC_INTERFACE_DECLARATIONS'
 RESERVED = ('record', 'recall', 'grant')
 
 
+class DeclarationError(ValueError):
+    """A declaration was refused while building the interface catalog or parser."""
+
+    def report(self) -> int:
+        message = ''.join(c if c.isprintable() else '?' for c in str(self))
+        print(f'camayoc: {message}', file=sys.stderr)
+        return 1
+
+
 def tool_name(command_name):
     return command_name.replace('.', '_').replace('-', '_')
 
@@ -39,12 +49,12 @@ def declarations_dir():
         if value is None:
             return None
         if not isinstance(value, str) or not value:
-            raise ValueError(f'declarations in {config} must be a path string')
+            raise DeclarationError(f'declarations in {config} must be a path string')
     folder = Path(value).expanduser()
     if not folder.is_absolute():
-        raise ValueError('host-local interface declarations path must be absolute')
+        raise DeclarationError(f'host-local interface declarations path must be absolute: {value!r}')
     if not folder.is_dir():
-        raise ValueError(f'host-local interface declarations not found: {folder}')
+        raise DeclarationError(f'host-local interface declarations not found: {folder}')
     return folder
 
 
@@ -53,18 +63,18 @@ def read(folder):
     domains = json.loads((folder / 'interfaces.json').read_text())
     tools = json.loads((folder / 'interface-mcp-tools.json').read_text())['tools']
     if not isinstance(domains, dict) or not isinstance(tools, list):
-        raise ValueError(f'malformed interface declarations in {folder}')
+        raise DeclarationError(f'malformed interface declarations in {folder}')
     expected = []
     for name, domain in domains.items():
         if (not re.fullmatch('[a-z][a-z0-9]*', name) or not isinstance(domain, dict)
                 or domain.get('name') != name):
-            raise ValueError(f'invalid interface domain {name!r}')
+            raise DeclarationError(f'invalid interface domain {name!r}')
         for command in domain['commands']:
             if not re.fullmatch(name + r'\.[a-z][a-z0-9-]*', command['name']):
-                raise ValueError(f'invalid interface command name {command["name"]!r}')
+                raise DeclarationError(f'invalid interface command name {command["name"]!r}')
             expected.append(tool_name(command['name']))
     if expected != [t.get('name') for t in tools] or len(expected) != len(set(expected)):
-        raise ValueError(f'interface tools do not match declarations in {folder}')
+        raise DeclarationError(f'interface tools do not match declarations in {folder}')
     return domains, tools
 
 
@@ -78,9 +88,10 @@ def catalog():
         base = {t['name'] for t in json.loads((DATA / 'mcp-tools.json').read_text())['tools']}
         for name in local:
             if name in domains or name in RESERVED:
-                raise ValueError(f'host-local interface {name!r} duplicates a packaged or built-in name')
-        if base & {t['name'] for t in local_tools}:
-            raise ValueError('host-local interface tool duplicates a built-in MCP tool')
+                raise DeclarationError(f'host-local interface {name!r} duplicates a packaged or built-in name')
+        for tool in local_tools:
+            if tool['name'] in base:
+                raise DeclarationError(f"host-local interface tool {tool['name']!r} duplicates a built-in MCP tool")
         domains.update(local)
         tools = tools + local_tools
         sources.update(dict.fromkeys(local, folder))
@@ -107,7 +118,7 @@ def enabled():
 def add_parsers(sub):
     for name, domain in definitions().items():
         if name in sub.choices:
-            raise ValueError(f'interface {name!r} conflicts with a built-in command')
+            raise DeclarationError(f'interface {name!r} conflicts with a built-in command')
         verbs = sub.add_parser(name, help=f'{name}: declared interface commands').add_subparsers(dest='interface_verb', required=True)
         for command in domain['commands']:
             from . import grant
