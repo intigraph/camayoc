@@ -183,6 +183,14 @@ def _emit(out: memory.Outcome, as_json: bool) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from . import interfaces
+    try:
+        return _main(argv)
+    except interfaces.DeclarationError as exc:
+        return exc.report()
+
+
+def _main(argv: list[str] | None) -> int:
     ap = build_parser()
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "recall" and len(argv) > 1:

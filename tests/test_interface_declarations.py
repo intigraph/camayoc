@@ -112,6 +112,56 @@ class HostLocalDeclarations(unittest.TestCase):
         self.assertEqual(0, result.code, result.lines)
         self.assertEqual(out.getvalue().strip(), '\n'.join(result.lines))
 
+    def run_entry(self, folder, arg):
+        env = {'HOME': str(self.home), interfaces.ENV_DECLARATIONS: str(folder),
+               'QUIPU_SERVER': 'https://example.invalid'}
+        return subprocess.run([sys.executable, '-m', 'camayoc_cli', arg], cwd=ROOT,
+                              env=env, input='{"id":1,"method":"tools/list"}\n',
+                              capture_output=True, text=True, timeout=15)
+
+    def test_startup_refusals(self):
+        folder = self.home / 'declarations'
+        folder.mkdir()
+        for name, reason in [('brief', 'duplicates'), ('mcp', 'built-in command'),
+                             ('record', 'duplicates'), ('recall', 'duplicates'),
+                             ('relative', 'must be absolute')]:
+            (folder / 'interfaces.json').write_text(json.dumps(
+                {name: {'name': name, 'commands': [{'name': name + '.decision'}]}}))
+            (folder / 'interface-mcp-tools.json').write_text(json.dumps(
+                {'tools': [{'name': name + '_decision'}]}))
+            path = 'relative/dir\n\x1b[31m' if name == 'relative' else folder
+            for arg in ('--help', 'mcp'):
+                with self.subTest(name=name, arg=arg):
+                    run = self.run_entry(path, arg)
+                    self.assertEqual(1, run.returncode, run.stderr)
+                    self.assertEqual('', run.stdout)
+                    self.assertNotIn('Traceback', run.stderr)
+                    self.assertNotIn('\x1b', run.stderr)
+                    self.assertEqual(1, len(run.stderr.splitlines()), run.stderr)
+                    self.assertIn(name, run.stderr)
+                    self.assertIn(reason, run.stderr)
+
+    def test_valid_startup(self):
+        help_run = self.run_entry(self.declarations, '--help')
+        self.assertEqual(0, help_run.returncode, help_run.stderr)
+        self.assertIn('sample', help_run.stdout)
+        server = self.run_entry(self.declarations, 'mcp')
+        self.assertEqual(0, server.returncode, server.stderr)
+        tools = json.loads(server.stdout)['result']['tools']
+        self.assertIn('sample_list', {t['name'] for t in tools})
+
+    def test_mcp_declaration_error_during_tools_list(self):
+        output, errors = io.StringIO(), io.StringIO()
+        with patch.dict(os.environ, {'QUIPU_SERVER': 'https://example.invalid',
+                                     interfaces.ENV_DECLARATIONS: 'relative/dir'}, clear=True), \
+                contextlib.redirect_stderr(errors):
+            code = mcp.serve(io.StringIO('{"id":1,"method":"tools/list"}\n'), output)
+        self.assertEqual(1, code)
+        self.assertEqual('', output.getvalue())
+        self.assertNotIn('Traceback', errors.getvalue())
+        self.assertEqual(1, len(errors.getvalue().splitlines()))
+        self.assertIn('must be absolute', errors.getvalue())
+
     def test_bad_configuration_refused(self):
         for value, message in (('relative/dir', 'absolute'), (str(self.home / 'missing'), 'not found')):
             with self.subTest(value=value):

@@ -138,10 +138,12 @@ def _serve(stdin=None, stdout=None) -> int:
 
 
 def serve(stdin=None, stdout=None, data_dir=None) -> int:
-    from . import local_store
+    from . import interfaces, local_store
     try:
         with local_store.session(data_dir):
             return _serve(stdin, stdout)
+    except interfaces.DeclarationError as exc:
+        return exc.report()
     except (quipu.QuipuError, OSError, ValueError) as exc:
         print(f"camayoc: local memory unavailable: {exc}", file=sys.stderr)
         return 3
