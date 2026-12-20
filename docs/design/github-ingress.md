@@ -234,8 +234,14 @@ the pattern of bobbin's `webhook-index.py`:
   `planes._post("/episode")`. Before its first write it registers and labels
   the `github` graph, both or neither. An unlabel also requires the edge
   removal described in §2 before the entry can be marked `written`. A failed post
-  stays pending with exponential backoff. A response that never arrives is
-  safe to resend, because the episode is byte-identical (§3). An unrecognized action on a
+  stays pending with exponential backoff. When the outcome of a sent
+  `/episode` request is uncertain, the spool retains the episode name and
+  Quipu content hash in the retry reason. Before resending, the drain reads
+  that episode in the GitHub operational graph. A `prov:generatedAtTime`
+  and matching `aegis:contentHash` confirm the write, so the drain skips
+  the POST and completes any outstanding label removal. An empty result
+  permits a retry. A failed, incomplete or conflicting read leaves the
+  delivery pending with an `UNKNOWN` reason. An unrecognized action on a
   mapped event is marked `quarantined` with its reason, never
   dropped. The receiver's metrics report it, and it never blocks the queue.
 
@@ -649,8 +655,10 @@ python3 scripts/github_ingress.py drain --preview-coalescing --spool COPY.db --a
 Since #349 the `Writer` advertises `batch = True`, so one drain pass merges
 up to `--batch-limit` compatible deliveries into one `/episode` write.
 Settlement stays per delivery. A refused batch is split in half until the
-refused delivery is isolated, and only that delivery is quarantined. An
-indeterminate failure retries every delivery in the batch. Deliveries with
+refused delivery is isolated, and only that delivery is quarantined. After
+an indeterminate write, each delivery retains the original batch identity
+even if the next pass uses smaller batches. Deliveries in the same pass
+share the result of a successful lookup for that batch. Deliveries with
 conflicting node representations, or with the same activity key, go in
 separate writes.
 
