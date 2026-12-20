@@ -4508,8 +4508,14 @@ kept.</p>
 <code>planes._post("/episode")</code>. Before its first write it registers and labels
 the <code>github</code> graph, both or neither. An unlabel also requires the edge
 removal described in §2 before the entry can be marked <code>written</code>. A failed post
-stays pending with exponential backoff. A response that never arrives is
-safe to resend, because the episode is byte-identical (§3). An unrecognized action on a
+stays pending with exponential backoff. When the outcome of a sent
+<code>/episode</code> request is uncertain, the spool retains the episode name and
+Quipu content hash in the retry reason. Before resending, the drain reads
+that episode in the GitHub operational graph. A <code>prov:generatedAtTime</code>
+and matching <code>aegis:contentHash</code> confirm the write, so the drain skips
+the POST and completes any outstanding label removal. An empty result
+permits a retry. A failed, incomplete or conflicting read leaves the
+delivery pending with an <code>UNKNOWN</code> reason. An unrecognized action on a
 mapped event is marked <code>quarantined</code> with its reason, never
 dropped. The receiver's metrics report it, and it never blocks the queue.</p>
 </li>
@@ -4920,8 +4926,10 @@ those eligible for supersession across the snapshot.</p>
 <p>Since #349 the <code>Writer</code> advertises <code>batch = True</code>, so one drain pass merges
 up to <code>--batch-limit</code> compatible deliveries into one <code>/episode</code> write.
 Settlement stays per delivery. A refused batch is split in half until the
-refused delivery is isolated, and only that delivery is quarantined. An
-indeterminate failure retries every delivery in the batch. Deliveries with
+refused delivery is isolated, and only that delivery is quarantined. After
+an indeterminate write, each delivery retains the original batch identity
+even if the next pass uses smaller batches. Deliveries in the same pass
+share the result of a successful lookup for that batch. Deliveries with
 conflicting node representations, or with the same activity key, go in
 separate writes.</p>
 <p>The deliveries per write adapt to the store. The Quipu client gives up
