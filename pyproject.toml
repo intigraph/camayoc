@@ -29,6 +29,7 @@ camayoc_cli = ["data/*.json", "data/*.ttl", "primer.md"]
 review = [
     "boto3>=1.43.111",
     "cryptography>=50.0.2",
+    "pyoxigraph>=0.5.14",
     "pyshacl>=0.40.1",
     "pytest>=9.1.1",
     "pyyaml>=6.0.3",
