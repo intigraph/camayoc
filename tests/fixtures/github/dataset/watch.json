@@ -1,0 +1,43 @@
+{
+  "complete": true,
+  "generation": 4,
+  "catalog_revision": 7,
+  "watches": [
+    {
+      "repository": {
+        "node_id": "R_1",
+        "full_name": "demo/repo0"
+      },
+      "authorization": {
+        "node_id": "R_1",
+        "full_name": "demo/repo0",
+        "authorized": true,
+        "generation": 4
+      }
+    },
+    {
+      "repository": {
+        "node_id": "+/=\u00e9",
+        "full_name": "demo/repo1"
+      },
+      "authorization": {
+        "node_id": "+/=\u00e9",
+        "full_name": "demo/repo1",
+        "authorized": true,
+        "generation": 4
+      }
+    },
+    {
+      "repository": {
+        "node_id": "R_3",
+        "full_name": "demo/repo2"
+      },
+      "authorization": {
+        "node_id": "R_3",
+        "full_name": "demo/repo2",
+        "authorized": true,
+        "generation": 4
+      }
+    }
+  ]
+}

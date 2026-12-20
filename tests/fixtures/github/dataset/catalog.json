@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "revision": 7,
+  "legacy_store_id": "store-legacy",
+  "max_graphs": 4,
+  "budget": {
+    "max_owners": 2,
+    "queued_per_owner": 1,
+    "readers_per_owner": 2,
+    "max_queued": 2,
+    "max_connections": 8
+  },
+  "sets": [
+    {
+      "owner": {
+        "graph": "https://example.org/operational/github/repo/Ul8x",
+        "file_id": "shared",
+        "store_id": "store-shared",
+        "log_epoch": "epoch-shared",
+        "generation": 2,
+        "policy": "policy-v1"
+      },
+      "graphs": [
+        "https://example.org/operational/github/repo/Ul8x",
+        "https://example.org/operational/github/repo/Ky89w6k"
+      ]
+    },
+    {
+      "owner": {
+        "graph": "https://example.org/operational/github/repo/Ul8z",
+        "file_id": "other",
+        "store_id": "store-other",
+        "log_epoch": "epoch-other",
+        "generation": 2,
+        "policy": "policy-v1"
+      },
+      "graphs": [
+        "https://example.org/operational/github/repo/Ul8z"
+      ]
+    }
+  ],
+  "legacy": {
+    "participant": {
+      "graph": "urn:quipu:graph:root",
+      "file_id": "legacy",
+      "store_id": "store-legacy",
+      "log_epoch": "epoch-legacy",
+      "generation": 2,
+      "policy": "policy-v1"
+    },
+    "graphs": [
+      "urn:quipu:graph:root"
+    ]
+  }
+}

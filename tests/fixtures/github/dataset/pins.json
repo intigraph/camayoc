@@ -1,0 +1,36 @@
+{
+  "catalog_revision": 7,
+  "snapshots": [
+    {
+      "owner": {
+        "graph": "https://example.org/operational/github/repo/Ul8x",
+        "file_id": "shared",
+        "store_id": "store-shared",
+        "log_epoch": "epoch-shared",
+        "generation": 2,
+        "policy": "policy-v1"
+      },
+      "graphs": [
+        "https://example.org/operational/github/repo/Ul8x",
+        "https://example.org/operational/github/repo/Ky89w6k"
+      ],
+      "available": true,
+      "tx": 19
+    },
+    {
+      "owner": {
+        "graph": "https://example.org/operational/github/repo/Ul8z",
+        "file_id": "other",
+        "store_id": "store-other",
+        "log_epoch": "epoch-other",
+        "generation": 2,
+        "policy": "policy-v1"
+      },
+      "graphs": [
+        "https://example.org/operational/github/repo/Ul8z"
+      ],
+      "available": true,
+      "tx": 20
+    }
+  ]
+}
