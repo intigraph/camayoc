@@ -50,7 +50,7 @@ class HostLocalDeclarations(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.home = Path(self.tmp.name)
-        env = {k: v for k, v in os.environ.items() if k != interfaces.ENV_DECLARATIONS}
+        env = {k: v for k, v in os.environ.items() if k not in (interfaces.ENV_DECLARATIONS, 'CAMAYOC_GRANT')}
         env['HOME'] = str(self.home)
         patcher = patch.dict(os.environ, env, clear=True)
         patcher.start()
