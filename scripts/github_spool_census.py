@@ -13,7 +13,7 @@ import re
 import sqlite3
 import stat
 
-from github_ingress import MAX_BODY, _DELIVERY
+from github_ingress import MAX_BODY, SCHEMA, _DELIVERY
 
 MAX_ROWS = 500_000
 MAX_BYTES = 8 << 30
@@ -107,12 +107,19 @@ def snapshot(path):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
+def delivery_columns(db):
+    return [row[1:3] for row in db.execute("PRAGMA table_info(deliveries)")]
+
+
 def rows(path):
     # Opening a normal Spool can initialize schema, change modes or create WAL sidecars.
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("PRAGMA query_only=ON")
         db.execute("PRAGMA temp_store=MEMORY")
+        with closing(sqlite3.connect(":memory:")) as schema:
+            schema.executescript(SCHEMA)
+            require(delivery_columns(db) == delivery_columns(schema))
         require(db.execute("PRAGMA quick_check(1)").fetchone() == ("ok",))
         require(db.execute("SELECT type FROM sqlite_master WHERE name='deliveries'").fetchone() == ("table",))
         # Bound values before materializing them in Python.
@@ -130,6 +137,8 @@ def census(paths, manifest, start, end):
     days = (end - start).days
     require(1 <= days <= 366 and 1 <= len(paths) <= 32)
     require(set(manifest) in ({"watches"}, {"watches", "coverage"}))
+    if "coverage" in manifest:
+        require(isinstance(manifest["coverage"], dict))
     watches = manifest["watches"]
     require(isinstance(watches, dict) and 0 < len(watches) <= 1000)
     require(all(valid_name(k) and valid_node(v) for k, v in watches.items()))
@@ -145,7 +154,11 @@ def census(paths, manifest, start, end):
         require(size <= MAX_BYTES)
         digest = hashlib.sha256()
         with path.open("rb") as stream:
-            for chunk in iter(lambda: stream.read(1 << 20), b""):
+            remaining = before[2]
+            while remaining:
+                chunk = stream.read(min(1 << 20, remaining))
+                require(chunk)
+                remaining -= len(chunk)
                 digest.update(chunk)
         hashes.append(digest.hexdigest())
         for key, stamp, body in rows(path):
@@ -187,6 +200,7 @@ def census(paths, manifest, start, end):
             counts = [hourly[node, hour + h] for h in range(24)]
             daily.append(dict(day=str(current), node_id=node, total=sum(counts), peak_hourly=max(counts)))
     return dict(status=status, retention_gaps=gaps, poll_records=polls,
+                history_complete=manifest.get("coverage", {}).get("history_complete"),
                 conflicting_ids=conflicts, unmapped_ids=unmapped, observed_daily=daily)
 
 

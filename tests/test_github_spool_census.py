@@ -83,7 +83,7 @@ class CensusTest(unittest.TestCase):
         self.copy(receipt("aaaaaaaa", START - .01), receipt("bbbbbbbb", END, "org/old"))
         self.attest()
         self.assertEqual(self.run_cli(0), {
-            "status": "COMPLETE", "retention_gaps": [], "poll_records": 1,
+            "status": "COMPLETE", "history_complete": True, "retention_gaps": [], "poll_records": 1,
             "conflicting_ids": 0, "unmapped_ids": 0,
             "observed_daily": [
                 {"day": "2025-01-02", "node_id": "A", "total": 3, "peak_hourly": 2},
@@ -110,6 +110,25 @@ class CensusTest(unittest.TestCase):
         self.manifest["coverage"]["history_complete"] = False
         self.assertEqual(self.run_cli(1)["status"], "UNKNOWN")
         self.manifest["coverage"]["sha256"] = []
+        self.run_cli(2)
+
+    def test_interior_gap_and_complete_empty_day(self):
+        self.copy()
+        self.attest()
+        self.assertEqual(self.run_cli(0)["observed_daily"][0]["total"], 0)
+        self.manifest["coverage"]["intervals"] = [
+            ["2025-01-02", "2025-01-03"], ["2025-01-04", "2025-01-05"]]
+        report = self.run_cli(1, "2025-01-05")
+        self.assertEqual(report["retention_gaps"], [["2025-01-03", "2025-01-04"]])
+        self.assertEqual(len(report["observed_daily"]), 6)
+
+    def test_partial_schema(self):
+        path = self.root / "partial.sqlite"
+        self.paths.append(path)
+        db = sqlite3.connect(path)
+        db.execute("CREATE TABLE deliveries(id TEXT, received_at REAL, body BLOB)")
+        db.close()
+        self.attest()
         self.run_cli(2)
 
     def test_sidecar_and_partial_copy(self):
