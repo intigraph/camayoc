@@ -968,7 +968,65 @@ class StopTheBatchTests(unittest.TestCase):
         self.assertEqual(7, len(store.sends))           # 6 deliveries + exactly 1 re-send
         self.assertEqual(6, len(store.committed))
 
-    def test_timeout_after_commit_resend_is_identical_and_never_repeated(self):
+    def test_reconcile_indeterminate_episode_before_retry(self):
+        import planes
+        for outcome in ("present", "absent", "failure", "truncated", "partial", "conflict", "batch", "unlabel", "existing"):
+            with self.subTest(outcome=outcome):
+                count = 3 if outcome == "batch" else 1
+                spool = self.spool(0 if outcome == "unlabel" else count)
+                if outcome == "unlabel":
+                    spool.add("remove", "pull_request", label_delivery("unlabeled"), now=1)
+                sends, reads, updates = [], [], []
+
+                def post(path, body, **kwargs):
+                    if path == "/episode":
+                        sends.append(body)
+                        if len(sends) == 1:
+                            raise sent_and_lost()
+                    if path == "/update":
+                        updates.append(body)
+                        return {"retracted": 1, "asserted": 1}
+                    if path == "/query":
+                        if body["query"].startswith("ASK"):
+                            return {"result": outcome == "existing"}
+                        reads.append(body["query"])
+                        if outcome == "failure":
+                            raise sent_and_lost()
+                        if outcome == "absent":
+                            return {"rows": []}
+                        if outcome == "truncated":
+                            return {"rows": [], "truncated": True}
+                        if outcome == "partial":
+                            return {"rows": [{"at": "2026-10-28T00:00:00Z"}]}
+                        digest = "other" if outcome == "conflict" else gi.episode_content_hash(sends[0])
+                        return {"rows": [{"at": "2026-10-28T00:00:00Z", "hash": digest}]}
+                    return {}
+
+                with patch.object(planes, "_post", post):
+                    self.assertEqual({"retry": count}, gi.drain_once(spool, actor="t", writer=gi.Writer(), now=10))
+                    self.assertEqual([], reads)
+                    result = gi.drain_once(spool, actor="t", writer=gi.Writer(), now=100)
+                    self.assertEqual(1, len(reads))
+                    self.assertIn(f"GRAPH <{gi.graph_iri()}>", reads[0])
+                    self.assertIn(f"<{gi._base_ns()}episode_{sends[0]['name'].replace(':', '_')}>", reads[0])
+                    self.assertIn("generatedAtTime", reads[0])
+                    self.assertIn(f"<{gi._base_ns()}contentHash>", reads[0])
+                    self.assertEqual(2 if outcome == "absent" else 1, len(sends))
+                    self.assertEqual(int(outcome in ("unlabel", "existing")), len(updates))
+                    if outcome == "existing":
+                        self.assertFalse(any(n["type"] == "GitHubRepository" for n in sends[0]["nodes"]))
+                    if outcome in ("failure", "truncated", "partial", "conflict"):
+                        self.assertEqual({"retry": 1}, result)
+                        self.assertEqual({"pending": 1}, spool.counts())
+                        self.assertIn("UNKNOWN", spool.conn.execute("SELECT reason FROM deliveries").fetchone()[0])
+                        gi.drain_once(spool, actor="t", writer=gi.Writer(), now=200)
+                        self.assertEqual(2, len(reads))
+                        self.assertEqual(1, len(sends))
+                    else:
+                        self.assertEqual({"written": count}, result)
+                        self.assertEqual(result, spool.counts())
+
+    def test_writer_without_readback_resends_identical_bytes(self):
         spool, store = self.spool(2), self.Store(["late"])
         self.assertEqual({"retry": 1, "stopped": 1, "deferred": 1},
                          gi.drain_once(spool, actor="t", writer=store, now=10))
@@ -2579,6 +2637,13 @@ class QuipuRoundTripTests(unittest.TestCase):
     def read(self, sparql: str) -> str:
         return subprocess.run([str(QUIPU), "read", sparql, "--db", self.db], capture_output=True, text=True,
                               check=True).stdout
+
+    def test_episode_hash_matches_store(self):
+        for body in self.bodies:
+            iri = gi._base_ns() + "episode_" + body["name"].replace(":", "_")
+            out = self.read(f"SELECT ?hash WHERE {{ GRAPH <{GRAPH}> {{ "
+                            f"<{iri}> <{gi._base_ns()}contentHash> ?hash }} }}")
+            self.assertIn(gi.episode_content_hash(body), out)
 
     def test_exported_window_conforms_to_the_shapes(self):
         ttl = subprocess.run([str(QUIPU), "export", "--graph", GRAPH, "--format", "turtle", "--db", self.db],
