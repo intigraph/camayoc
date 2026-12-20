@@ -611,6 +611,8 @@ CREATE TABLE IF NOT EXISTS deliveries (
   received_at REAL NOT NULL, state TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
   next_at REAL NOT NULL DEFAULT 0, activity TEXT, reason TEXT);
 CREATE INDEX IF NOT EXISTS deliveries_due ON deliveries (state, next_at);
+CREATE INDEX IF NOT EXISTS deliveries_pending_order ON deliveries (received_at, id)
+  WHERE state='pending';
 CREATE INDEX IF NOT EXISTS deliveries_run_order ON deliveries (received_at, id)
   WHERE state='pending' AND attempts=0 AND event IN ('workflow_run','check_run');
 -- Retention purge runs every drain pass; without this index it scanned the
@@ -823,7 +825,7 @@ class Spool:
             event_filter = " AND event IN (" + ",".join("?" for _ in events) + ")"
         with self.lock:
             return self.conn.execute(
-                "SELECT id, event, body, occurred_at, attempts FROM deliveries "
+                "SELECT id, event, body, occurred_at, attempts FROM deliveries INDEXED BY deliveries_pending_order "
                 f"WHERE state='pending' AND next_at<=?{event_filter} ORDER BY received_at, id LIMIT ?",
                 (now, *(events or ()), limit)).fetchall()
 
@@ -898,7 +900,9 @@ class Spool:
         plan = self.supersession_plan(now, actor=actor, repos=repos, mapping=mapping,
                                       mapping_sha=mapping_sha, bounded=True)
         changed = self.coalesce_pending(plan)
-        return self.due(now, limit, events=events), len(changed)
+        if changed:
+            rows = self.due(now, limit, events=events)
+        return rows, len(changed)
 
     def coalesce_pending(self, replacements: dict[str, str]) -> set[str]:
         if not replacements:
@@ -1361,6 +1365,9 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
     if superseded:
         out["superseded"] = superseded
     for delivery, event, raw, occurred_at, attempts in rows:
+        if stopped:
+            tally("deferred")
+            continue
         try:
             payload = json.loads(raw)
             full = ((payload.get("repository") or {}).get("full_name") if isinstance(payload, dict) else None)
@@ -1386,6 +1393,9 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
                         or not compatible_episodes([entry[2] for entry in pending], body)):
             flush(pending)
             pending = []
+            if stopped:
+                tally("deferred")
+                continue
             if spool.activity_written(key):
                 spool.settle(delivery, "duplicate", activity=key, reason="activity already written")
                 tally("duplicate")

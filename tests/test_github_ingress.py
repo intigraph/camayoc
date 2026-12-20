@@ -442,6 +442,22 @@ class PendingCoalescingTests(unittest.TestCase):
                          gi.drain_once(spool, actor="t", writer=Collect(), now=100))
         self.assertEqual(["retry-00", "tail"], [row[0] for row in spool.due(200)])
 
+    def test_refilled_unlabel_barrier_stops_before_relabel_and_tail(self):
+        spool = gi.Spool(":memory:")
+        spool.add("old", "workflow_run", self.run_payload(), now=0)
+        spool.add("remove", "pull_request", label_delivery("unlabeled"), now=1)
+        spool.add("add", "pull_request", label_delivery("labeled"), now=2)
+        spool.add("tail", "ping", {}, now=3)
+        spool.add("winner", "workflow_run", self.run_payload(terminal=True,
+                  stamp="2026-11-01T02:00:00Z"), now=4)
+        store = StopTheBatchTests.Store(["lost"])
+        store.batch = True
+        result = gi.drain_once(spool, actor="t", writer=store, now=5, batch_limit=3)
+        self.assertEqual({"superseded": 1, "retry": 1, "stopped": 1, "deferred": 2}, result)
+        self.assertEqual(1, len(store.sends))
+        self.assertEqual(["add", "tail", "winner"], [row[0] for row in spool.due(5)])
+        self.assertEqual(["remove", "add", "tail", "winner"], [row[0] for row in spool.due(100)])
+
     def test_run_scan_bounds_and_expiry_leave_unproven_rows_intact(self):
         for expire in (False, True):
             spool = gi.Spool(":memory:")
