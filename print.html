@@ -4409,6 +4409,8 @@ reported it. Time is used only where an action can repeat:</p>
 </div>
 <p>Every key also includes the kind.</p>
 <h2 id="3-graph-placement-and-events"><a class="header" href="#3-graph-placement-and-events">3. Graph placement and events</a></h2>
+<p>The <a href="design/github-repository-graphs.html">repository graph design</a> proposes a staged
+split. The placement below describes the current producer.</p>
 <p>Each activity is one <code>/episode</code> with <code>group_id: "github"</code>. All of them go to
 ONE registered operational graph, <code>{PLANE_NS root}/operational/github</code> (by
 default <code>https://camayoc.local/operational/github</code>). It is labelled like a
