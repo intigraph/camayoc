@@ -2407,6 +2407,56 @@ class SpoolPrivacyTests(unittest.TestCase):
 
 @requires_quipu_github_server
 class RepositoryReferenceHttpTests(unittest.TestCase):
+    def test_rename_replaces_only_changed_repository_fields(self):
+        import planes
+        from test_memory_write_safe_profiles import lab
+
+        with lab(base_ns=ONT, server=QUIPU_GITHUB_SERVER) as post:
+            self.assertEqual(200, post("/shapes", {"action": "load", "name": "github-test",
+                             "turtle": (ROOT / "shapes/github.shapes.ttl").read_text()})[0])
+            self.assertEqual(200, post("/graph/create", {"graph": GRAPH})[0])
+            writer = gi.Writer()
+            writer.ensured.add(GRAPH)
+            spool = gi.Spool(":memory:")
+
+            def send(path, body, *, client, form=False):
+                status, result = post(path, body, form=form)
+                self.assertEqual(200, status, result)
+                return result
+
+            def snapshot():
+                with sqlite3.connect(post.db_path) as db:
+                    return set(db.execute(
+                        "SELECT e.iri, a.iri, hex(f.v), f.tx FROM facts f "
+                        "JOIN terms e ON e.id=f.e JOIN terms a ON a.id=f.a WHERE f.valid_to IS NULL"))
+
+            first = delivery("issue_comment.created")["body"]
+            second = delivery("pull_request.opened")["body"]
+            name = "intigraph/renamed"
+            url = "https://github.com/" + name
+            second["repository"].update(full_name=name, html_url=url)
+            repo = ONT + gi.node_name(first["repository"]["node_id"])
+            with patch.object(planes, "_post", send), patch.dict(os.environ, QUIPU_BASE_NS=ONT):
+                spool.add("first", "issue_comment", first, now=0)
+                self.assertEqual({"written": 1}, gi.drain_once(spool, actor="tester", writer=writer, now=1))
+                before = snapshot()
+                spool.add("second", "pull_request", second, now=2)
+                self.assertEqual({"written": 1}, gi.drain_once(spool, actor="tester", writer=writer, now=3),
+                                 list(spool.conn.execute("SELECT reason FROM deliveries")))
+                after = snapshot()
+
+            changed = {ONT + "githubUrl", ONT + "githubFullName", "http://www.w3.org/2000/01/rdf-schema#comment"}
+            self.assertEqual({row for row in before if row[0] == repo and row[1] in changed}, before - after)
+            added = [row for row in after - before if row[0] == repo]
+            self.assertCountEqual(changed, [row[1] for row in added])
+            self.assertEqual(1, len({row[3] for row in added}))
+            status, result = post("/query", {"query": f"PREFIX a: <{ONT}> SELECT ?name ?url ?activity WHERE {{ "
+                                   f"GRAPH <{GRAPH}> {{ <{repo}> a:githubFullName ?name ; a:githubUrl ?url . "
+                                   f"?activity a a:GitHubActivity ; a:inGitHubRepository <{repo}> . }} }}"})
+            self.assertEqual(200, status, result)
+            self.assertEqual([(name, url)] * 2, [(r["name"], r["url"]) for r in result["rows"]])
+
+
     def test_label_removal_preserves_subjects_and_provenance(self):
         from test_memory_write_safe_profiles import lab
         with lab(base_ns=ONT, server=QUIPU_GITHUB_SERVER) as post:

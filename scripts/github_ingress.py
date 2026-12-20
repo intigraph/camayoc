@@ -1087,18 +1087,60 @@ class Spool:
 
 # ---- drain ------------------------------------------------------------------
 
-def label_retraction(body: dict) -> dict:
-    """Match the exact PR membership in the same graph. Replays may match zero rows."""
+def _base_ns() -> str:
     ns = os.environ.get("QUIPU_BASE_NS")
     if not ns:
         shapes = (ROOT / "shapes/github.shapes.ttl").read_text()
         ns = re.search(r"@prefix aegis:\s+<([^>]+)>", shapes).group(1)
+    return ns
+
+
+def label_retraction(body: dict) -> dict:
+    """Match the exact PR membership in the same graph. Replays may match zero rows."""
+    ns = _base_ns()
     pr = body["nodes"][1]["name"]
     label = next(n["name"] for n in body["nodes"] if n["type"] == "GitHubLabel")
     triple = f"<{ns}{pr}> <{ns}githubLabel> <{ns}{label}> ."
     pattern = f"GRAPH <{body['graph']}> {{ {triple} }}"
     return {"actor": body["actor"], "source": body["source"],
             "update": f"DELETE {{ {pattern} }} WHERE {{ {pattern} }}"}
+
+
+def _refresh_repository(body: dict, node: dict) -> bool:
+    """Replace only changed metadata on an existing repository, atomically.
+
+    A cold spool cannot tell a new repository from one written by an earlier
+    source. Leave creation to /episode. For an existing node the delivery
+    needs only its edges, including on replay after a lost response.
+    """
+    import planes
+    ns = _base_ns()
+    subject = f"<{ns}{node['name']}>"
+    graph = f"GRAPH <{body['graph']}>"
+    existing = f"{graph} {{ {subject} a <{ns}GitHubRepository> . }}"
+    answer = planes._post("/query", {"query": f"ASK {{ {existing} }}"}, client=CLIENT)
+    if answer.get("result") is not True:
+        return False
+
+    # The node ID determines the subject. Missing optional fields carry no
+    # information. The episode description mirrors the repository full name.
+    props = node["properties"]
+    fields = {ns + k: props[k] for k in ("githubFullName", "githubDatabaseId", "githubUrl") if k in props}
+    fields["http://www.w3.org/2000/01/rdf-schema#comment"] = node["description"]
+    values = " ".join(f"(<{p}> {json.dumps(v, ensure_ascii=False)})" for p, v in fields.items())
+    update = (
+        f"DELETE {{ {graph} {{ {subject} ?p ?old . }} }} "
+        f"INSERT {{ {graph} {{ {subject} ?p ?new . }} }} "
+        f"WHERE {{ VALUES (?p ?new) {{ {values} }} {existing} "
+        f"OPTIONAL {{ {graph} {{ {subject} ?p ?old . }} }} "
+        "FILTER (!BOUND(?old) || ?old != ?new) }"
+    )
+    result = planes._post("/update", {"actor": body["actor"], "source": body["source"],
+                                      "update": update}, client=CLIENT, form=True)
+    if (result.get("conforms") is False or type(result.get("asserted")) is not int
+            or type(result.get("retracted")) is not int or not 0 <= result["asserted"] <= len(fields)):
+        raise RuntimeError("unconfirmed repository update")
+    return True
 
 
 class Writer:
@@ -1121,6 +1163,8 @@ class Writer:
                                           "timestamp": body["nodes"][0]["properties"]["occurredAt"],
                                           **windows.WINDOW_LABEL}, client=CLIENT)
             self.ensured.add(graph)
+        body = dict(body, nodes=[n for n in body["nodes"]
+                                 if n["type"] != "GitHubRepository" or not _refresh_repository(body, n)])
         try:
             result = planes._post("/episode", body, client=CLIENT)
             if result.get("conforms") is False:
@@ -1336,6 +1380,11 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
         prepared = [prepare(entry) for entry in entries]
         bodies = [entry[2] for entry in prepared]
         body = bodies[0] if len(bodies) == 1 else merge_episodes(bodies)
+        # A metadata update may commit even if the following episode fails.
+        # Invalidate before sending so a crash cannot leave a stale cache hit.
+        for node in body["nodes"]:
+            if node["type"] == "GitHubRepository":
+                spool.set_repo_asserted(node["name"], None)
         try:
             writer(body)
         except EpisodeRefused as exc:
