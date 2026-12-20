@@ -38,6 +38,8 @@ class Refused(ValueError):
 
 
 def _identity(repo: dict) -> Watch:
+    if not isinstance(repo, dict):
+        raise Refused("missing repository")
     node_id, name = repo.get("node_id"), repo.get("full_name")
     if (not isinstance(node_id, str) or not node_id or not node_id.isprintable()
             or any(c.isspace() for c in node_id)
@@ -51,6 +53,10 @@ def _check_binding(repo: Watch, watches: Collection[Watch], *, required: bool) -
                or w.full_name.casefold() == repo.full_name.casefold()]
     if (required or matches) and matches != [repo]:
         raise Refused("missing, stale or ambiguous watch binding")
+
+
+def _branch_name(node_id: str, ref: str) -> str:
+    return "github.branch." + ingress._digest(node_id, ref)[:32]
 
 
 def _fork(payload: dict, base: Watch, watches: Collection[Watch],
@@ -75,9 +81,9 @@ def _fork(payload: dict, base: Watch, watches: Collection[Watch],
             raise Refused("conflicting database identity")
     if owner == base:
         return None
-    branch = ingress._digest(owner.node_id, "refs/heads/" + head["ref"])[:32]
+    branch = _branch_name(owner.node_id, "refs/heads/" + head["ref"])
     return ForkReference(activity["name"], subject["name"], ingress.node_name(owner.node_id),
-                         "github.branch." + branch)
+                         branch)
 
 
 def plan_delivery(body: dict, payload: dict, *, authenticated_id: str,
@@ -89,7 +95,7 @@ def plan_delivery(body: dict, payload: dict, *, authenticated_id: str,
     target post-state or explicitly admitted references. Never infer it from
     the foreign descriptions about to be removed.
     """
-    base = _identity(payload["repository"])
+    base = _identity(payload.get("repository"))
     if authenticated_id != base.node_id:
         raise Refused("delivery identity differs from authenticated repository")
     _check_binding(base, watches, required=True)
@@ -97,6 +103,8 @@ def plan_delivery(body: dict, payload: dict, *, authenticated_id: str,
         "name", "graph", "group_id", "episode_body", "source", "actor", "nodes", "edges"
     }:
         raise Refused("expected one unmodified mapper envelope")
+    if len(body["nodes"]) < 3:
+        raise Refused("incomplete mapper delivery")
     nodes = {n["name"]: n for n in body["nodes"]}
     activity, subject, repository = body["nodes"][:3]
     if (len(nodes) != len(body["nodes"]) or activity["type"] != "GitHubActivity"
@@ -121,8 +129,21 @@ def plan_delivery(body: dict, payload: dict, *, authenticated_id: str,
                 raise Refused("conflicting fork descriptions")
 
     local = repository["name"]
+    for name, node in nodes.items():
+        if name in foreign or name == local:
+            continue
+        cls = node["type"]
+        if cls == "GitHubRepository":
+            raise Refused("unexpected repository")
+        if cls == "GitHubBranch":
+            ref = node["properties"]["githubRef"]
+            if name != _branch_name(base.node_id, ref):
+                raise Refused("branch does not belong to delivery repository")
     owners = {}
     edges = []
+    about = []
+    threads = {}
+    thread_types = {"GitHubIssue", "GitHubPullRequest", "GitHubDiscussion"}
     for edge in body["edges"]:
         source, target = edge["source"], edge["target"]
         if source not in nodes or target not in nodes:
@@ -131,6 +152,14 @@ def plan_delivery(body: dict, payload: dict, *, authenticated_id: str,
             if source in owners:
                 raise Refused("ambiguous ownership")
             owners[source] = target
+        elif edge["relation"] == "aboutGitHubEntity":
+            about.append((source, target))
+        elif edge["relation"] == "onGitHubThread":
+            cls = nodes[source]["type"]
+            allowed = {"GitHubPullRequest"} if cls == "GitHubReview" else thread_types
+            if source in threads or nodes[target]["type"] not in allowed:
+                raise Refused("unresolved thread class or ambiguous thread")
+            threads[source] = target
         if source in foreign:
             if not (source == fork.branch and target == fork.repository
                     and edge["relation"] == "inGitHubRepository"):
@@ -140,8 +169,12 @@ def plan_delivery(body: dict, payload: dict, *, authenticated_id: str,
     expected = {name: local for name in nodes if name != local and name not in foreign}
     if fork:
         expected[fork.branch] = fork.repository
-    if owners != expected or any(n["type"] == "GitHubRepository" and name != local
-                                 and name not in foreign for name, n in nodes.items()):
+    if about != [(activity["name"], subject["name"])]:
+        raise Refused("missing or ambiguous activity subject")
+    if set(threads) != {name for name, n in nodes.items()
+                        if n["type"] in {"GitHubComment", "GitHubReview"}}:
+        raise Refused("missing or unexpected thread")
+    if owners != expected:
         raise Refused("delivery spans repository owners")
 
     suffix = base64.urlsafe_b64encode(base.node_id.encode()).decode().rstrip("=")

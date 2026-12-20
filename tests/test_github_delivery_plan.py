@@ -118,6 +118,35 @@ class DeliveryPlanTests(unittest.TestCase):
             with self.assertRaisesRegex(Refused, "unproven"):
                 self.plan(admitted_types=proof)
 
+    def test_foreign_branch_cannot_be_reassigned_to_base(self):
+        body = mapped(delivery(head=None))
+        branch = self.body["nodes"][-1]
+        body["nodes"].append(branch)
+        body["edges"].append(dict(source=branch["name"], target="github.R_base",
+                                  relation="inGitHubRepository"))
+        with self.assertRaisesRegex(Refused, "branch does not belong"):
+            self.plan(payload=delivery(head=None), body=body)
+
+    def test_required_thread_must_resolve_to_correct_class(self):
+        payload = dict(repository=repo(BASE), action="created",
+                       issue=dict(number=7, node_id="I_test"),
+                       comment=dict(node_id="C_test", created_at=WHEN))
+        body = ingress.episode_for("issue_comment", payload, actor="example")[0]
+        self.assertEqual(self.plan(body=body, payload=payload).episode["edges"], body["edges"])
+        edge = next(e for e in body["edges"] if e["relation"] == "onGitHubThread")
+        edge["target"] = "github.R_base"
+        with self.assertRaisesRegex(Refused, "thread class"):
+            self.plan(body=body, payload=payload)
+        body["edges"].remove(edge)
+        with self.assertRaisesRegex(Refused, "missing or unexpected thread"):
+            self.plan(body=body, payload=payload)
+
+    def test_missing_repository_or_elided_episode_is_refused(self):
+        with self.assertRaises(Refused):
+            self.plan(payload={})
+        with self.assertRaises(Refused):
+            self.plan(body=dict(self.body, nodes=self.body["nodes"][:2]))
+
     def test_cross_owner_and_ambiguous_mutations_refused(self):
         for source, target in [("github.PR_test", "github.R_fork"),
                                ("github.R_fork", "github.R_base")]:
