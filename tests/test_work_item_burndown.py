@@ -56,6 +56,11 @@ class BurnDown(unittest.TestCase):
         self.opening_values = json.loads(self.j.pending()[1])
         self.j.acknowledge(self.opening_values)
 
+    def test_unmeasured_review_states_cannot_silently_leave_scope(self):
+        for status in ('in_review', 'awaiting_acceptance'):
+            with self.subTest(status=status), self.assertRaises(b.Unknown):
+                b.state(self.scope, n.ITEM+'test-a', row('test-a', status))
+
     def commit(self, value):
         self.j.consume(value, observed_at=T)
         found = json.loads(self.j.pending()[1])

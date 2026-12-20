@@ -34,6 +34,34 @@ class Tick(unittest.TestCase):
         return {'rows':[{'v':self.description}] if self.description else [],'truncated':False}
     def tick(self):
         return sync.tick(self.reader,self.j,self.post,changes=lambda **args:page() if args['since']<10 else page(records=[],next_tx=args['since'],watermark_tx=args['since']),plane='urn:private:knowledge',actor='fixture')
+    def assert_review_delivery(self, status):
+        data = rows(**{nw.SEEDS+'status':status})
+        with mock.patch(__name__+'.rows', return_value=data), mock.patch.object(
+                self, 'post', wraps=self.post) as post:
+            result = self.tick()
+        self.assertEqual((result['status'], result['verified'], self.writes), ('OK', 1, 1))
+        request, = [call.args[1] for call in post.call_args_list if call.args[0] == '/knot']
+        self.assertIn(json.dumps(self.description, ensure_ascii=False), request['turtle'])
+        self.assertEqual(json.loads(self.description)['status'], status)
+        for forbidden in ('closed', 'ready', 'observedStatus'):
+            self.assertNotIn(forbidden, request['turtle'])
+        self.assertIsNone(self.j.next())
+
+    def test_in_review_delivery(self):
+        self.assert_review_delivery('in_review')
+
+    def test_awaiting_acceptance_delivery(self):
+        self.assert_review_delivery('awaiting_acceptance')
+
+    def test_unknown_or_conflicting_status_stops_before_prepare(self):
+        review = rows(**{nw.SEEDS+'status':'in_review'})
+        conflict = review + [dict(s=nw.ITEM+ID, p=nw.SEEDS+'status', o='awaiting_acceptance')]
+        for data in (rows(**{nw.SEEDS+'status':'in-review'}), conflict):
+            with self.subTest(data=data), mock.patch(__name__+'.rows', return_value=data):
+                self.assertEqual(self.tick()['status'], 'UNKNOWN')
+                self.assertEqual(self.writes, 0)
+                self.assertIsNone(self.j.next()[2])
+
     def test_no_effect_is_prepared_without_budget_to_send_and_verify(self):
         """aegis-4feg: the budget ran out after prepare() and before /knot, so an
         unsent effect froze as indeterminate. Below WRITE_REQUESTS nothing is
