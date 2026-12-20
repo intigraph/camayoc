@@ -136,6 +136,9 @@ Every key also includes the kind.
 
 ## 3. Graph placement and events
 
+The [repository graph design](github-repository-graphs.md) proposes a staged
+split. The placement below describes the current producer.
+
 Each activity is one `/episode` with `group_id: "github"`. All of them go to
 ONE registered operational graph, `{PLANE_NS root}/operational/github` (by
 default `https://camayoc.local/operational/github`). It is labelled like a
