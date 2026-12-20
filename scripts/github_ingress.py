@@ -812,7 +812,14 @@ class Spool:
 
     def set_aside(self, delivery: str, attempts: int, now: float, reason: str) -> None:
         """Keep the delivery pending, counted, and out of the head of the due order."""
-        self._reschedule(delivery, attempts, now + SET_ASIDE_SECONDS, reason)
+        self._reschedule(delivery, attempts, now + SET_ASIDE_SECONDS, self.receipt(delivery) + reason)
+
+    def receipt(self, delivery: str) -> str:
+        """The original request identity survives restarts, batch splits and backoff."""
+        with self.lock:
+            row = self.conn.execute("SELECT reason FROM deliveries WHERE id=?", (delivery,)).fetchone()
+        reason = (row[0] or "").removeprefix(REPO_REFUSAL)
+        return reason.partition(" ")[0] + " " if reason.startswith("reconcile:") else ""
 
     def has(self, delivery: str) -> bool:
         with self.lock:
@@ -1087,12 +1094,35 @@ class Spool:
 
 # ---- drain ------------------------------------------------------------------
 
-def label_retraction(body: dict) -> dict:
-    """Match the exact PR membership in the same graph. Replays may match zero rows."""
+def episode_content_hash(body: dict) -> str:
+    """Quipu episode_content_hash for the node and edge fields emitted here."""
+    parts = [f"name={body['name']}", "replace_snapshot=false", f"body={body['episode_body']}",
+             f"source={body['source']}", f"group={body['group_id']}"]
+    nodes = []
+    for node in body["nodes"]:
+        props = sorted(f"{key}={json.dumps(value, ensure_ascii=False, separators=(',', ':'))}"
+                       for key, value in node.get("properties", {}).items())
+        nodes.append(f"node:{node['name']}|{node['type']}|{node['description']}|{','.join(props)}")
+    parts.extend(sorted(nodes))
+    parts.extend(sorted(f"edge:{e['source']}|{e['relation']}|{e['target']}|" for e in body["edges"]))
+    # FNV-1a over UTF-8, without a trailing newline.
+    value = 0xcbf29ce484222325
+    for byte in "\n".join(parts).encode():
+        value = ((value ^ byte) * 0x100000001b3) & 0xffffffffffffffff
+    return f"{value:016x}"
+
+
+def base_namespace() -> str:
     ns = os.environ.get("QUIPU_BASE_NS")
     if not ns:
         shapes = (ROOT / "shapes/github.shapes.ttl").read_text()
         ns = re.search(r"@prefix aegis:\s+<([^>]+)>", shapes).group(1)
+    return ns
+
+
+def label_retraction(body: dict) -> dict:
+    """Match the exact PR membership in the same graph. Replays may match zero rows."""
+    ns = base_namespace()
     pr = body["nodes"][1]["name"]
     label = next(n["name"] for n in body["nodes"] if n["type"] == "GitHubLabel")
     triple = f"<{ns}{pr}> <{ns}githubLabel> <{ns}{label}> ."
@@ -1131,12 +1161,48 @@ class Writer:
             # graph, not the delivery, and must keep retrying (wu, PR #261).
             if permanent_refusal(exc):
                 raise EpisodeRefused(str(exc)) from exc
+            if stop_reason(exc):
+                raise EpisodeUncertain(str(exc)) from exc
             raise
 
+        self.finish(body)
+
+    @staticmethod
+    def confirmed(graph: str, name: str, expected: str) -> bool:
+        """False only for a successful empty lookup. Partial evidence stays pending."""
+        import planes
+        if not re.fullmatch(r"github:(?:[a-f0-9]{32}|batch:[a-f0-9]{64})", name):
+            raise ValueError("invalid pending episode name")
+        ns = base_namespace()
+        iri = f"<{ns}episode_{name.replace(':', '_')}>"
+        query = f"""SELECT DISTINCT ?at ?hash WHERE {{ GRAPH <{graph}> {{
+            {iri} ?p ?o .
+            OPTIONAL {{ {iri} <http://www.w3.org/ns/prov#generatedAtTime> ?at }}
+            OPTIONAL {{ {iri} <{ns}contentHash> ?hash }}
+        }} }} LIMIT 2"""
+        result = planes._post("/query", {"query": query}, client=CLIENT)
+        rows = result["rows"]
+        if (not isinstance(rows, list) or result.get("truncated") or "error" in result
+                or result.get("count", len(rows)) != len(rows)):
+            raise ValueError("incomplete episode lookup")
+        if not rows:
+            return False
+        if (len(rows) != 1 or not isinstance(rows[0].get("at"), str)
+                or not rows[0]["at"].strip() or rows[0].get("hash") != expected):
+            raise ValueError("incomplete or conflicting episode evidence")
+        return True
+
+    @staticmethod
+    def finish(body: dict) -> None:
+        import planes
         if body["nodes"][0]["properties"]["githubEventKind"] == "pull_request.unlabeled":
             result = planes._post("/update", label_retraction(body), client=CLIENT, form=True)
             if type(result.get("retracted")) is not int or result["retracted"] not in (0, 1):
                 raise RuntimeError("unconfirmed label retraction")
+
+
+class EpisodeUncertain(Exception):
+    """Only a sent /episode with an indeterminate outcome needs read-back."""
 
 
 class EpisodeRefused(Exception):
@@ -1289,7 +1355,7 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
 
     pending = []
 
-    def settle(entry, exc=None):
+    def settle(entry, exc=None, receipt=""):
         delivery, key, body, repo, elided, attempts = entry
         if exc is not None:
             if isinstance(exc, EpisodeRefused) and elided:
@@ -1306,7 +1372,7 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
                 spool.settle(delivery, "quarantined", reason=f"permanent refusal: {exc}"[:500])
                 tally("refused")
                 return
-            spool.retry(delivery, attempts, now, f"{type(exc).__name__}: {exc}")
+            spool.retry(delivery, attempts, now, f"{receipt}{type(exc).__name__}: {exc}")
             tally("retry")
             return
         spool.written(delivery, key, now)
@@ -1350,8 +1416,11 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
         except Exception as exc:  # noqa: BLE001 - indeterminate writes stay retryable
             if len(entries) > 1:
                 shrunk.append(max(1, len(entries) // 2))
+            receipt = ""
+            if isinstance(exc, EpisodeUncertain):
+                receipt = f"reconcile:{body['name']}:{episode_content_hash(body)} "
             for entry in prepared:
-                settle(entry, exc)
+                settle(entry, exc, receipt)
             reason = stop_reason(exc)
             if reason is not None:
                 stopped.append((reason, prepared[0]))
@@ -1364,6 +1433,7 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
                                         mapping=mapping, mapping_sha=sha)
     if superseded:
         out["superseded"] = superseded
+    confirmations = {}
     for delivery, event, raw, occurred_at, attempts in rows:
         if stopped:
             tally("deferred")
@@ -1389,6 +1459,30 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
             spool.settle(delivery, "duplicate", activity=key, reason="activity already written")
             tally("duplicate")
             continue
+        receipt = spool.receipt(delivery) if attempts else ""
+        if receipt and confirmations.get(receipt) is not False:
+            flush(pending)
+            pending = []
+            if stopped:
+                tally("deferred")
+                continue
+            try:
+                if receipt not in confirmations:
+                    name, expected = receipt.strip().removeprefix("reconcile:").rsplit(":", 1)
+                    confirmations[receipt] = writer.confirmed(body["graph"], name, expected)
+                if confirmations[receipt]:
+                    writer.finish(body)
+            except Exception as exc:
+                spool.retry(delivery, attempts, now, f"{receipt}UNKNOWN: {exc}")
+                tally("retry")
+                reason = stop_reason(exc)
+                if reason:
+                    stopped.append((reason, prepare((delivery, key, body, attempts))))
+                continue
+            if confirmations[receipt]:
+                spool.written(delivery, key, now)
+                tally("written")
+                continue
         if pending and (any(entry[1] == key for entry in pending)
                         or not compatible_episodes([entry[2] for entry in pending], body)):
             flush(pending)
