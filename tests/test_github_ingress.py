@@ -2672,6 +2672,7 @@ class QuipuRoundTripTests(unittest.TestCase):
 
     def stored(self, name: str, **params: str) -> str:
         template = json.loads((ROOT / "queries" / f"{name}.json").read_text())["template"]
+        template = template.replace("{githubGraph}", GRAPH)
         for key, value in params.items():
             template = template.replace("{" + key + "}", value)
         return self.read(template)
@@ -2759,6 +2760,7 @@ class LatestActivityOrderTests(unittest.TestCase):
 
     def stored(self, name: str, **params: str) -> str:
         template = json.loads((ROOT / "queries" / f"{name}.json").read_text())["template"]
+        template = template.replace("{githubGraph}", GRAPH)
         for key, value in params.items():
             template = template.replace("{" + key + "}", value)
         out = subprocess.run([str(QUIPU_ORDER), "read", template, "--db", self.db],

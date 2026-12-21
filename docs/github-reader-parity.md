@@ -17,8 +17,10 @@ member. The harness rebuilds the complete manifest before reading. It
 checks graph presence even for the empty member. Pins are synthetic
 evidence and cannot authenticate the contents of an external snapshot.
 
-All four stored templates use variable graph selectors. Each caller needs
-explicit selection of the authorized named graphs in one query. The
+All four stored templates take one `githubGraph` IRI. The baseline binds
+the configured ingress graph. To simulate a future split, the offline
+harness replaces each graph placeholder with an independent variable and
+restricts the query dataset to the verified members in one evaluation. The
 in-memory PyOxigraph store also holds the original ingress graph and a
 ROOT decoy. Neither belongs to the member selection.
 
