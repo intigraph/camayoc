@@ -531,7 +531,9 @@ depends on the selected graph’s contents and the size of the answer.
   can scan every PR and has timed out on a store with a few thousand PRs.
 - `camayoc_github_open_pr_states`: the focus set for one repository (its node
   IRI): every PR whose latest `pull_request.*` activity leaves it open, with
-  that activity's head and draft flag.
+  that activity's head and draft flag. This requires the
+  [reconciled open PR index](github-open-pr-index.md). Reject the entire
+  response on number -1 or incomplete coverage.
 - The v2 and open PR queries order by GitHub event time as an instant (`occurredAt` cast to
   `xsd:dateTime`, so fractional seconds and UTC offsets order correctly), never
   by ingest order, and break a tie at one instant by the greater activity IRI.

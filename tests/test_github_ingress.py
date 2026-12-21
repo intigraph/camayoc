@@ -2789,15 +2789,10 @@ class LatestActivityOrderTests(unittest.TestCase):
         for _ in range(3):
             self.assertEqual(first, self.current("D"))
 
-    def test_open_focus_set_agrees_with_current_state(self):
+    def test_history_alone_is_incomplete(self):
         got = rows(self.stored("camayoc_github_open_pr_states", repo=self.REPO))
-        by_number = {r[1].split("^^")[0].strip('"'): r for r in got}
-        self.assertEqual({"9001", "9003", "9004"}, {n for n in by_number if n.startswith("900")}, got)
-        for letter, number in (("A", "9001"), ("C", "9003"), ("D", "9004")):
-            row = by_number[number]
-            current = self.current(letter)
-            self.assertEqual(current[0], row[3])  # kind
-            self.assertEqual(current[4], row[4])  # head
+        self.assertEqual(1, len(got))
+        self.assertIn("-1", got[0][1])
 
 
 if __name__ == "__main__":

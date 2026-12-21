@@ -1175,6 +1175,7 @@ class Writer:
 
     def __init__(self):
         self.ensured: set[str] = set()
+        self.index_prs = os.environ.get("CAMAYOC_GITHUB_PR_INDEX") == "1"
 
     def __call__(self, body: dict) -> None:
         import planes
@@ -1190,6 +1191,9 @@ class Writer:
             self.ensured.add(graph)
         body = dict(body, nodes=[n for n in body["nodes"]
                                  if n["type"] != "GitHubRepository" or not _refresh_repository(body, n)])
+        if self.index_prs:
+            import github_pr_index
+            body = github_pr_index.marked(body)
         try:
             result = planes._post("/episode", body, client=CLIENT)
             if result.get("conforms") is False:
@@ -1204,7 +1208,14 @@ class Writer:
                 raise EpisodeUncertain(str(exc), body) from exc
             raise
 
-        self.finish(body)
+        try:
+            self.finish(body)
+        except Exception as exc:
+            if self.index_prs:
+                # Resume the accepted batch by receipt even if a retry would
+                # elide different repository metadata or split the batch.
+                raise EpisodeUncertain(str(exc), body) from exc
+            raise
 
     @staticmethod
     def confirmed(graph: str, name: str, expected: str) -> bool:
@@ -1226,14 +1237,21 @@ class Writer:
             raise ValueError("incomplete episode lookup")
         if not rows:
             return False
-        if (len(rows) != 1 or not isinstance(rows[0].get("at"), str)
-                or not rows[0]["at"].strip() or rows[0].get("hash") != expected):
+        at = rows[0].get("at")
+        if isinstance(at, dict) and at.get("datatype") in (
+                "xsd:dateTime", "http://www.w3.org/2001/XMLSchema#dateTime"):
+            at = at.get("value")
+        if (len(rows) != 1 or not isinstance(at, str)
+                or not at.strip() or rows[0].get("hash") != expected):
             raise ValueError("incomplete or conflicting episode evidence")
         return True
 
-    @staticmethod
-    def finish(body: dict) -> None:
+    def finish(self, body: dict) -> None:
         import planes
+        if self.index_prs:
+            import github_pr_index
+            from functools import partial
+            github_pr_index.maintain(partial(planes._post, client=CLIENT), _base_ns(), body)
         if body["nodes"][0]["properties"]["githubEventKind"] == "pull_request.unlabeled":
             result = planes._post("/update", label_retraction(body), client=CLIENT, form=True)
             if type(result.get("retracted")) is not int or result["retracted"] not in (0, 1):
@@ -1241,7 +1259,7 @@ class Writer:
 
 
 class EpisodeUncertain(Exception):
-    """Only a sent /episode with an indeterminate outcome needs read-back."""
+    """Read back a sent episode before resuming unfinished work."""
 
     def __init__(self, message: str, sent: dict):
         super().__init__(message)

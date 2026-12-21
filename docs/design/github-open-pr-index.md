@@ -1,0 +1,116 @@
+# GitHub open PR index
+
+**Implementation status (2026-12-21) — opt-in writer and packaged reader,
+tested offline. Activation requires backfill, caller admission and store
+qualification.** No deployment, owner migration or registry changes.
+
+## Read contract
+
+`camayoc_github_open_pr_states` takes the repository node IRI in `repo`
+and the existing optional `githubGraph` IRI. It returns `pr number at kind
+head draft` ordered by number, without a limit. Head and draft can be absent.
+Both the legacy text lookup and the exact PR IRI lookup remain unchanged.
+
+Require a complete successful response, the exact columns, a positive
+integer number, PR IRI, instant and kind on each row, and unique PRs and
+numbers. **Reject the whole response on number -1**, including a mixed
+response. This is the first row in number order when a slot lacks required
+fields. A missing ready marker or pending work yields only refusal rows.
+A ready repository without open entries returns zero rows. A truncated
+response never establishes absence. Do not issue a history query on failure.
+
+Quipu SELECT has no verified way to raise a transport error for incomplete
+data. Callers must implement this rejection before registration. An
+unmodified caller that ignores invalid rows is unsafe. The reader cannot
+detect an omitted slot, an uninstrumented writer or an upstream delivery
+outage. Require exclusive writer routing, periodic independent parity,
+healthy drain and poll coverage, and an external freshness deadline.
+Suspend reads on unknown coverage, stale checkpoints, unresolved refusals
+or excessive spool lag. Event time measures the event, not synchronization.
+
+## Write protocol
+
+Set `CAMAYOC_GITHUB_PR_INDEX=1` on **all** GitHub drains in the admitted
+scope. Use one serialized writer per graph, including reconciliation.
+Ship `scripts/github_pr_index.py` beside the producer. Reject mixed versions.
+The graph and namespace come from the existing writer configuration.
+
+1. The writer includes repository-to-activity pending edges in the same
+   `/episode` as every PR activity, including merged batches. A versioned
+   deterministic episode name avoids changing the content of an old
+   episode under its old name. Activity IRIs and event keys are unchanged.
+   Duplicate spool keys already acknowledged need no action.
+2. A single graph-local `/update` replaces a slot's winner, open membership
+   and copied display fields together. Its IRI uses a hash of the two full
+   IRIs (repository, PR) separated by a zero byte. The winner is the maximum
+   of the XSD instant and the activity IRI string, just as in the v2 lookup.
+   Offset equivalents tie. A closed or merged winner leaves just its winner
+   pointer to prevent stale reopening. A later reopen can win. Replacement
+   clears optional fields absent from the new winner. No activity or PR
+   facts are retracted.
+3. A second conditional update removes only this pending edge, once the
+   winner is at least as recent. A zero count requires confirming the edge
+   is absent. Refusal, timeout or ambiguous acknowledgement leaves the
+   delivery retryable. A lost episode reply goes through existing content
+   hash reconciliation. Each confirmed member runs the same finish step.
+   Replay after either update is safe. During interruption any remaining
+   pending edge invalidates the repository, including earlier batch members.
+
+There is no assumed transaction spanning HTTP requests and no proven
+cross-owner compare-and-swap. Require atomic episode acceptance, atomic
+single-graph DELETE/INSERT and snapshot reads on the same owner. If routed
+updates, read-after-write consistency or serialized ownership are unavailable,
+hold activation for store support. Do not write owner databases directly.
+
+The read touches only readiness, pending edges, open membership and six
+open-only predicates. Keep the individual pattern groups separate. On the
+tested engine a combined basic graph pattern incurred history-sized cold
+allocation even for projection predicates. Closed pointers and history
+never occur in the SELECT. Sorting costs O(open log open). Account for
+other open slots in a shared graph and outstanding pending edges when
+sizing the owner. Each PR adds one pending edge, two update requests and
+up to eight slot/membership assertions. Replays may add a confirmation read.
+
+## Backfill and private qualification
+
+1. Require explicit release and authorization for a disposable copy.
+   Keep original owners and sidecars untouched. Work on a fresh writable
+   clone with private configuration, loopback only, no upstream, credentials,
+   embedding or forwarding. Pin server, namespace, graph, manifest versions,
+   repository list and source transaction. Stop writers and drain old receipts.
+   Keep the reader disabled and remove readiness before rebuilding.
+2. Enumerate the complete pinned graph export locally, including closed PRs.
+   Require one PR number, repository, state, kind and valid zoned instant per
+   PR event, and at most one head and draft. Check PR and activity repository
+   agreement. Refuse incomplete pages, conflicting identities or missing
+   evidence. For each `pull_request.*` activity call
+   `github_pr_index.updates(ns, graph, repo, pr, activity, state)` with full
+   IRIs. Submit the two returned strings in order as form `update` with
+   authorized actor and source to the clone's `/update`. Replay in any order.
+   Start from clean projection predicates on restore or corruption.
+3. Independently reduce the export by instant then IRI per PR. Compare all
+   winner pointers including closed PRs, all six open bindings, optional
+   absence and membership counts. Require zero pending edges. Only then
+   assert `<repo> aegis:githubPRIndexReady true` in that graph via governed
+   update. Load the exact packaged manifest on the clone and compare actual
+   ordered `/ask` output with the independent result. Verify default and
+   explicit graphs, empty sets, over 101 rows, stale replay and interrupted
+   batches. Check all five served parameter contracts against the package.
+4. Record cold after write and repeated warm latency, request peak allocation,
+   count and truncation at fixed open size as history grows. Measure episode
+   and finish time separately. Keep data and request logs private. Apply the
+   agreed read and drain budgets before rollout. A timeout is a failed sample.
+5. Repeat the qualified sequence under separate deployment authorization.
+   Resume only instrumented writers, verify catch-up and admit compatible
+   readers last. To roll back, disable readers, withdraw readiness, finish
+   pending receipts, then revert writer configuration. Preserve history and
+   require fresh reconciliation before reactivation.
+
+For a synthetic reproduction with a local compatible `quipu-server` on PATH,
+run from the repository root. The harness creates its own temporary database
+and refuses an unavailable explicitly configured binary.
+
+```bash
+CAMAYOC_INDEX_SCALE=1 uv run --frozen --python 3.11 --group review \
+  python -m pytest -q -s tests/test_github_pr_index.py tests/test_github_queries.py
+```
