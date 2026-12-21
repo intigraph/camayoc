@@ -242,6 +242,8 @@ jobs:
       # skips, so this job's own output was the only thing that could tell
       # ran-and-passed from skipped-everything, and nothing read it.
       - name: Run the suite
+        env:
+          CAMAYOC_INDEX_COST: "1"
         run: just test 2>&1 | tee integration-suite.log; exit "${PIPESTATUS[0]}"
 
       # `if: always()` is load-bearing. The failure this guards against starts

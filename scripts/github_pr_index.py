@@ -1,6 +1,8 @@
 """Graph-local open PR projection. Never rewrite the activity or its PR."""
 import hashlib
 import re
+from datetime import datetime
+from urllib.parse import urlencode
 
 
 def events(body):
@@ -32,57 +34,100 @@ def iri(value):
 
 
 def updates(ns, graph, repo, pr, activity, state):
-    """Advance only on a strict win. Acknowledge only behind a proven fence."""
-    if state not in ("open", "closed"):
-        raise ValueError("invalid PR state")
-    r, p, a = map(iri, (repo, pr, activity))
-    key = hashlib.sha256(f"{repo}\0{pr}".encode()).hexdigest()
-    slot = iri(ns + "github.pr-index." + key)
+    """Single-event interface for backfill."""
+    row = (repo, pr, activity, state)
+    return batch_updates(ns, graph, [row], [row])
+
+
+def batch_updates(ns, graph, winners, members):
+    """One replacement per slot. Prove every acknowledgement against stored facts."""
     g = f"GRAPH {iri(graph)}"
     prefix = f"PREFIX g: {iri(ns)} PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>"
-    evidence = (f'{{ {a} g:inGitHubRepository {r} }} {{ {a} g:aboutGitHubEntity {p} }} '
-                f'{{ {a} g:githubState "{state}" }} {{ {a} g:occurredAt ?at }}')
-    old = (f"{{ {slot} g:githubLatestPRActivity ?old }} "
-           f"{{ ?old g:occurredAt ?then }}")
-    newer = ("xsd:dateTime(?at) > xsd:dateTime(?then) || "
-             f"(xsd:dateTime(?at) = xsd:dateTime(?then) && STR({a}) > STR(?old))")
     fields = ("PR", "Number", "At", "Kind", "Head", "Draft")
-    remove = " ".join(f"{slot} g:githubOpen{k} ?prev{k} ." for k in fields)
-    previous = " ".join(f"OPTIONAL {{ {slot} g:githubOpen{k} ?prev{k} . }}" for k in fields)
-    candidate = (f"{evidence} {{ {p} g:githubNumber ?number }} {{ {a} g:githubEventKind ?kind }} "
-                  f"OPTIONAL {{ {a} g:commitSha ?head }} OPTIONAL {{ {a} g:githubDraft ?draft }}")
-    link = f"{r} g:githubOpenPRSlot {slot} ." if state == "open" else ""
-    if link:
-        link += f""" {slot} g:githubOpenPR {p} ; g:githubOpenNumber ?number ;
+    remove = " ".join(f"?slot g:githubOpen{k} ?prev{k} ." for k in fields)
+
+    def branch(row, ack):
+        repo, pr, activity, state = row
+        if state not in ("open", "closed"):
+            raise ValueError("invalid PR state")
+        r, p, a = map(iri, (repo, pr, activity))
+        key = hashlib.sha256(f"{repo}\0{pr}".encode()).hexdigest()
+        slot = iri(ns + "github.pr-index." + key)
+        evidence = (f'{{ {a} g:inGitHubRepository {r} }} {{ {a} g:aboutGitHubEntity {p} }} '
+                    f'{{ {a} g:githubState "{state}" }} {{ {a} g:occurredAt ?at }}')
+        old = f"{{ {slot} g:githubLatestPRActivity ?old }} {{ ?old g:occurredAt ?then }}"
+        newer = ("xsd:dateTime(?at) > xsd:dateTime(?then) || "
+                 f"(xsd:dateTime(?at) = xsd:dateTime(?then) && STR({a}) > STR(?old))")
+        bindings = f"BIND({r} AS ?repo) BIND({a} AS ?activity)"
+        if ack:
+            return f"""{{ {r} g:githubPendingPRActivity {a} . {evidence} {old}
+                          FILTER (!({newer})) {bindings} }}"""
+        previous = " ".join(f"OPTIONAL {{ {slot} g:githubOpen{k} ?prev{k} . }}" for k in fields)
+        if state == "open":
+            bindings += f" BIND({slot} AS ?open) BIND({p} AS ?pr)"
+        return f"""{{ {evidence} {{ {p} g:githubNumber ?number }} {{ {a} g:githubEventKind ?kind }}
+            OPTIONAL {{ {a} g:commitSha ?head }} OPTIONAL {{ {a} g:githubDraft ?draft }}
+            OPTIONAL {{ {old} {previous} }}
+            FILTER (STRSTARTS(?kind, "pull_request.") && (!BOUND(?old) || {newer}))
+            {bindings} BIND({slot} AS ?slot) }}"""
+
+    advance = " UNION ".join(branch(row, False) for row in winners)
+    acknowledge = " UNION ".join(branch(row, True) for row in members)
+    yield f"""{prefix}
+        DELETE {{ {g} {{ ?slot g:githubLatestPRActivity ?old . ?repo g:githubOpenPRSlot ?slot . {remove} }} }}
+        INSERT {{ {g} {{ ?slot g:githubLatestPRActivity ?activity . ?repo g:githubOpenPRSlot ?open .
+            ?open g:githubOpenPR ?pr ; g:githubOpenNumber ?number ;
             g:githubOpenAt ?at ; g:githubOpenKind ?kind ;
-            g:githubOpenHead ?head ; g:githubOpenDraft ?draft ."""
+            g:githubOpenHead ?head ; g:githubOpenDraft ?draft . }} }}
+        WHERE {{ {g} {{ {advance} }} }}"""
     yield f"""{prefix}
-        DELETE {{ {g} {{ {slot} g:githubLatestPRActivity ?old . {r} g:githubOpenPRSlot {slot} . {remove} }} }}
-        INSERT {{ {g} {{ {slot} g:githubLatestPRActivity {a} . {link} }} }}
-        WHERE {{ {g} {{ {candidate} OPTIONAL {{ {old} {previous} }} }}
-                 FILTER (STRSTARTS(?kind, "pull_request.") && (!BOUND(?old) || {newer})) }}"""
-    pending = f"{r} g:githubPendingPRActivity {a} ."
-    yield f"""{prefix}
-        DELETE {{ {g} {{ {pending} }} }}
-        WHERE {{ {g} {{ {pending} {evidence} {old} }} FILTER (!({newer})) }}"""
+        DELETE {{ {g} {{ ?repo g:githubPendingPRActivity ?activity }} }}
+        WHERE {{ {g} {{ {acknowledge} }} }}"""
+
+
+def _instant(stamp):
+    # Compare whole seconds across offsets without rounding fractional seconds.
+    whole, fraction, zone = re.fullmatch(r"(.{19})(?:\.(\d+))?(Z|[+-]\d\d:\d\d)", stamp).groups()
+    return datetime.fromisoformat(whole + zone.replace("Z", "+00:00")), (fraction or "").rstrip("0")
 
 
 def maintain(post, ns, body):
     """Complete every member of a batch, including after receipt reconciliation."""
-    for repo, pr, activity, state in events(body):
-        graph = body["graph"]
-        advance, acknowledge = updates(ns, graph, ns + repo, ns + pr, ns + activity, state)
-        for update, max_add, max_drop in ((advance, 8, 8), (acknowledge, 0, 1)):
-            result = post("/update", dict(actor=body["actor"], source=body["source"],
-                                          update=update), form=True)
-            if ("error" in result or result.get("conforms") is False or any(
-                    type(result.get(k)) is not int or not 0 <= result[k] <= limit
-                    for k, limit in (("asserted", max_add), ("retracted", max_drop)))):
+    times = {ns + n["name"]: n["properties"]["occurredAt"] for n in body["nodes"]
+             if n["type"] == "GitHubActivity"}
+    rows = [(ns+r, ns+p, ns+a, state) for r, p, a, state in events(body)]
+    graph = body["graph"]
+
+    def finish(members):
+        winners = {}
+        for row in members:
+            activity = row[2]
+            rank = (_instant(times[activity]), activity)
+            if row[:2] not in winners or rank > winners[row[:2]][0]:
+                winners[row[:2]] = rank, row
+        advance, acknowledge = batch_updates(ns, graph, [r for _, r in winners.values()], members)
+        requests = [dict(actor=body["actor"], source=body["source"], update=u)
+                    for u in (advance, acknowledge)]
+        if any(len(urlencode(req)) > 256 * 1024 for req in requests):
+            if len(members) == 1:
+                raise ValueError("oversized PR index update")
+            half = len(members) // 2
+            finish(members[:half])
+            finish(members[half:])
+            return
+        limit = 8 * len(winners)
+        for request, max_add, max_drop in ((requests[0], limit, limit), (requests[1], 0, len(members))):
+            result = post("/update", request, form=True)
+            if ("error" in result or result.get("truncated") or result.get("conforms") is False or any(
+                    type(result.get(k)) is not int or not 0 <= result[k] <= bound
+                    for k, bound in (("asserted", max_add), ("retracted", max_drop)))):
                 raise RuntimeError("unconfirmed PR index update")
-        if not result["retracted"]:
-            # A replay can already be clean. A failed comparison must stay retryable.
-            query = (f"ASK {{ GRAPH {iri(graph)} {{ {iri(ns+repo)} "
-                     f"{iri(ns+'githubPendingPRActivity')} {iri(ns+activity)} }} }}")
-            check = post("/query", {"query": query})
+        if result["retracted"] != len(members):
+            pending = " UNION ".join(f"{{ {iri(r)} {iri(ns+'githubPendingPRActivity')} {iri(a)} }}"
+                                     for r, _, a, _ in members)
+            check = post("/query", {"query": f"ASK {{ GRAPH {iri(graph)} {{ {pending} }} }}"})
             if check.get("result") is not False or check.get("truncated") or "error" in check:
                 raise RuntimeError("unconfirmed PR index acknowledgement")
+
+    for start in range(0, len(rows), 50):
+        finish(rows[start:start+50])
