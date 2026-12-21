@@ -66,7 +66,7 @@ class ReaderParityTests(unittest.TestCase):
         self.assertEqual(latest["head"].value, "latest")
         before, after = results["open_pr_states"]
         self.assertEqual(before[0]["head"].value, "latest")
-        self.assertIsNone(after[0]["head"])
+        self.assertEqual(after[0]["number"].value, "-1")  # Split slot is incomplete.
 
     def test_refuse_before_evaluation(self):
         watch, catalog, pins = self.inputs

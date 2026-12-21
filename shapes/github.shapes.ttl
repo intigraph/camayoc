@@ -20,8 +20,8 @@
 #     byte-identical, so maxCount 1 never sees two values.
 #   - GitHubActivity is one observed change, append-only. Every changing
 #     state (PR open/closed/merged, head, draft, review verdict, run status and
-#     conclusion) rides here. "Current state" is the latest activity, a
-#     read-time judgment (stored queries), never a stored fact.
+#     conclusion) rides here. The open PR index copies the latest evidence
+#     onto separate slots and leaves activity history intact.
 #
 # Natural key: the GitHub node_id (aegis:githubNodeId), global and stable
 # across renames. A push has no node id; its key is repository + ref + before
@@ -428,3 +428,15 @@ aegis:GitHubActivityShape a sh:NodeShape ;
         [ sh:not [ sh:property [ sh:path aegis:githubMerged ; sh:hasValue true ] ] ]
         [ sh:property [ sh:path aegis:githubMergeCommitSha ; sh:minCount 1 ] ]
     ) .
+
+# Operational PR index. Slots and membership are replaceable, history is immutable.
+aegis:githubPRIndexReady a rdf:Property ; rdfs:range xsd:boolean .
+aegis:githubPendingPRActivity a rdf:Property ; rdfs:range aegis:GitHubActivity .
+aegis:githubLatestPRActivity a rdf:Property ; rdfs:range aegis:GitHubActivity .
+aegis:githubOpenPRSlot a rdf:Property ; rdfs:range rdfs:Resource .
+aegis:githubOpenPR a rdf:Property ; rdfs:range aegis:GitHubPullRequest .
+aegis:githubOpenNumber a rdf:Property ; rdfs:range xsd:integer .
+aegis:githubOpenAt a rdf:Property ; rdfs:range xsd:string .
+aegis:githubOpenKind a rdf:Property ; rdfs:range xsd:string .
+aegis:githubOpenHead a rdf:Property ; rdfs:range xsd:string .
+aegis:githubOpenDraft a rdf:Property ; rdfs:range xsd:boolean .

@@ -9,7 +9,7 @@ Conventions: entities (`aegis:GitHubPullRequest`, `aegis:GitHubReview`,
 `aegis:GitHubWorkflowRun`, ...) carry only facts that never change and are
 keyed by GitHub node id. Every changing state rides on an append-only
 `aegis:GitHubActivity` (`aegis:githubEventKind`, `aegis:occurredAt`), so
-"current" is always the latest activity, judged at read time.
+"current" refers to the latest activity. The open set indexes that evidence.
 
 ## Pull requests
 
@@ -52,3 +52,14 @@ keyed by GitHub node id. Every changing state rides on an append-only
 9. Which `GitHubLabel` does a PR link to via `githubLabel`, and which
    activity added or removed it? Can a deadline still address the label
    by repository and node id or `githubName` after removal?
+
+## Open pull request index
+
+Which activity won for each PR, including closed PRs that might receive a
+late delivery (`githubLatestPRActivity`)? Which winners are open in this
+repository (`githubOpenPRSlot`)? Has the repository been reconciled
+(`githubPRIndexReady`), and which accepted events still await indexing
+(`githubPendingPRActivity`)?
+Can we list the PR, number, instant, action, optional head and draft flag
+without joining history (`githubOpenPR`, `githubOpenNumber`, `githubOpenAt`,
+`githubOpenKind`, `githubOpenHead`, `githubOpenDraft`)?
