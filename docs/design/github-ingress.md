@@ -505,8 +505,21 @@ and acknowledgement behavior.
 
 ## 8. Stored queries (written with the producer)
 
-All three run against a quipu 0.16.0 store built from the recorded deliveries
-(`tests/test_github_ingress.py`):
+All four read one named graph. Existing `/ask` calls use the default
+`https://camayoc.local/operational/github`. For a custom plane namespace,
+pass the writer’s `graph_iri()` as the optional IRI parameter
+`params.githubGraph`. Every join, including the search for newer events,
+stays in that graph. ROOT and other named graphs cannot supply missing facts.
+Keep the existing required parameters and check `truncated` before treating
+a response as complete.
+
+`tests/test_github_queries.py` loads the manifests into a disposable
+`quipu-server` and checks each completed `/ask` against a 512 KiB peak
+allocation budget. This gives headroom above the roughly 280 KiB measured
+with 64 additional PRs in the selected graph and 1,024 PR events spread
+over 16 unrelated graphs. The budget applies to this fixture. Work still
+depends on the selected graph’s contents and the size of the answer.
+`tests/test_github_ingress.py` also checks recorded deliveries.
 
 - `camayoc_github_pr_current_state`: a PR's state, merged flag, head and draft
   flag, from its latest `pull_request.*` activity. It takes the exact PR node
