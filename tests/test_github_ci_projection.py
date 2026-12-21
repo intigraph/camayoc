@@ -192,6 +192,34 @@ class Projection(unittest.TestCase):
             self.assertEqual(body[kind].get("workflow_id"), row["workflow_id"])
             self.assertEqual(row["etype"], "GitHubCheckRun" if kind == "check_run" else "GitHubWorkflowRun")
 
+    def test_interleaved_windows_and_sparse_replay(self):
+        history = {}
+
+        def apply(window, writes):
+            before = self.db.total_changes
+            cost = ci.apply_batch(self.db, window)
+            self.assertEqual(writes, cost.writes)
+            self.assertEqual(writes, self.db.total_changes - before)
+            for row in window:
+                history.setdefault(row["sha"], []).append(row)
+            expected = [row for sha in sorted(history) for row in ci.compact(history[sha])]
+            self.assertEqual(expected, self.rows())
+            self.assertEqual(ci.default_branch_ci(expected, "main"),
+                             ci.default_branch_ci(self.rows(), "main"))
+
+        for index, count in enumerate((8, 15, 21)):
+            with self.subTest(heads=count):
+                # Every head gets a workflow and a check with the same name.
+                # Later passes add distinct check identities to the same bucket.
+                window = [event(index * 50 + i, index + 1, check=i >= count,
+                                head=f"{i % count:040x}") for i in range(50)]
+                apply(window, 2 * count)
+                updates = [event(index * 50 + count + i, index + 10, check=True,
+                                 head=f"{i:040x}", result="failure")
+                           for i in (0, count - 1)]
+                apply(updates, 2)
+                apply(list(reversed(window + updates)), 0)
+
     def test_head_identity_change_rolls_back_other_names(self):
         original = event(1, 1)
         ci.apply_batch(self.db, [original])

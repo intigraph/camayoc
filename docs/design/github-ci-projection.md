@@ -57,7 +57,10 @@ variants. Keep the union required by the following independent readers.
 
 Use a dedicated SQLite connection. Group before acquiring the writer lock,
 then BEGIN IMMEDIATE before reading prior records. Concurrent writers serialize.
-One upsert per changed name and type at most, one commit for the whole batch.
+Use one upsert per changed type and name within each scoped head and one
+commit for the whole batch. This bounds sparse rewrites to the affected
+names, even when many heads recur across batches. Multiple runs with
+the same name share a row and retain their separate entity identities.
 Group pending and completed actions by entity type. Check repository identity
 across names using the head prefix under the same lock. Recompact the union
 per head on read to resolve renames and restore byte order before windowing.
@@ -73,6 +76,11 @@ SQLite proves local transaction semantics only. It cannot atomically advance
 a remote history writer or establish source completeness. The example read
 API assumes complete offline input. Empty results cannot certify freshness.
 Keep append-only history and existing readers authoritative.
+
+The regression suite interleaves 50 deliveries across 8, 15 and 21 heads,
+then updates two checks and replays each window. It compares ordered reads
+with whole-head compaction and counts SQLite row changes independently
+of the writer counters. Head counts alone cannot predict bytes rewritten.
 
 ## Offline comparison
 
