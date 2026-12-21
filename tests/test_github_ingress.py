@@ -524,6 +524,45 @@ class PendingCoalescingTests(unittest.TestCase):
         self.assertEqual(1, changed)
         self.assertEqual(["0", "1", "2"], [row[0] for row in rows])
 
+    def test_index_rechecks_winner_and_scope_before_reduction(self):
+        for mutation in ("retry", "foreign", "changed", "deleted"):
+            with self.subTest(mutation=mutation):
+                spool = gi.Spool(":memory:")
+                spool.add("old", "workflow_run", self.run_payload(), now=0)
+                spool.add("winner", "workflow_run", self.run_payload(
+                    terminal=True, stamp="2026-11-01T02:00:00Z"), now=1)
+                with patch.object(gi.time, "monotonic", side_effect=[0, 0, 20]):
+                    self.assertEqual({"coalescing": 1}, gi.drain_once(spool, actor="t", writer=Collect(), now=2))
+                repos = None
+                if mutation == "retry":
+                    spool.retry("winner", 0, 2, "uncertain")
+                elif mutation == "foreign":
+                    repos = {"another/project"}
+                elif mutation == "changed":
+                    spool.hydrated("winner", self.run_payload(name="different"))
+                else:
+                    spool.conn.execute("DELETE FROM deliveries WHERE id='winner'")
+                result = gi.drain_once(spool, actor="t", writer=Collect(), now=3, repos=repos)
+                self.assertNotIn("superseded", result)
+                self.assertEqual("foreign" if repos else "written", spool.conn.execute(
+                    "SELECT state FROM deliveries WHERE id='old'").fetchone()[0])
+                spool.conn.close()
+
+    def test_legacy_spool_spanning_windows_has_one_final_winner(self):
+        spool = gi.Spool(":memory:")
+        for i in range(550):
+            spool.add(str(i), "workflow_run", self.run_payload(), now=i)
+        spool.add("middle", "workflow_run", self.run_payload(stamp="2026-11-01T02:00:00Z"), now=550)
+        spool.add("final", "workflow_run", self.run_payload(terminal=True, stamp="2026-11-01T03:00:00Z"), now=551)
+        spool.conn.execute("DELETE FROM run_index")
+        writer = Collect()
+        self.assertEqual({"superseded": 551, "written": 1},
+                         gi.drain_once(spool, actor="t", writer=writer, now=600))
+        self.assertEqual(1, len(writer.bodies))
+        self.assertEqual([("superseded pending state by delivery final",)], spool.conn.execute(
+            "SELECT DISTINCT reason FROM deliveries WHERE state='superseded'").fetchall())
+        spool.conn.close()
+
     def test_workflow_preview_is_read_only_and_matches_drain(self):
         for legacy in (True, False):
             with tempfile.TemporaryDirectory() as tmp:

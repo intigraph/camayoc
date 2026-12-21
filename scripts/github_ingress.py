@@ -576,8 +576,6 @@ def _slim(obj: object) -> object:
                 repo = obj[side]["repo"]
                 out[side]["repo"] = ({k: repo[k] for k in ("node_id", "full_name", "id") if k in repo}
                                      if isinstance(repo, dict) else None)
-    if isinstance(obj.get("app"), dict) and isinstance(obj["app"].get("id"), int):
-        out["app"] = {"id": obj["app"]["id"]}
     if isinstance(obj.get("check_suite"), dict) and "head_branch" in obj["check_suite"]:
         out["check_suite"] = {"head_branch": obj["check_suite"]["head_branch"]}
     if "pull_request" in obj:  # an issue that is a PR: keep only the marker
@@ -603,6 +601,10 @@ def redact(payload: object) -> object:
         elif k in ("repository", "label", "pull_request", "review", "comment", "issue", "check_run",
                  "check_suite", "workflow_run", "release", "discussion"):
             out[k] = _slim(v)
+            if k == "check_run" and isinstance(v, dict) and "app" in v:
+                app = v["app"]
+                app_id = app.get("id") if isinstance(app, dict) else None
+                out[k]["app"] = {"id": app_id if isinstance(app_id, int) else None}
     return out
 
 
@@ -721,7 +723,7 @@ def run_candidate(event, raw, occurred_at, *, actor, repos, mapping, mapping_sha
         if (action == "completed") != (obj["status"] == "completed"):
             return None
         if event == "workflow_run":
-            stamp = obj.get("updated_at") or (obj.get("created_at") if action == "requested" else None)
+            stamp = obj.get("created_at") if action == "requested" else obj.get("updated_at")
         elif action == "completed":
             stamp = obj.get("completed_at")
         elif action == "created":

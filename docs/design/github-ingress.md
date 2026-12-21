@@ -646,19 +646,53 @@ deliveries are not reconstructed, and deploying this source never replays rows.
 
 `drain`, integrated `serve`, and `poll` accept `--batch-limit` (default 50,
 range 1 through 10000). This bounds the due batch selected for writing.
-When that batch contains CI runs, the drain also streams the due, unattempted
-check and workflow runs across the spool before writing. It marks older
-deliveries `superseded` and keeps the original order for the remaining writes.
+Before selecting **any** writes, the drain indexes all due, unattempted
+check and workflow runs, including rows beyond the first batch. Only these
+two events participate. Pull requests, pushes and retries keep their place
+in the ordered refill. Run one drain writer per spool.
 
-Each event type groups by repository and head SHA, then check name or
-workflow ID. Older redacted workflow rows without IDs group by workflow name
-only among themselves. A strictly newer validated event can replace even a
-completed result that is still queued. Equal or missing event times, retries,
-hydration, foreign repositories and already settled rows stay untouched.
-The transaction checks that both deliveries are still pending and unattempted.
+The first drain seeds IDs and due times from the pending run index. SQLite
+triggers track new deliveries, hydration, requeues, rescheduling, edits and
+removal in the same transaction as the change. A mapping or repository
+filter change rebuilds the derived index. Bump the scope version in
+`select_due` when changing candidate semantics. The receiver does no mapping.
+
+Each transaction validates up to 100 dirty deliveries or examines up to 100
+groups and supersedes at most 100 rows. It holds the SQLite writer lock for
+that page. The one-time seed scales with the pending CI count. A pass checks
+its ten-second budget between transactions and reports `coalescing: 1` if
+more work remains. It sends nothing in that case. The next pass resumes
+committed work. No group is reduced while a due delivery is unindexed.
+Each reduction reads the current winner and updates strictly older rows
+under the same writer lock. The final completeness check and ordered batch
+selection share a transaction. Arrivals after selection enter the next pass.
+
+Groups match repository full name and node ID, event, head SHA and exact
+name. Workflow IDs and check app IDs must also match when present. Legacy
+rows missing those IDs group only with other such rows. Workflow requests
+use creation time and completions use update time. Checks use start or
+creation time for creation and completion time for completion. Receipt and
+poll times never break ties. Equal latest instants survive, including
+equivalent offsets and fractions. The greatest delivery ID at that instant
+is the audit reference for older rows. Invalid or ignored events, hydration
+placeholders and foreign repositories cannot displace another delivery.
+
 The reason names the replacement. Superseded rows retain their redacted
 bodies indefinitely, so monitor disk usage. The separate recruitment inbox
-is unchanged by coalescing. Run one drain writer per spool.
+is unchanged. Rolling back the drain leaves the additive tables and triggers
+in place. It does not requeue superseded evidence.
+
+To reproduce a cross-window comparison, use a trusted checkout of the
+previous release as `BASE`. Run from this checkout with both commands.
+The benchmark creates a disposable legacy SQLite spool, blocks socket
+connections and counts local simulated posts. Its 21,000 check and workflow
+pairs are separated by 21,000 rows. This measures a deliberately repetitive
+case. The actual reduction depends on the distribution of names and heads.
+
+```sh
+PYTHONPATH="$BASE/scripts" python3 -m scripts.benchmark_github_backlog
+python3 scripts/benchmark_github_backlog.py
+```
 
 To measure a consistent copy without changing it, run the following with the
 same repository filters as the drain. The result counts pending rows and
