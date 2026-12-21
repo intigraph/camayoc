@@ -505,7 +505,7 @@ and acknowledgement behavior.
 
 ## 8. Stored queries (written with the producer)
 
-All four read one named graph. Existing `/ask` calls use the default
+All five queries read one named graph. Existing `/ask` calls use the default
 `https://camayoc.local/operational/github`. For a custom plane namespace,
 pass the writer’s `graph_iri()` as the optional IRI parameter
 `params.githubGraph`. Every join, including the search for newer events,
@@ -521,15 +521,18 @@ over 16 unrelated graphs. The budget applies to this fixture. Work still
 depends on the selected graph’s contents and the size of the answer.
 `tests/test_github_ingress.py` also checks recorded deliveries.
 
-- `camayoc_github_pr_current_state`: a PR's state, merged flag, head and draft
+- `camayoc_github_pr_current_state` keeps the legacy text parameters
+  `repo` (owner/name) and `number`. It also returns the PR IRI in `pr` and
+  sorts by timestamp text. This can differ from instant ordering for offsets.
+- `camayoc_github_pr_current_state_v2`: a PR's state, merged flag, head and draft
   flag, from its latest `pull_request.*` activity. It takes the exact PR node
   IRI (`aegis:github.<node_id>`, the `node_id` every pull_request payload
-  carries). It replaced a repo-and-number lookup that scanned every PR and, on
-  a store with a few thousand PRs, timed out at 30 s.
+  carries). Pass it as `pr`. Never fall back to the legacy lookup, which
+  can scan every PR and has timed out on a store with a few thousand PRs.
 - `camayoc_github_open_pr_states`: the focus set for one repository (its node
   IRI): every PR whose latest `pull_request.*` activity leaves it open, with
   that activity's head and draft flag.
-- Both order by GitHub event time as an instant (`occurredAt` cast to
+- The v2 and open PR queries order by GitHub event time as an instant (`occurredAt` cast to
   `xsd:dateTime`, so fractional seconds and UTC offsets order correctly), never
   by ingest order, and break a tie at one instant by the greater activity IRI.
   `LatestActivityOrderTests` ingests out of order to hold them to that.

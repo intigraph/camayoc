@@ -2678,11 +2678,11 @@ class QuipuRoundTripTests(unittest.TestCase):
         return self.read(template)
 
     def test_stored_queries_answer(self):
-        state = self.stored("camayoc_github_pr_current_state",
+        state = self.stored("camayoc_github_pr_current_state_v2",
                             pr="http://aegis.gastown.local/ontology/github.PR_kwDOTvaTnM8AAAABLF8ZkA")
         self.assertIn('"pull_request.closed"', state)
         self.assertIn("1 results", state)
-        absent = self.stored("camayoc_github_pr_current_state",
+        absent = self.stored("camayoc_github_pr_current_state_v2",
                              pr="http://aegis.gastown.local/ontology/github.PR_kwDOAbsentAbsent0000")
         self.assertIn("0 results", absent)
         ci = self.stored("camayoc_github_default_branch_ci", repo="intigraph/camayoc", branch="main")
@@ -2768,7 +2768,7 @@ class LatestActivityOrderTests(unittest.TestCase):
         return out
 
     def current(self, pr: str) -> list[str]:
-        got = rows(self.stored("camayoc_github_pr_current_state", pr=ONT + "github." + self.nodes[pr]))
+        got = rows(self.stored("camayoc_github_pr_current_state_v2", pr=ONT + "github." + self.nodes[pr]))
         self.assertEqual(1, len(got), got)
         return got[0]
 

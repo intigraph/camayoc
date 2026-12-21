@@ -1,14 +1,20 @@
 {
   "action": "load",
   "name": "camayoc_github_pr_current_state",
-  "description": "github-activity Q1: the state pull request <pr> was left in by its LATEST pull_request.* activity: state, merged, head, draft, base, mergeability, kind, time. <pr> is the PR node IRI, aegis:github.<GitHub node_id>, which every pull_request payload carries; starting from that exact IRI keeps the read bounded on a large github graph (the former repo/number lookup scanned every PR and timed out). Ordering is by GitHub event time as an instant (occurredAt cast to xsd:dateTime, so fractional seconds and UTC offsets order correctly), never ingest order; ties at one instant break deterministically by the greater activity IRI (a digest of the event key). Current state is a read-time judgment over append-only GitHubActivity records; nothing stores it.",
-  "template": "PREFIX aegis: <http://aegis.gastown.local/ontology/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> SELECT ?kind ?at ?state ?merged ?head ?draft ?baseSha ?mergeable ?mergeableState WHERE { GRAPH <{githubGraph}> { ?a aegis:aboutGitHubEntity <{pr}> ; aegis:githubEventKind ?kind ; aegis:occurredAt ?at ; aegis:githubState ?state . OPTIONAL { ?a aegis:githubMerged ?merged } OPTIONAL { ?a aegis:commitSha ?head } OPTIONAL { ?a aegis:githubDraft ?draft } OPTIONAL { ?a aegis:githubBaseSha ?baseSha } OPTIONAL { ?a aegis:githubMergeable ?mergeable } OPTIONAL { ?a aegis:githubMergeableState ?mergeableState } } FILTER(STRSTARTS(?kind, \"pull_request.\")) } ORDER BY DESC(xsd:dateTime(?at)) DESC(STR(?a)) LIMIT 1",
+  "description": "github-activity Q1: the state pull request <repo>#<number> was left in by its LATEST pull_request.* activity (state, merged, head, draft, kind, time). Current state is a read-time judgment over append-only GitHubActivity records in the github graph; nothing stores it.",
+  "template": "PREFIX aegis: <http://aegis.gastown.local/ontology/> SELECT ?pr ?kind ?at ?state ?merged ?head ?draft ?baseSha ?mergeable ?mergeableState WHERE { GRAPH <{githubGraph}> { ?repo aegis:githubFullName \"{repo}\" . } GRAPH <{githubGraph}> { ?pr a aegis:GitHubPullRequest ; aegis:inGitHubRepository ?repo ; aegis:githubNumber ?n . } FILTER(STR(?n) = \"{number}\") GRAPH <{githubGraph}> { ?a aegis:aboutGitHubEntity ?pr ; aegis:githubEventKind ?kind ; aegis:occurredAt ?at ; aegis:githubState ?state . OPTIONAL { ?a aegis:githubMerged ?merged } OPTIONAL { ?a aegis:commitSha ?head } OPTIONAL { ?a aegis:githubDraft ?draft } OPTIONAL { ?a aegis:githubBaseSha ?baseSha } OPTIONAL { ?a aegis:githubMergeable ?mergeable } OPTIONAL { ?a aegis:githubMergeableState ?mergeableState } } FILTER(STRSTARTS(?kind, \"pull_request.\")) } ORDER BY DESC(?at) LIMIT 1",
   "params": [
     {
-      "name": "pr",
-      "type": "iri",
+      "name": "repo",
+      "type": "text",
       "required": true,
-      "description": "the pull request node IRI: http://aegis.gastown.local/ontology/github.<GitHub node_id>"
+      "description": "owner/name"
+    },
+    {
+      "name": "number",
+      "type": "text",
+      "required": true,
+      "description": "pull request number"
     },
     {
       "name": "githubGraph",

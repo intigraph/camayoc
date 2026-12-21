@@ -37,8 +37,13 @@ DATA += run_event("old", "build", EARLY) + run_event("latest", "build", LATE)
 DATA += run_event("first", "test", EARLY) + run_event("other", "test", LATE, "dev")
 
 CASES = {
-    "pr_current_state": ({"pr": "urn:p"}, "kind at state merged head draft baseSha mergeable mergeableState",
+    "pr_current_state_v2": ({"pr": "urn:p"}, "kind at state merged head draft baseSha mergeable mergeableState",
                          [dict(kind="pull_request.opened", at=LATE, state="open", head="new", draft=False)]),
+    # Legacy ordering compares timestamp strings, even for equal instants.
+    "pr_current_state": ({"repo": "org/repo", "number": "1"},
+                         "pr kind at state merged head draft baseSha mergeable mergeableState",
+                         [dict(pr="urn:p", kind="pull_request.closed",
+                               at="2026-01-02T01:00:00+01:00", state="closed")]),
     "open_pr_states": ({"repo": "urn:r"}, "pr number at kind head draft",
                        [dict(pr="urn:p", number=1, at=LATE, kind="pull_request.opened", head="new", draft=False)]),
     "default_branch_ci": ({"repo": "org/repo", "branch": "main"}, "workflow conclusion head at",
@@ -89,6 +94,20 @@ class GitHubQueries(unittest.TestCase):
         self.assertEqual(CASES[suffix][1].split(), result["columns"])
         return result["rows"]
 
+    def test_pr_contracts(self):
+        for suffix, required in [
+            ("pr_current_state", [("repo", "text"), ("number", "text")]),
+            ("pr_current_state_v2", [("pr", "iri")]),
+        ]:
+            name = "camayoc_github_" + suffix
+            manifest = json.loads((ROOT / f"queries/{name}.json").read_text())
+            self.assertEqual(name, manifest["name"])
+            self.assertEqual(
+                [(key, kind, True, None) for key, kind in required] +
+                [("githubGraph", "iri", False, GRAPH)],
+                [(p["name"], p["type"], p["required"], p.get("default")) for p in manifest["params"]],
+            )
+
     def test_scope_and_peak(self):
         with lab(base_ns=A, server=SERVER) as post:
             for suffix in CASES:
@@ -121,7 +140,8 @@ class GitHubQueries(unittest.TestCase):
             for suffix, (params, _, expected) in CASES.items():
                 with self.subTest(graph="alternate", query=suffix):
                     rows = self.measure(post, suffix, dict(params, githubGraph="urn:alternate"))
-                    alternate = [{k: alternate_time if v == LATE else v for k, v in row.items()}
+                    alternate = [{k: v.replace("2026-01-02", "2026-01-03") if k in ("at", "last") else v
+                                  for k, v in row.items()}
                                  for row in expected]
                     self.assertEqual(alternate, rows)
 

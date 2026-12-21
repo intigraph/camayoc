@@ -17,7 +17,8 @@ member. The harness rebuilds the complete manifest before reading. It
 checks graph presence even for the empty member. Pins are synthetic
 evidence and cannot authenticate the contents of an external snapshot.
 
-All four stored templates take one `githubGraph` IRI. The baseline binds
+The four readers exercised here exclude the legacy repo and number lookup.
+All four templates take one `githubGraph` IRI. The baseline binds
 the configured ingress graph. To simulate a future split, the offline
 harness replaces each graph placeholder with an independent variable and
 restricts the query dataset to the verified members in one evaluation. The
@@ -27,7 +28,7 @@ ROOT decoy. Neither belongs to the member selection.
 - `default_branch_ci` keeps the latest workflow conclusion.
 - `participating_threads` joins a comment to a PR across owners before
   grouping and sorting by latest participation.
-- `pr_current_state` applies one global limit even with candidate events
+- `pr_current_state_v2` applies one global limit even with candidate events
   on different owners.
 - `open_pr_states` matches when PR and activity facts stay together.
   The split-event test shows a stale head when they separate. Its first
