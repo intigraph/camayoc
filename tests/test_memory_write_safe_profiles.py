@@ -39,6 +39,7 @@ def lab(*, base_ns=None, server=QUIPU_MEMORY_SERVER):
             port = sock.getsockname()[1]
         base = f'http://127.0.0.1:{port}'
         env = {k: v for k, v in os.environ.items() if not k.startswith('QUIPU_')}
+        env.update(HOME=directory, XDG_DATA_HOME=directory, RAYON_NUM_THREADS="2", TOKIO_WORKER_THREADS="2")
         with (root / 'server.log').open('w+') as log:
             proc = subprocess.Popen([server, '--db', str(root/'store.db'),
                                      '--bind', f'127.0.0.1:{port}'], cwd=root,
