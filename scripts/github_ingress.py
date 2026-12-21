@@ -1175,6 +1175,7 @@ class Writer:
 
     def __init__(self):
         self.ensured: set[str] = set()
+        self.index_prs = os.environ.get("CAMAYOC_GITHUB_PR_INDEX") == "1"
 
     def __call__(self, body: dict) -> None:
         import planes
@@ -1190,6 +1191,9 @@ class Writer:
             self.ensured.add(graph)
         body = dict(body, nodes=[n for n in body["nodes"]
                                  if n["type"] != "GitHubRepository" or not _refresh_repository(body, n)])
+        if self.index_prs:
+            import github_pr_index
+            body = github_pr_index.marked(body)
         try:
             result = planes._post("/episode", body, client=CLIENT)
             if result.get("conforms") is False:
@@ -1231,9 +1235,20 @@ class Writer:
             raise ValueError("incomplete or conflicting episode evidence")
         return True
 
-    @staticmethod
-    def finish(body: dict) -> None:
+    def finish(self, body: dict) -> None:
         import planes
+        if self.index_prs:
+            import github_pr_index
+            ns = _base_ns()
+            for repo, pr, activity, state in github_pr_index.events(body):
+                for update in github_pr_index.updates(ns, body["graph"], ns + repo, ns + pr,
+                                                      ns + activity, state):
+                    result = planes._post("/update", dict(actor=body["actor"], source=body["source"],
+                                                          update=update), client=CLIENT, form=True)
+                    if result.get("conforms") is False or any(
+                            type(result.get(k)) is not int or not 0 <= result[k] <= 8
+                            for k in ("asserted", "retracted")):
+                        raise RuntimeError("unconfirmed PR index update")
         if body["nodes"][0]["properties"]["githubEventKind"] == "pull_request.unlabeled":
             result = planes._post("/update", label_retraction(body), client=CLIENT, form=True)
             if type(result.get("retracted")) is not int or result["retracted"] not in (0, 1):
