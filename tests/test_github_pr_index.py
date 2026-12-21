@@ -8,7 +8,6 @@ from unittest.mock import patch
 import test_github_ingress as ingress
 from test_github_queries import A, GRAPH, ROOT, SERVER, insert, lab, _guard
 import github_pr_index as index
-import planes
 
 gi = ingress.gi
 NAME = "camayoc_github_open_pr_states"
@@ -20,7 +19,8 @@ class OpenIndex(unittest.TestCase):
         self.post = self.enterContext(lab(base_ns=A, server=SERVER))
         self.send("/queries", MANIFEST)
         self.enterContext(patch.dict(os.environ, QUIPU_BASE_NS=A, CAMAYOC_GITHUB_PR_INDEX="1"))
-        self.enterContext(patch.object(planes, "_post", self.send))
+        self.enterContext(patch("planes._post", self.send))
+        self.enterContext(patch.object(gi, "graph_iri", return_value=GRAPH))
         self.repo = ingress.LatestActivityOrderTests.REPO
         self.writer = gi.Writer()
         self.writer.ensured.add(GRAPH)
@@ -128,11 +128,11 @@ class OpenIndex(unittest.TestCase):
         self.addCleanup(spool.conn.close)
         payload = ingress.delivery("pull_request.opened")["body"]
         spool.add("first", "pull_request", payload, now=0)
-        with patch.object(planes, "_post", lose_ack):
+        with patch("planes._post", lose_ack):
             self.assertEqual(gi.drain_once(spool, actor="test", writer=self.writer, now=1), {"retry": 1})
         self.assertEqual(self.read(), [{"number": -1}])
         self.assertTrue(spool.receipt("first"))
-        with patch.object(planes, "_post", wraps=self.send) as post:
+        with patch("planes._post", wraps=self.send) as post:
             self.assertEqual(gi.drain_once(spool, actor="test", writer=self.writer, now=100), {"written": 1},
                              list(spool.conn.execute("SELECT reason FROM deliveries")))
             self.assertNotIn("/episode", [c.args[0] for c in post.call_args_list])
