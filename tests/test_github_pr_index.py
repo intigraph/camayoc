@@ -110,6 +110,45 @@ class OpenIndex(unittest.TestCase):
         self.writer.finish(batch)
         self.assertEqual([r["number"] for r in self.read()], [1, 2, 3, 4])
 
+    def test_partial_batch_recovery(self):
+        self.add(f"<{self.repo}> a:githubPRIndexReady true .")
+        event = ingress.LatestActivityOrderTests.pr_event
+        node = "PR_kwDOTvaTnM8AAAAOrderA"
+        first = event("opened", node, 1, "a"*40, False, "open", "2026-01-01T00:00:00Z")
+        close = event("closed", node, 1, "b"*40, False, "closed", "2026-01-01T00:00:01Z")
+        other = event("opened", node+"B", 2, "c"*40, True, "open", "2026-01-01T00:00:01Z")
+        batch = gi.merge_episodes([close, first, other])
+        self.send("/episode", index.marked(gi.merge_episodes([first, other])))
+        # Missing close evidence prevents advancing the first slot. Only the
+        # independent second slot can be acknowledged.
+        with self.assertRaisesRegex(RuntimeError, "acknowledgement"):
+            self.writer.finish(batch)
+        self.assertEqual(self.read(), [{"number": -1}])
+        self.send("/episode", index.marked(close))
+        with patch("planes._post", wraps=self.send) as post:
+            self.writer.finish(batch)
+            self.assertEqual([c.args[0] for c in post.call_args_list], ["/update", "/update", "/query"])
+        self.assertEqual([r["number"] for r in self.read()], [2])
+        self.writer.finish(first)
+        self.assertEqual([r["number"] for r in self.read()], [2])
+
+    def test_batch_tie_and_refusal(self):
+        self.add(f"<{self.repo}> a:githubPRIndexReady true .")
+        event = ingress.LatestActivityOrderTests.pr_event
+        bodies = [event("synchronize", "PR_kwDOTvaTnM8AAAAOrderA", 1, c*40, False, "open", stamp)
+                  for c, stamp in [("a", "2026-01-01T01:00:00.10+01:00"), ("b", "2026-01-01T00:00:00.1Z")]]
+        bodies.sort(key=lambda body: body["nodes"][0]["name"], reverse=True)
+        batch = gi.merge_episodes(bodies)
+        self.send("/episode", index.marked(batch))
+        with patch("planes._post", return_value={"asserted": 0, "retracted": 0, "conforms": False}):
+            with self.assertRaisesRegex(RuntimeError, "update"):
+                self.writer.finish(batch)
+        self.assertEqual(self.read(), [{"number": -1}])
+        with patch("planes._post", wraps=self.send) as post:
+            self.writer.finish(batch)
+            self.assertEqual(post.call_count, 2)
+        self.assertEqual(self.read()[0]["head"], bodies[0]["nodes"][0]["properties"]["commitSha"])
+
     def test_broken_slot(self):
         self.add(f"<{self.repo}> a:githubPRIndexReady true ; a:githubOpenPRSlot <urn:broken> .")
         self.assertEqual(self.read(), [{"number": -1}])
