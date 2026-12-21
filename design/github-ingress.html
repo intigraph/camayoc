@@ -715,7 +715,9 @@ carries). Pass it as <code>pr</code>. Never fall back to the legacy lookup, whic
 can scan every PR and has timed out on a store with a few thousand PRs.</li>
 <li><code>camayoc_github_open_pr_states</code>: the focus set for one repository (its node
 IRI): every PR whose latest <code>pull_request.*</code> activity leaves it open, with
-that activity's head and draft flag.</li>
+that activity's head and draft flag. This requires the
+<a href="github-open-pr-index.html">reconciled open PR index</a>. Reject the entire
+response on number -1 or incomplete coverage.</li>
 <li>The v2 and open PR queries order by GitHub event time as an instant (<code>occurredAt</code> cast to
 <code>xsd:dateTime</code>, so fractional seconds and UTC offsets order correctly), never
 by ingest order, and break a tie at one instant by the greater activity IRI.
