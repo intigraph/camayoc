@@ -136,7 +136,7 @@ class Projection(unittest.TestCase):
                 event(4, 2, "lint")]
         ci.apply_batch(self.db, rows)
         query = json.loads((ROOT / "queries/camayoc_github_default_branch_ci.json").read_text())["template"]
-        prefix, select = query.split("SELECT", 1)
+        prefix, _ = query.split("SELECT", 1)
         triples = [f'<urn:r> aegis:githubFullName "{REPO}" .']
         for r in rows:
             triples.append(f"""<{r['e']}> aegis:githubName "{r['name']}" .
@@ -164,6 +164,32 @@ class Projection(unittest.TestCase):
         ci.apply_batch(self.db, [one, two])
         self.assertEqual(max(one["a"], two["a"]), winners(self.rows())[0]["a"])
         self.assertEqual(0, ci.apply_batch(self.db, [two, one, one]).writes)
+
+    def test_windowed_replay(self):
+        history = [event(1, 1, "assets", check=True),
+                   event(1, 3, "assets", check=True, result="failure"),
+                   event(1, 5, "assets", check=True, result="neutral"),
+                   event(2, 4, attempt=2), event(2, 6, attempt=1, result="failure")]
+        pushes = [("refs/tags/v1", HEAD)]
+        for row in reversed(history):
+            ci.apply_batch(self.db, [row])
+        for r in history:
+            expected = [x for x in history if x["at"] >= r["at"]]
+            actual = ci.read(self.db, GRAPH, REPO, since=r["at"])
+            self.assertEqual(state(expected, ["build"]), state(actual, ["build"]))
+            self.assertEqual(release(expected, "v1", pushes), release(actual, "v1", pushes))
+        self.assertEqual(0, ci.apply_batch(self.db, history).writes)
+
+    def test_recorded_redacted_deliveries(self):
+        for kind in ("workflow_run", "check_run"):
+            path = ROOT / "tests/fixtures/github/deliveries" / f"{kind}.completed.json"
+            body = ci.github_ingress.redact(json.loads(path.read_text())["body"])
+            row = ci.delivery(GRAPH, "urn:test:", kind, body)
+            self.assertEqual(body[kind]["html_url"], row["url"])
+            self.assertEqual(body[kind].get("updated_at"), row["updated"])
+            self.assertEqual(body[kind].get("completed_at") or row["updated"], row["completed"])
+            self.assertEqual(body[kind].get("workflow_id"), row["workflow_id"])
+            self.assertEqual(row["etype"], "GitHubCheckRun" if kind == "check_run" else "GitHubWorkflowRun")
 
     def test_concurrent_writers(self):
         barrier = threading.Barrier(2)
@@ -207,3 +233,9 @@ class Projection(unittest.TestCase):
         self.assertEqual((38580, 877), (cost.events, cost.writes))
         self.assertEqual(215, len(ci.read(self.db, GRAPH, REPO, "0" * 40)))
         self.assertGreater(cost.output_bytes, cost.input_bytes)
+        # An additional distinct check per head forces a full record rewrite.
+        extra = ci.apply_batch(self.db, (dict(check, sha=f"{i:040x}", name="extra",
+                                             a=f"urn:new:{i}", e=f"urn:extra:{i}") for i in range(877)))
+        print("CI incremental", extra)
+        self.assertEqual(877, extra.writes)
+        self.assertGreater(extra.output_bytes, cost.output_bytes)

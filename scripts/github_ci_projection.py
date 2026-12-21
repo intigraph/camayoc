@@ -53,30 +53,36 @@ def encode(value):
 def compact(rows):
     """Union of sufficient witnesses for three independent reader orderings."""
     entities, triggers, workflows = {}, {}, {}
-    for row in rows:
+    keep = []
+    # The consumer applies STR(?at) >= since before ranking. Scanning
+    # backwards, save each change of winner for any possible cutoff.
+    unique = {encode(r): r for r in rows}
+    for raw in sorted(unique, key=lambda b: (unique[b]["at"], b), reverse=True):
+        row = unique[raw]
         # Branch filtering precedes entity selection. Keep enough for both
         # filtered and unfiltered reads, even across changes of branch.
         key = row["etype"], row["e"], row["base"]
-        order = row["ts"], row["a"], encode(row)
+        order = row["ts"], row["a"], raw
         candidate = row["attempt"] or 0, order
-        if key not in entities or candidate > entities[key][0]:
-            entities[key] = candidate, row
+        if key not in entities or candidate > entities[key]:
+            entities[key] = candidate
+            keep.append(raw)
         if row["etype"] == "GitHubCheckRun" and row["status"] == "completed" and row["conclusion"]:
             name = row["name"]
-            if name not in triggers or order < triggers[name][0]:
-                triggers[name] = order, row
+            if name not in triggers or order < triggers[name]:
+                triggers[name] = order
+                keep.append(raw)
         if row["kind"] == "workflow_run.completed":
             key = row["base"], row["name"]
             when = instant(row["at"])
             if key not in workflows or when > workflows[key][0]:
                 workflows[key] = when, []
             if when == workflows[key][0]:
-                workflows[key][1].append(row)
+                workflows[key][1].append(raw)
 
-    keep = [r for _, r in entities.values()] + [r for _, r in triggers.values()]
     for _, tied in workflows.values():
         keep.extend(tied)
-    return [json.loads(raw) for raw in sorted({encode(r) for r in keep})]
+    return [unique[raw] for raw in sorted(set(keep))]
 
 
 @dataclass
@@ -125,14 +131,15 @@ def apply_batch(db, rows):
     return cost
 
 
-def read(db, graph, repo, sha=None):
+def read(db, graph, repo, sha=None, *, since=None):
     """Return CI rows for one head or a consistent repository snapshot."""
     sql = "SELECT payload FROM ci_heads_v1 WHERE graph=? AND repo=?"
     args = (graph, repo.lower())
     if sha is not None:
         sql += " AND sha=?"
         args += (sha.lower(),)
-    return [row for (blob,) in db.execute(sql + " ORDER BY sha", args) for row in json.loads(blob)]
+    return [row for (blob,) in db.execute(sql + " ORDER BY sha", args) for row in json.loads(blob)
+            if since is None or row["at"] >= since]
 
 
 def default_branch_ci(rows, branch):
