@@ -1,4 +1,5 @@
 """Rehearse GitHub stored SELECTs on synthetic named graphs in memory."""
+from itertools import count
 from pathlib import Path
 import re
 
@@ -22,11 +23,14 @@ def queries():
     for reader, params in READERS.items():
         name = "camayoc_github_" + reader
         spec = dataset.load(ROOT / "queries" / (name + ".json"))
-        dataset.require(spec["name"] == name and
-                        {p["name"] for p in spec["params"]} == params.keys(),
+        graph, = [p for p in spec["params"] if p["name"] == "githubGraph"]
+        dataset.require(spec["name"] == name and graph["type"] == "iri" and
+                        not graph["required"] and graph["default"] and
+                        {p["name"] for p in spec["params"] if p["required"]} == params.keys(),
                         "unexpected reader contract")
         body = spec["template"]
-        dataset.require(not re.search(r"\b(SERVICE|FROM)\b", body, re.I),
+        dataset.require("GRAPH <{githubGraph}>" in body and
+                        not re.search(r"\b(SERVICE|FROM)\b|GRAPH\s+(?!<\{githubGraph\}>)", body, re.I),
                         "expected local dataset selection")
         namespaces.add(re.search(r"PREFIX aegis: <([^>]+)>", body)[1])
         for key, value in params.items():
@@ -99,6 +103,14 @@ def fixture(manifest, namespace):
 
 
 def evaluate(store, body, graphs):
+    dataset.require(bool(graphs), "empty named dataset")
+    if len(graphs) == 1:
+        body = body.replace("<{githubGraph}>", str(graphs[0]))
+    else:
+        # Simulate the proposed split only within the explicit in-memory dataset.
+        # Independent blocks may join across owners, never within a single block.
+        selectors = count()
+        body = re.sub(r"<\{githubGraph\}>", lambda _: f"?member{next(selectors)}", body)
     result = store.query(body, default_graph=[], named_graphs=graphs)
     # Keep order, multiplicity, unbound columns and RDF term types.
     return [dict(zip((v.value for v in result.variables), row)) for row in result]
