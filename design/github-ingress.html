@@ -690,8 +690,20 @@ ingestion, an out-of-scope repository produces no facts and a duplicate
 delivery cannot create another activity. Section 4.1 specifies the refusal
 and acknowledgement behavior.</p>
 <h2 id="8-stored-queries-written-with-the-producer"><a class="header" href="#8-stored-queries-written-with-the-producer">8. Stored queries (written with the producer)</a></h2>
-<p>All three run against a quipu 0.16.0 store built from the recorded deliveries
-(<code>tests/test_github_ingress.py</code>):</p>
+<p>All four read one named graph. Existing <code>/ask</code> calls use the default
+<code>https://camayoc.local/operational/github</code>. For a custom plane namespace,
+pass the writer’s <code>graph_iri()</code> as the optional IRI parameter
+<code>params.githubGraph</code>. Every join, including the search for newer events,
+stays in that graph. ROOT and other named graphs cannot supply missing facts.
+Keep the existing required parameters and check <code>truncated</code> before treating
+a response as complete.</p>
+<p><code>tests/test_github_queries.py</code> loads the manifests into a disposable
+<code>quipu-server</code> and checks each completed <code>/ask</code> against a 512 KiB peak
+allocation budget. This gives headroom above the roughly 280 KiB measured
+with 64 additional PRs in the selected graph and 1,024 PR events spread
+over 16 unrelated graphs. The budget applies to this fixture. Work still
+depends on the selected graph’s contents and the size of the answer.
+<code>tests/test_github_ingress.py</code> also checks recorded deliveries.</p>
 <ul>
 <li><code>camayoc_github_pr_current_state</code>: a PR's state, merged flag, head and draft
 flag, from its latest <code>pull_request.*</code> activity. It takes the exact PR node
