@@ -1208,7 +1208,14 @@ class Writer:
                 raise EpisodeUncertain(str(exc), body) from exc
             raise
 
-        self.finish(body)
+        try:
+            self.finish(body)
+        except Exception as exc:
+            if self.index_prs:
+                # Resume the accepted batch by receipt even if a retry would
+                # elide different repository metadata or split the batch.
+                raise EpisodeUncertain(str(exc), body) from exc
+            raise
 
     @staticmethod
     def confirmed(graph: str, name: str, expected: str) -> bool:
@@ -1231,7 +1238,8 @@ class Writer:
         if not rows:
             return False
         at = rows[0].get("at")
-        if isinstance(at, dict) and at.get("datatype") == "xsd:dateTime":
+        if isinstance(at, dict) and at.get("datatype") in (
+                "xsd:dateTime", "http://www.w3.org/2001/XMLSchema#dateTime"):
             at = at.get("value")
         if (len(rows) != 1 or not isinstance(at, str)
                 or not at.strip() or rows[0].get("hash") != expected):
@@ -1251,7 +1259,7 @@ class Writer:
 
 
 class EpisodeUncertain(Exception):
-    """Only a sent /episode with an indeterminate outcome needs read-back."""
+    """Read back a sent episode before resuming unfinished work."""
 
     def __init__(self, message: str, sent: dict):
         super().__init__(message)

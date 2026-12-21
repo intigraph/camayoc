@@ -101,7 +101,7 @@ class OpenIndex(unittest.TestCase):
         episode = time.perf_counter() - start
         self.assertTrue(self.writer.confirmed(GRAPH, index.marked(batch)["name"],
                                               gi.episode_content_hash(index.marked(batch))))
-        self.assertEqual(self.read(), [{"number": -1}] * 4)
+        self.assertEqual(self.read(), [{"number": -1}])
         start = time.perf_counter()
         self.writer.finish(batch)
         overhead = time.perf_counter() - start
@@ -116,24 +116,27 @@ class OpenIndex(unittest.TestCase):
 
     def test_interrupted_acknowledgement(self):
         self.add(f"<{self.repo}> a:githubPRIndexReady true .")
-        event = ingress.LatestActivityOrderTests.pr_event
-        body = event("opened", "PR_kwDOTvaTnM8AAAAOrderA", 1, "1"*40, False,
-                     "open", "2026-01-01T00:00:00Z")
-        self.send("/episode", index.marked(body))
-        calls = 0
+        calls = []
 
-        def lose_ack(*args, **kwargs):
-            nonlocal calls
-            calls += 1
-            if calls == 2:
+        def lose_ack(path, request, **kwargs):
+            calls.append(path)
+            if calls.count("/update") == 2:
                 raise TimeoutError()
-            return self.send(*args, **kwargs)
+            return self.send(path, request, **kwargs)
 
-        with self.assertRaises(TimeoutError):
-            index.maintain(lose_ack, A, body)
+        spool = gi.Spool(":memory:")
+        self.addCleanup(spool.conn.close)
+        payload = ingress.delivery("pull_request.opened")["body"]
+        spool.add("first", "pull_request", payload, now=0)
+        with patch.object(planes, "_post", lose_ack):
+            self.assertEqual(gi.drain_once(spool, actor="test", writer=self.writer, now=1), {"retry": 1})
         self.assertEqual(self.read(), [{"number": -1}])
-        self.writer.finish(body)
-        self.assertEqual([r["number"] for r in self.read()], [1])
+        self.assertTrue(spool.receipt("first"))
+        with patch.object(planes, "_post", wraps=self.send) as post:
+            self.assertEqual(gi.drain_once(spool, actor="test", writer=self.writer, now=100), {"written": 1},
+                             list(spool.conn.execute("SELECT reason FROM deliveries")))
+            self.assertNotIn("/episode", [c.args[0] for c in post.call_args_list])
+        self.assertEqual([r["number"] for r in self.read()], [payload["pull_request"]["number"]])
 
     def test_order_and_recovery(self):
         self.assertEqual(self.read(), [{"number": -1}])
