@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import threading
@@ -215,6 +216,22 @@ class Projection(unittest.TestCase):
         self.assertEqual(2, ci.apply_batch(self.db, batch).writes)
         with closing(sqlite3.connect(self.path)) as restarted:
             self.assertEqual(0, ci.apply_batch(restarted, batch).writes)
+
+    def test_process_loss_before_commit(self):
+        child = """
+import json, os, sqlite3, sys
+import github_ci_projection as ci
+db = sqlite3.connect(sys.argv[1])
+db.create_function("crash", 0, lambda: os._exit(23))
+db.execute("CREATE TEMP TRIGGER crash_writer AFTER INSERT ON ci_heads_v1 BEGIN SELECT crash(); END")
+ci.apply_batch(db, json.load(sys.stdin))
+"""
+        batch = [event(1, 1), event(2, 2, head=OTHER)]
+        result = subprocess.run([sys.executable, "-c", child, str(self.path)], cwd=ROOT / "scripts",
+                                input=json.dumps(batch), text=True, timeout=15)
+        self.assertEqual(23, result.returncode)
+        self.assertEqual([], self.rows())
+        self.assertEqual(2, ci.apply_batch(self.db, batch).writes)
 
     def test_scale(self):
         self.db.execute("PRAGMA journal_mode=WAL")
