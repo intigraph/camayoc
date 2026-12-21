@@ -221,8 +221,21 @@ jobs:
           echo "${QUIPU_SHA256}  provenance-cli/$asset" | sha256sum -c -
           tar -xzf "provenance-cli/$asset" -C provenance-cli
           echo "QUIPU_PROVENANCE_BIN=$PWD/provenance-cli/quipu-${tag}-x86_64-unknown-linux-gnu/quipu" >> "$GITHUB_ENV"
-          # This release also resolves edge-only types in the destination graph.
-          echo "QUIPU_GITHUB_SERVER_BIN=$PWD/provenance-cli/quipu-${tag}-x86_64-unknown-linux-gnu/quipu-server" >> "$GITHUB_ENV"
+      # Stable releases through 0.19.27 lack request_peak_alloc_bytes.
+      # Pin the telemetry-capable server independently of the provenance CLI.
+      - name: Fetch Quipu server for GitHub integration tests
+        env:
+          QUIPU_TAG: nightly-50615104400-cbbe816b12d280fd8295f44eefff0c1afdd9761e
+          QUIPU_SHA256: 743335d4783d8da5f506a33b27685a329dac625d8f34c0bb7627d4986a843a7b
+        run: |
+          set -euo pipefail
+          asset="quipu-nightly-linux-x86_64.tar.gz"
+          mkdir -p github-server
+          curl -fsSL --retry 3 -o "github-server/$asset" \
+            "https://github.com/intigraph/quipu/releases/download/${QUIPU_TAG}/${asset}"
+          echo "${QUIPU_SHA256}  github-server/$asset" | sha256sum -c -
+          tar -xzf "github-server/$asset" -C github-server ./quipu-server
+          echo "QUIPU_GITHUB_SERVER_BIN=$PWD/github-server/quipu-server" >> "$GITHUB_ENV"
       - name: Install just
         uses: ./.github/actions/install-just
       # Captured rather than merely printed. `unittest` exits 0 when every test
