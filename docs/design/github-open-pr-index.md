@@ -40,17 +40,18 @@ The graph and namespace come from the existing writer configuration.
    deterministic episode name avoids changing the content of an old
    episode under its old name. Activity IRIs and event keys are unchanged.
    Duplicate spool keys already acknowledged need no action.
-2. A single graph-local `/update` replaces a slot's winner, open membership
-   and copied display fields together. Its IRI uses a hash of the two full
+2. One graph-local `/update` replaces the winners, open membership and
+   copied display fields together for distinct slots. Each slot IRI uses a hash of the two full
    IRIs (repository, PR) separated by a zero byte. The winner is the maximum
    of the XSD instant and the activity IRI string, just as in the v2 lookup.
    Offset equivalents tie. A closed or merged winner leaves just its winner
    pointer to prevent stale reopening. A later reopen can win. Replacement
    clears optional fields absent from the new winner. No activity or PR
    facts are retracted.
-3. A second conditional update removes only this pending edge, once the
-   winner is at least as recent. A zero count requires confirming the edge
-   is absent. Refusal, timeout or ambiguous acknowledgement leaves the
+3. A second conditional update checks each activity against its stored
+   winner and removes its pending edge only if the winner is at least as
+   recent. A short count requires confirming that all targeted pending
+   edges are absent. Refusal, timeout or ambiguous acknowledgement leaves the
    delivery retryable. A lost episode reply goes through existing content
    hash reconciliation. Each confirmed member runs the same finish step.
    Replay after either update is safe. During interruption any remaining
@@ -68,8 +69,18 @@ tested engine a combined basic graph pattern incurred history-sized cold
 allocation even for projection predicates. Closed pointers and history
 never occur in the SELECT. Sorting costs O(open log open). Account for
 other open slots in a shared graph and outstanding pending edges when
-sizing the owner. Each PR adds one pending edge, two update requests and
-up to eight slot/membership assertions. Replays may add a confirmation read.
+sizing the owner. Each PR activity adds one pending edge. Each distinct
+slot adds up to eight slot/membership assertions.
+
+Group up to 50 PR activities per episode chunk. Split again if either
+form exceeds 256 KiB and refuse an oversized singleton. Within a chunk,
+compare zoned whole seconds, exact fractional digits and activity IRI to
+select one candidate per slot. The store rechecks that candidate against
+the existing pointer. Each UNION arm binds its own identifiers in the
+episode graph. Closed winners leave the open subject unbound. The second
+request checks all members, including superseded ones. A split or retry
+can revisit the same slot safely. Receipt recovery can still finish
+individual deliveries. There is no batch-wide atomicity across chunks.
 
 ## Backfill and private qualification
 
@@ -113,4 +124,16 @@ and refuses an unavailable explicitly configured binary.
 ```bash
 CAMAYOC_INDEX_SCALE=1 uv run --frozen --python 3.11 --group review \
   python -m pytest -q -s tests/test_github_pr_index.py tests/test_github_queries.py
+```
+
+For write cost, run the following test on each revision with the same
+test file and server binary. Each sample uses a fresh loopback store with
+GitHub shapes loaded. Compare the unmarked episode with marked episode
+plus finish, counting requests before the parity read. Mixed episodes
+alternate PRs and pushes starting with a PR. Repeated updates use distinct
+heads on one PR. Local timings exclude spool handling, contention, routing,
+retries and drain sleep. They cannot establish production capacity.
+
+```bash
+CAMAYOC_INDEX_COST=1 python3 -m unittest discover -s tests -p test_github_index_cost.py
 ```
