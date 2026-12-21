@@ -13,7 +13,7 @@ READERS = {
     "default_branch_ci": {"repo": "demo/repo0", "branch": "main"},
     "open_pr_states": {"repo": "urn:repo:a"},
     "participating_threads": {"login": "reader"},
-    "pr_current_state": {"pr": "urn:pr:a"},
+    "pr_current_state_v2": {"pr": "urn:pr:a"},
 }
 
 

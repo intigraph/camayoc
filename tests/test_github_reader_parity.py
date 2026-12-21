@@ -37,7 +37,7 @@ class ReaderParityTests(unittest.TestCase):
         self.assertEqual((ci["workflow"].value, ci["conclusion"].value), ("build", "success"))
         pr, = results["open_pr_states"][1]
         self.assertEqual((pr["pr"].value, pr["head"].value), ("urn:pr:a", "latest"))
-        current, = results["pr_current_state"][1]
+        current, = results["pr_current_state_v2"][1]
         self.assertEqual(current["head"], pr["head"])
         self.assertIsNone(current["draft"])
         self.assertEqual([(row["thread"].value, row["last"].value)
@@ -47,9 +47,9 @@ class ReaderParityTests(unittest.TestCase):
 
     def test_root_would_change_answer(self):
         graphs = list(self.graphs.values()) + [NamedNode(parity.dataset.ROOT)]
-        row, = parity.evaluate(self.store, self.bodies["pr_current_state"], graphs)
+        row, = parity.evaluate(self.store, self.bodies["pr_current_state_v2"], graphs)
         self.assertEqual(row["state"].value, "closed")
-        row, = self.compare()["pr_current_state"][1]
+        row, = self.compare()["pr_current_state_v2"][1]
         self.assertEqual(row["state"].value, "open")
 
     def test_split_event_global_limit_and_same_graph_join(self):
@@ -57,10 +57,10 @@ class ReaderParityTests(unittest.TestCase):
         for quad in list(self.store.quads_for_pattern(NamedNode("urn:new"), None, None, a)):
             self.store.remove(quad)
             self.store.add(Quad(quad.subject, quad.predicate, quad.object, b))
-        body = self.bodies["pr_current_state"]
+        body = self.bodies["pr_current_state_v2"]
         self.assertEqual([len(parity.evaluate(self.store, body, [g])) for g in (a, b)], [1, 1])
         results = self.compare()
-        before, after = results["pr_current_state"]
+        before, after = results["pr_current_state_v2"]
         self.assertEqual(before, after)
         latest, = after
         self.assertEqual(latest["head"].value, "latest")
