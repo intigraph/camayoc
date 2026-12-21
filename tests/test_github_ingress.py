@@ -378,7 +378,7 @@ class PendingCoalescingTests(unittest.TestCase):
             spool.conn.close()
 
     def test_identity_boundaries_uncertain_order_and_existing_states_are_untouched(self):
-        variants = [dict(workflow_id=123), dict(head_sha="a" * 40)]
+        variants = [dict(workflow_id=123), dict(head_sha="a" * 40), dict(name="renamed")]
         for changes in variants:
             with self.subTest(changes=changes):
                 spool = gi.Spool(":memory:")
@@ -458,17 +458,71 @@ class PendingCoalescingTests(unittest.TestCase):
         self.assertEqual(["add", "tail", "winner"], [row[0] for row in spool.due(5)])
         self.assertEqual(["remove", "add", "tail", "winner"], [row[0] for row in spool.due(100)])
 
-    def test_run_scan_bounds_and_expiry_leave_unproven_rows_intact(self):
-        for expire in (False, True):
-            spool = gi.Spool(":memory:")
+    def test_expired_scan_resumes_after_restart_before_any_write(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "queue.db")
+            spool = gi.Spool(path)
+            for event in ("pull_request", "push"):
+                fixture = "pull_request.opened" if event == "pull_request" else event
+                spool.add(event, event, delivery(fixture)["body"], now=0)
             for i in range(3):
                 spool.add(str(i), "workflow_run", self.run_payload(
-                    stamp=f"2026-11-01T0{i+1}:00:00Z"), now=i)
-            with patch.object(gi, "RUN_SCAN_LIMIT", 3 if expire else 1), \
-                    patch.object(gi.time, "monotonic", side_effect=[0, 0, 0, 2]):
-                result = gi.drain_once(spool, actor="t", writer=Collect(), now=3, batch_limit=1)
-            self.assertEqual({"written": 1}, result)
-            self.assertEqual(["1", "2"], [row[0] for row in spool.due(3)])
+                    stamp=f"2026-11-01T0{i+1}:00:00Z"), now=i+1)
+            writer = Collect()
+            with patch.object(gi, "RUN_SCAN_LIMIT", 1), patch.object(
+                    gi.time, "monotonic", side_effect=[0, 0, 0, 20]):
+                result = gi.drain_once(spool, actor="t", writer=writer, now=5, batch_limit=2)
+            self.assertEqual({"coalescing": 1}, result)
+            self.assertEqual([], writer.bodies)
+            self.assertEqual({"pending": 5}, spool.counts())
+            spool.conn.close()
+            spool = gi.Spool(path)
+            with patch.object(gi, "run_candidate", wraps=gi.run_candidate) as mapped:
+                result = gi.drain_once(spool, actor="t", writer=writer, now=5, batch_limit=2)
+                self.assertEqual(1, mapped.call_count)
+            self.assertEqual({"superseded": 2, "written": 2}, result)
+            self.assertEqual(["2"], [r[0] for r in spool.due(5)])
+            self.assertEqual(2, len(writer.bodies))
+            spool.conn.close()
+
+    def test_receiver_and_retry_between_index_pages(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "queue.db")
+            spool, peer = gi.Spool(path), gi.Spool(path)
+            spool.add("old", "workflow_run", self.run_payload(), now=0)
+            spool.add("middle", "workflow_run", self.run_payload(stamp="2026-11-01T02:00:00Z"), now=1)
+            spool.add("hydrate", "workflow_run", {}, state="hydrate", now=2)
+            transaction = spool._run_transaction
+
+            @contextlib.contextmanager
+            def race():
+                with transaction() as db:
+                    yield db
+                if not peer.has("retry"):
+                    peer.add("retry", "workflow_run", self.run_payload(stamp="2026-11-01T05:00:00Z"), now=3)
+                    peer.retry("retry", 0, 3, "uncertain")
+                    peer.hydrated("hydrate", self.run_payload(terminal=True, stamp="2026-11-01T04:00:00Z"))
+
+            with patch.object(spool, "_run_transaction", race), patch.object(gi, "RUN_SCAN_LIMIT", 1):
+                self.assertEqual({"superseded": 2, "written": 1},
+                                 gi.drain_once(spool, actor="t", writer=Collect(), now=4))
+            self.assertEqual(["retry"], [r[0] for r in spool.due(10)])
+            for (reason,) in spool.conn.execute("SELECT reason FROM deliveries WHERE state='superseded'"):
+                self.assertTrue(reason.endswith("delivery hydrate"))
+            peer.conn.close()
+            spool.conn.close()
+
+    def test_app_identity_and_fractional_instant_ties(self):
+        spool = gi.Spool(":memory:")
+        for i, (app, stamp) in enumerate([(1, "01:00:00.0000001Z"), (1, "03:00:00.00000010+02:00"),
+                                          (2, "02:00:00Z"), (1, "01:00:00Z")]):
+            payload = delivery("check_run.completed")["body"]
+            payload["check_run"].update(app={"id": app}, completed_at="2026-11-01T" + stamp)
+            spool.add(str(i), "check_run", payload, now=i)
+        mapping, sha = gi.load_mapping()
+        rows, changed = spool.select_due(4, 50, actor="t", repos=None, mapping=mapping, mapping_sha=sha)
+        self.assertEqual(1, changed)
+        self.assertEqual(["0", "1", "2"], [row[0] for row in rows])
 
     def test_workflow_preview_is_read_only_and_matches_drain(self):
         for legacy in (True, False):

@@ -54,6 +54,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+from contextlib import contextmanager
 import errno
 import hashlib
 import hmac
@@ -81,8 +82,8 @@ MAPPING_FILE = ROOT / "mappings" / "github.json"
 GRAPH_NAME = "github"
 RETAIN_DAYS = 14  # minimum settled evidence window (aegis-ov41 / aegis-i76h)
 BODY_REPLAY_TTL = 2 * 86400  # independent bounded in-memory replay cache
-RUN_SCAN_LIMIT = 500
-RUN_SCAN_SECONDS = 1.0
+RUN_SCAN_LIMIT = 100  # maximum mappings or supersessions per SQLite transaction
+RUN_SCAN_SECONDS = 10.0
 MAX_PENDING = 10000  # above this the receiver answers 503 instead of filling the disk
 MAX_PENDING_CEILING = 100000  # bound for serve --max-pending (~4 GB of spool)
 GROUP = "github"
@@ -575,6 +576,8 @@ def _slim(obj: object) -> object:
                 repo = obj[side]["repo"]
                 out[side]["repo"] = ({k: repo[k] for k in ("node_id", "full_name", "id") if k in repo}
                                      if isinstance(repo, dict) else None)
+    if isinstance(obj.get("app"), dict) and isinstance(obj["app"].get("id"), int):
+        out["app"] = {"id": obj["app"]["id"]}
     if isinstance(obj.get("check_suite"), dict) and "head_branch" in obj["check_suite"]:
         out["check_suite"] = {"head_branch": obj["check_suite"]["head_branch"]}
     if "pull_request" in obj:  # an issue that is a PR: keep only the marker
@@ -615,6 +618,31 @@ CREATE INDEX IF NOT EXISTS deliveries_pending_order ON deliveries (received_at, 
   WHERE state='pending';
 CREATE INDEX IF NOT EXISTS deliveries_run_order ON deliveries (received_at, id)
   WHERE state='pending' AND attempts=0 AND event IN ('workflow_run','check_run');
+-- Derived work queue. Triggers also cover older receivers and requeues.
+CREATE TABLE IF NOT EXISTS run_index (
+  id TEXT PRIMARY KEY, next_at REAL NOT NULL, dirty INTEGER NOT NULL DEFAULT 1,
+  identity TEXT, stamp TEXT);
+CREATE INDEX IF NOT EXISTS run_dirty ON run_index(next_at,id) WHERE dirty=1;
+CREATE INDEX IF NOT EXISTS run_latest ON run_index(identity,stamp,id);
+CREATE TABLE IF NOT EXISTS run_groups (identity TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS run_config (scope TEXT PRIMARY KEY);
+CREATE TRIGGER IF NOT EXISTS run_added AFTER INSERT ON deliveries
+WHEN NEW.state='pending' AND NEW.attempts=0 AND NEW.event IN ('workflow_run','check_run')
+BEGIN
+  INSERT INTO run_index(id,next_at) VALUES(NEW.id,NEW.next_at);
+END;
+CREATE TRIGGER IF NOT EXISTS run_changed AFTER UPDATE ON deliveries
+WHEN OLD.event IN ('workflow_run','check_run') OR NEW.event IN ('workflow_run','check_run')
+BEGIN
+  DELETE FROM run_index WHERE id=OLD.id;
+  INSERT INTO run_index(id,next_at) SELECT NEW.id,NEW.next_at
+    WHERE NEW.state='pending' AND NEW.attempts=0 AND NEW.event IN ('workflow_run','check_run');
+END;
+CREATE TRIGGER IF NOT EXISTS run_removed AFTER DELETE ON deliveries
+WHEN OLD.event IN ('workflow_run','check_run')
+BEGIN
+  DELETE FROM run_index WHERE id=OLD.id;
+END;
 -- Retention purge runs every drain pass; without this index it scanned the
 -- whole table, bodies included, each time. Existing spools build it on open.
 CREATE INDEX IF NOT EXISTS deliveries_received ON deliveries (received_at);
@@ -666,6 +694,49 @@ def _secure_spool_file(path: str, mode: int, group_shared: bool) -> None:
 
 
 REPO_REFUSAL = "refused without repository metadata: "
+
+
+def run_candidate(event, raw, occurred_at, *, actor, repos, mapping, mapping_sha):
+    """Shared by the read-only preview and the persistent drain index."""
+    try:
+        payload = json.loads(raw)
+        repo, obj = payload["repository"], payload[event]
+        if payload.get("_hydrate") or (repos is not None and repo["full_name"] not in repos):
+            return None
+        episode_for(event, payload, actor=actor, occurred_at=occurred_at,
+                    mapping=mapping, mapping_sha=mapping_sha)
+        workflow = None
+        if event == "workflow_run" and "workflow_id" in obj:
+            workflow = _need(obj, "workflow_id", event, int)
+            if workflow <= 0:
+                return None
+        app = None
+        if event == "check_run" and "app" in obj:
+            app = _need(obj["app"], "id", "app", int)
+            if app <= 0:
+                return None
+        identity = [event, repo["full_name"], repo["node_id"], obj["head_sha"], obj["name"], workflow, app]
+        # Never order by receipt time, poll override or a previous transition.
+        action = payload["action"]
+        if (action == "completed") != (obj["status"] == "completed"):
+            return None
+        if event == "workflow_run":
+            stamp = obj.get("updated_at") or (obj.get("created_at") if action == "requested" else None)
+        elif action == "completed":
+            stamp = obj.get("completed_at")
+        elif action == "created":
+            stamp = obj.get("started_at") or obj.get("created_at")
+        else:
+            return None
+        event_month(stamp)
+        # Keep arbitrary fractional precision on Python 3.10 as well.
+        fraction = re.search(r"\.(\d+)", stamp)
+        seconds = re.sub(r"\.\d+", "", stamp).replace("Z", "+00:00")
+        utc = datetime.fromisoformat(seconds).astimezone(timezone.utc)
+        instant = utc.isoformat()[:19] + (fraction[1].rstrip("0") if fraction else "")
+        return _digest(json.dumps(identity)), instant
+    except (Ignored, Quarantined, ValueError, TypeError, KeyError, AttributeError, OverflowError):
+        return None
 
 
 class Spool:
@@ -826,116 +897,102 @@ class Spool:
             return self.conn.execute("SELECT 1 FROM deliveries WHERE id=?", (delivery,)).fetchone() is not None
 
     def due(self, now: float, limit: int = 50, *, events: tuple[str, ...] | None = None) -> list[tuple]:
+        with self.lock:
+            return self._due(now, limit, events)
+
+    def _due(self, now, limit, events):
         # Filter before LIMIT so unmapped deliveries cannot starve a full batch.
         event_filter = ""
         if events is not None:
             event_filter = " AND event IN (" + ",".join("?" for _ in events) + ")"
-        with self.lock:
-            return self.conn.execute(
-                "SELECT id, event, body, occurred_at, attempts FROM deliveries INDEXED BY deliveries_pending_order "
-                f"WHERE state='pending' AND next_at<=?{event_filter} ORDER BY received_at, id LIMIT ?",
-                (now, *(events or ()), limit)).fetchall()
+        return self.conn.execute(
+            "SELECT id, event, body, occurred_at, attempts FROM deliveries INDEXED BY deliveries_pending_order "
+            f"WHERE state='pending' AND next_at<=?{event_filter} ORDER BY received_at, id LIMIT ?",
+            (now, *(events or ()), limit)).fetchall()
 
-    def pending_runs(self, now: float, limit: int):
-        """Stream a single snapshot without holding the receiver lock during mapping."""
-        with self.lock:
-            # Bound the ordered index walk even if many rows are not due.
-            # Full-spool preview also works on older read-only databases.
-            index = "INDEXED BY deliveries_run_order" if limit >= 0 else ""
-            cursor = self.conn.execute(
-                "SELECT id,event,body,occurred_at FROM ("
-                f"SELECT id,event,body,occurred_at,next_at FROM deliveries {index} "
-                "WHERE state='pending' AND attempts=0 AND event IN ('workflow_run','check_run') "
-                "ORDER BY received_at,id LIMIT ?) WHERE next_at<=?", (limit, now))
-        try:
-            while True:
-                with self.lock:
-                    rows = cursor.fetchmany(100)
-                if not rows:
-                    return
-                yield from rows
-        finally:
-            with self.lock:
-                cursor.close()
-
-    def supersession_plan(self, now: float, *, actor: str, repos: set[str] | None,
-                          mapping: dict, mapping_sha: str, bounded: bool = False) -> dict[str, str]:
-        """Find strictly older unattempted deliveries, including across batch boundaries."""
+    def supersession_plan(self, now: float, **context) -> dict[str, str]:
+        """Full read-only preview, including spools predating the index."""
         candidates = []
         latest = {}
-        deadline = time.monotonic() + RUN_SCAN_SECONDS if bounded else None
-        for delivery, event, raw, occurred_at in self.pending_runs(now, RUN_SCAN_LIMIT if bounded else -1):
-            # Never choose a winner from a timing-dependent partial window.
-            if deadline is not None and time.monotonic() >= deadline:
-                return {}
-            try:
-                payload = json.loads(raw)
-                repo = payload["repository"]
-                obj = payload[event]
-                if payload.get("_hydrate") or (repos is not None and repo["full_name"] not in repos):
-                    continue
-                episode_for(event, payload, actor=actor, occurred_at=occurred_at,
-                            mapping=mapping, mapping_sha=mapping_sha)
-                # A timestamp must be supplied by the event, never receipt order.
-                stamp = obj.get("updated_at") or (obj.get("completed_at") if obj.get("status") == "completed"
-                                                  else obj.get("started_at") or obj.get("created_at"))
-                when = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
-                if when.tzinfo is None:
-                    continue
-                # Older redacted spools lack workflow_id. Keep those names in
-                # a separate namespace from known IDs to avoid ambiguous matches.
-                key = obj["name"]
-                if event == "workflow_run" and "workflow_id" in obj:
-                    key = _need(obj, "workflow_id", event, int)
-                    if key <= 0:
-                        continue
-                identity = (event, repo["full_name"], obj["head_sha"], key)
-                candidates.append((delivery, identity, when))
-                latest[identity] = max(latest.get(identity, (when, delivery)), (when, delivery))
-            except (Ignored, Quarantined, ValueError, TypeError, KeyError, AttributeError, OverflowError):
-                continue
+        with self.lock:
+            for delivery, event, raw, occurred_at in self.conn.execute(
+                    "SELECT id,event,body,occurred_at FROM deliveries WHERE state='pending' "
+                    "AND attempts=0 AND event IN ('workflow_run','check_run') AND next_at<=?", (now,)):
+                candidate = run_candidate(event, raw, occurred_at, **context)
+                if candidate:
+                    identity, when = candidate
+                    candidates.append((delivery, identity, when))
+                    latest[identity] = max(latest.get(identity, (when, delivery)), (when, delivery))
         return {delivery: latest[identity][1] for delivery, identity, when in candidates
                 if latest[identity][0] > when}
 
-    def select_due(self, now, limit, *, actor, repos, mapping, mapping_sha):
-        events = ("ping", *mapping["events"])
-        rows = self.due(now, limit, events=events)
-        # Keep the existing trigger. Only a committed supersession can
-        # open slots, and the ordered query then includes due retries too.
-        if not any(event in ("check_run", "workflow_run") for _, event, *_ in rows):
-            return rows, 0
-        plan = self.supersession_plan(now, actor=actor, repos=repos, mapping=mapping,
-                                      mapping_sha=mapping_sha, bounded=True)
-        changed = self.coalesce_pending(plan)
-        if changed:
-            rows = self.due(now, limit, events=events)
-        return rows, len(changed)
-
-    def coalesce_pending(self, replacements: dict[str, str]) -> set[str]:
-        if not replacements:
-            return set()
-        changed = set()
+    @contextmanager
+    def _run_transaction(self):
         with self.lock:
             self.conn.execute("BEGIN IMMEDIATE")
             try:
-                # Replacement rows remain queued; stale snapshots or another
-                # drainer's settlement cannot erase the only retained fact.
-                ids = set(replacements).union(replacements.values())
-                live = {delivery for delivery in ids if self.conn.execute(
-                    "SELECT 1 FROM deliveries WHERE id=? AND state='pending' AND attempts=0",
-                    (delivery,)).fetchone()}
-                for delivery, replacement in replacements.items():
-                    if delivery in live and replacement in live:
-                        reason = f"superseded pending state by delivery {replacement}"
-                        self.conn.execute("UPDATE deliveries SET state='superseded', "
-                                          "reason=CASE WHEN reason IS NULL THEN ? ELSE reason || char(10) || ? END "
-                                          "WHERE id=?", (reason, reason, delivery))
-                        changed.add(delivery)
+                yield self.conn
                 self.conn.execute("COMMIT")
             except BaseException:
                 self.conn.execute("ROLLBACK")
                 raise
+
+    def _reduce_runs(self, db, now):
+        """Consume a bounded set of groups. Leave large groups queued until exhausted."""
+        changed = 0
+        groups = db.execute("SELECT identity FROM run_groups LIMIT ?", (RUN_SCAN_LIMIT,)).fetchall()
+        for (identity,) in groups:
+            winner = db.execute(
+                "SELECT id,stamp FROM run_index WHERE identity=? AND next_at<=? "
+                "ORDER BY stamp DESC,id DESC LIMIT 1", (identity, now)).fetchone()
+            if winner:
+                reason = f"superseded pending state by delivery {winner[0]}"
+                changed += db.execute(
+                    "UPDATE deliveries SET state='superseded', "
+                    "reason=CASE WHEN reason IS NULL THEN ? ELSE reason || char(10) || ? END "
+                    "WHERE id IN (SELECT id FROM run_index WHERE identity=? AND stamp<? "
+                    "AND next_at<=? LIMIT ?)",
+                    (reason, reason, identity, winner[1], now, RUN_SCAN_LIMIT - changed)).rowcount
+                if changed == RUN_SCAN_LIMIT:
+                    break
+            db.execute("DELETE FROM run_groups WHERE identity=?", (identity,))
         return changed
+
+    def select_due(self, now, limit, *, actor, repos, mapping, mapping_sha):
+        """Complete the due index before choosing winners or releasing any writes."""
+        scope = _digest("runs-v1", mapping_sha, json.dumps(sorted(repos) if repos is not None else None))
+        deadline = time.monotonic() + RUN_SCAN_SECONDS
+        changed = 0
+        while time.monotonic() < deadline:
+            with self._run_transaction() as db:
+                if not db.execute("SELECT 1 FROM run_config WHERE scope=?", (scope,)).fetchone():
+                    # One metadata-only seed for legacy spools or changed admission rules.
+                    db.execute("DELETE FROM run_config")
+                    db.execute("DELETE FROM run_groups")
+                    db.execute("DELETE FROM run_index")
+                    db.execute("INSERT INTO run_index(id,next_at) SELECT id,next_at FROM deliveries "
+                               "INDEXED BY deliveries_run_order WHERE state='pending' AND attempts=0 "
+                               "AND event IN ('workflow_run','check_run')")
+                    db.execute("INSERT INTO run_config VALUES(?)", (scope,))
+                dirty = db.execute(
+                    "SELECT id FROM run_index WHERE dirty=1 AND next_at<=? ORDER BY next_at,id LIMIT ?",
+                    (now, RUN_SCAN_LIMIT)).fetchall()
+                if dirty:
+                    for (delivery,) in dirty:
+                        row = db.execute("SELECT event,body,occurred_at FROM deliveries WHERE id=?",
+                                         (delivery,)).fetchone()
+                        candidate = run_candidate(*row, actor=actor, repos=repos, mapping=mapping,
+                                                  mapping_sha=mapping_sha)
+                        if candidate:
+                            db.execute("INSERT OR IGNORE INTO run_groups VALUES(?)", (candidate[0],))
+                        db.execute("UPDATE run_index SET dirty=0,identity=?,stamp=? WHERE id=?",
+                                   (*(candidate or (None, None)), delivery))
+                elif db.execute("SELECT 1 FROM run_groups LIMIT 1").fetchone():
+                    changed += self._reduce_runs(db, now)
+                else:
+                    # No insert, hydration or retry can race the completeness check.
+                    return self._due(now, limit, ("ping", *mapping["events"])), changed
+        return None, changed
 
     def settle(self, delivery: str, state: str, *, reason: str | None = None, activity: str | None = None) -> None:
         with self.lock:
@@ -1480,6 +1537,9 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
                                         mapping=mapping, mapping_sha=sha)
     if superseded:
         out["superseded"] = superseded
+    if rows is None:
+        out["coalescing"] = 1
+        return out
     confirmations = {}
     for delivery, event, raw, occurred_at, attempts in rows:
         if stopped:
