@@ -23,7 +23,9 @@ class Before(gi.Spool):
         rows = self.due(now, limit, events=("ping", *mapping["events"]))
         plan = self.supersession_plan(now, actor=actor, repos=repos, mapping=mapping,
                                       mapping_sha=mapping_sha)
-        changed = self.coalesce_pending(plan)
+        for delivery, winner in plan.items():
+            self.settle(delivery, "superseded", reason=f"superseded pending state by delivery {winner}")
+        changed = plan
         return [row for row in rows if row[0] not in changed], len(changed)
 
 
