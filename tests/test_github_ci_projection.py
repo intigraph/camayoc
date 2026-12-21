@@ -192,6 +192,66 @@ class Projection(unittest.TestCase):
             self.assertEqual(body[kind].get("workflow_id"), row["workflow_id"])
             self.assertEqual(row["etype"], "GitHubCheckRun" if kind == "check_run" else "GitHubWorkflowRun")
 
+    def test_interleaved_windows_and_sparse_replay(self):
+        history = {}
+
+        def apply(window, writes):
+            before = self.db.total_changes
+            cost = ci.apply_batch(self.db, window)
+            self.assertEqual(writes, cost.writes)
+            self.assertEqual(writes, self.db.total_changes - before)
+            for row in window:
+                history.setdefault(row["sha"], []).append(row)
+            expected = [row for sha in sorted(history) for row in ci.compact(history[sha])]
+            self.assertEqual(expected, self.rows())
+            self.assertEqual(ci.default_branch_ci(expected, "main"),
+                             ci.default_branch_ci(self.rows(), "main"))
+
+        for index, count in enumerate((8, 15, 21)):
+            with self.subTest(heads=count):
+                # Every head gets a workflow and a check with the same name.
+                # Later passes add distinct check identities to the same bucket.
+                window = [event(index * 50 + i, index + 1, check=i >= count,
+                                head=f"{i % count:040x}") for i in range(50)]
+                apply(window, 2 * count)
+                updates = [event(index * 50 + count + i, index + 10, check=True,
+                                 head=f"{i:040x}", result="failure")
+                           for i in (0, count - 1)]
+                apply(updates, 2)
+                apply(list(reversed(window + updates)), 0)
+
+    def test_head_identity_change_rolls_back_other_names(self):
+        original = event(1, 1)
+        ci.apply_batch(self.db, [original])
+        changed = dict(event(2, 2, "other", check=True), repository="urn:changed")
+        with self.assertRaisesRegex(ValueError, "repository identity"):
+            ci.apply_batch(self.db, [event(3, 3, "first"), changed])
+        self.assertEqual([original], self.rows())
+
+    def test_head_witness_parity(self):
+        history = [
+            event(1, 1, result="failure"),
+            event(1, 2, attempt=2, result=None),
+            event(1, 3, branch="topic", attempt=3),
+            event(2, 4, workflow_id=99),
+            event(3, 5, check=True, details_url="https://example.org/detail"),
+            event(4, 6, check=True, app={"id": 9}, branch="v1"),
+            event(4, 7, "renamed", check=True, app={"id": 9}, branch="v1"),
+        ]
+        # The reference projection compacts the entire head before windowing.
+        for prefix in range(1, len(history) + 1):
+            batch = history[:prefix]
+            ci.apply_batch(self.db, reversed(batch))
+            expected = ci.compact(batch)
+            self.assertEqual(expected, self.rows())
+            for branch in ("main", "topic", "v1"):
+                self.assertEqual(ci.default_branch_ci(batch, branch),
+                                 ci.default_branch_ci(self.rows(), branch))
+            for row in batch:
+                self.assertEqual([r for r in expected if r["at"] >= row["at"]],
+                                 ci.read(self.db, GRAPH, REPO, HEAD, since=row["at"]))
+        self.assertEqual(0, ci.apply_batch(self.db, history).writes)
+
     def test_concurrent_writers(self):
         barrier = threading.Barrier(2)
 
@@ -206,8 +266,8 @@ class Projection(unittest.TestCase):
 
     def test_abort_then_replay_after_reopen(self):
         batch = [event(1, 1), event(2, 2, head=OTHER)]
-        self.db.execute("""CREATE TRIGGER abort_second BEFORE INSERT ON ci_heads_v1
-                           WHEN (SELECT count(*) FROM ci_heads_v1) > 0
+        self.db.execute("""CREATE TRIGGER abort_second BEFORE INSERT ON ci_checks_v2
+                           WHEN (SELECT count(*) FROM ci_checks_v2) > 0
                            BEGIN SELECT RAISE(ABORT,'injected'); END""")
         with self.assertRaises(sqlite3.IntegrityError):
             ci.apply_batch(self.db, batch)
@@ -223,7 +283,7 @@ import json, os, sqlite3, sys
 import github_ci_projection as ci
 db = sqlite3.connect(sys.argv[1])
 db.create_function("crash", 0, lambda: os._exit(23))
-db.execute("CREATE TEMP TRIGGER crash_writer AFTER INSERT ON ci_heads_v1 BEGIN SELECT crash(); END")
+db.execute("CREATE TEMP TRIGGER crash_writer AFTER INSERT ON ci_checks_v2 BEGIN SELECT crash(); END")
 ci.apply_batch(db, json.load(sys.stdin))
 """
         batch = [event(1, 1), event(2, 2, head=OTHER)]
@@ -232,6 +292,18 @@ ci.apply_batch(db, json.load(sys.stdin))
         self.assertEqual(23, result.returncode)
         self.assertEqual([], self.rows())
         self.assertEqual(2, ci.apply_batch(self.db, batch).writes)
+
+    def test_sparse_update_cost_and_retry(self):
+        checks = [event(i, 1, f"job-{i}", check=True) for i in range(215)]
+        for offset in range(0, len(checks), 50):
+            batch = checks[offset:offset + 50]
+            self.assertEqual(len(batch), ci.apply_batch(self.db, batch).writes)
+        update = event(0, 2, "job-0", check=True, result="failure")
+        cost = ci.apply_batch(self.db, [update, update])
+        self.assertEqual(1, cost.writes)
+        self.assertEqual(len(ci.encode(ci.compact([checks[0], update]))), cost.output_bytes)
+        self.assertEqual(ci.compact(checks + [update]), self.rows())
+        self.assertEqual(0, ci.apply_batch(self.db, checks + [update]).writes)
 
     def test_scale(self):
         self.db.execute("PRAGMA journal_mode=WAL")
@@ -247,12 +319,12 @@ ci.apply_batch(db, json.load(sys.stdin))
         cost = ci.apply_batch(self.db, synthetic())
         wal = Path(str(self.path) + "-wal").stat().st_size
         print("CI synthetic", cost, "WAL bytes", wal)
-        self.assertEqual((38580, 877), (cost.events, cost.writes))
+        self.assertEqual((38580, 38580), (cost.events, cost.writes))
         self.assertEqual(215, len(ci.read(self.db, GRAPH, REPO, "0" * 40)))
         self.assertGreater(cost.output_bytes, cost.input_bytes)
-        # An additional distinct check per head forces a full record rewrite.
+        # An additional distinct check per head writes only its own singleton array.
         extra = ci.apply_batch(self.db, (dict(check, sha=f"{i:040x}", name="extra",
                                              a=f"urn:new:{i}", e=f"urn:extra:{i}") for i in range(877)))
         print("CI incremental", extra)
         self.assertEqual(877, extra.writes)
-        self.assertGreater(extra.output_bytes, cost.output_bytes)
+        self.assertEqual(extra.input_bytes + 2 * extra.events, extra.output_bytes)

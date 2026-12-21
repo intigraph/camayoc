@@ -4,6 +4,7 @@ import json
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import groupby
 
 import github_ingress
 
@@ -94,9 +95,10 @@ class Cost:
 
 
 def initialize(db):
-    db.execute("""CREATE TABLE IF NOT EXISTS ci_heads_v1 (
-        graph TEXT, repo TEXT, sha TEXT, payload BLOB NOT NULL,
-        PRIMARY KEY(graph,repo,sha)) WITHOUT ROWID""")
+    db.execute("""CREATE TABLE IF NOT EXISTS ci_checks_v2 (
+        graph TEXT, repo TEXT, sha TEXT, etype TEXT, name TEXT,
+        repository TEXT NOT NULL, payload BLOB NOT NULL,
+        PRIMARY KEY(graph,repo,sha,etype,name)) WITHOUT ROWID""")
 
 
 def apply_batch(db, rows):
@@ -104,24 +106,33 @@ def apply_batch(db, rows):
     groups = defaultdict(list)
     cost = Cost()
     for row in rows:
-        groups[row["graph"], row["repo"], row["sha"]].append(row)
+        head = row["graph"], row["repo"], row["sha"]
+        groups[head, row["etype"], row["name"]].append(row)
         cost.events += 1
         cost.input_bytes += len(encode(row))
 
     db.execute("BEGIN IMMEDIATE")
     try:
-        for key, incoming in groups.items():
-            old = db.execute("SELECT payload FROM ci_heads_v1 WHERE graph=? AND repo=? AND sha=?",
+        identities = {}
+        for (head, etype, name), incoming in groups.items():
+            if head not in identities:
+                existing = db.execute(
+                    "SELECT repository FROM ci_checks_v2 WHERE graph=? AND repo=? AND sha=? LIMIT 1",
+                    head).fetchone()
+                identities[head] = existing[0] if existing else incoming[0]["repository"]
+            if any(r["repository"] != identities[head] for r in incoming):
+                raise ValueError("repository identity changed")
+            key = (*head, etype, name)
+            old = db.execute("""SELECT payload FROM ci_checks_v2
+                                WHERE graph=? AND repo=? AND sha=? AND etype=? AND name=?""",
                              key).fetchone()
             prior = json.loads(old[0]) if old else []
-            merged = prior + incoming
-            if len({r["repository"] for r in merged}) != 1:
-                raise ValueError("repository identity changed")
-            payload = encode(compact(merged))
+            payload = encode(compact(prior + incoming))
             if not old or old[0] != payload:
-                db.execute("""INSERT INTO ci_heads_v1 VALUES (?,?,?,?)
-                              ON CONFLICT(graph,repo,sha) DO UPDATE SET payload=excluded.payload""",
-                           (*key, payload))
+                db.execute("""INSERT INTO ci_checks_v2 VALUES (?,?,?,?,?,?,?)
+                              ON CONFLICT(graph,repo,sha,etype,name)
+                              DO UPDATE SET payload=excluded.payload""",
+                           (*key, identities[head], payload))
                 cost.writes += 1
                 cost.output_bytes += len(payload)
         db.commit()
@@ -133,13 +144,19 @@ def apply_batch(db, rows):
 
 def read(db, graph, repo, sha=None, *, since=None):
     """Return CI rows for one head or a consistent repository snapshot."""
-    sql = "SELECT payload FROM ci_heads_v1 WHERE graph=? AND repo=?"
+    sql = "SELECT sha, payload FROM ci_checks_v2 WHERE graph=? AND repo=?"
     args = (graph, repo.lower())
     if sha is not None:
         sql += " AND sha=?"
         args += (sha.lower(),)
-    return [row for (blob,) in db.execute(sql + " ORDER BY sha", args) for row in json.loads(blob)
-            if since is None or row["at"] >= since]
+    # An entity can change names. Resolve cross-name winners and restore
+    # canonical head order before applying the reader's lexical window.
+    cursor = db.execute(sql + " ORDER BY sha", args)
+    result = []
+    for _, group in groupby(cursor, key=lambda pair: pair[0]):
+        rows = compact(row for _, blob in group for row in json.loads(blob))
+        result.extend(row for row in rows if since is None or row["at"] >= since)
+    return result
 
 
 def default_branch_ci(rows, branch):
