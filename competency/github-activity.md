@@ -57,7 +57,7 @@ keyed by GitHub node id. Every changing state rides on an append-only
 
 Which activity won for each PR, including closed PRs that might receive a
 late delivery (`githubLatestPRActivity`)? Which winners are open in this
-repository (`githubOpenPRActivity`)? Has the repository been reconciled
+repository (`githubOpenPRSlot`)? Has the repository been reconciled
 (`githubPRIndexReady`), and which accepted events still await indexing
 (`githubPendingPRActivity`)?
 Can we list the PR, number, instant, action, optional head and draft flag

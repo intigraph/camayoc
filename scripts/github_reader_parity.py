@@ -49,7 +49,7 @@ def evidence():
 # The third watched repository has an explicitly empty snapshot.
 FACTS = {
     "demo/repo0": """
-    <urn:repo:a> g:githubPRIndexReady true ; g:githubOpenPRActivity <urn:new> .
+    <urn:repo:a> g:githubPRIndexReady true ; g:githubOpenPRSlot <urn:new> .
     <urn:new> g:githubOpenPR <urn:pr:a> ; g:githubOpenNumber 1 ;
         g:githubOpenKind "pull_request.synchronize" ; g:githubOpenHead "latest" ;
         g:githubOpenAt "2025-01-02T00:00:00Z" .

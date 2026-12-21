@@ -39,6 +39,102 @@ class OpenIndex(unittest.TestCase):
         self.assertFalse(result["truncated"])
         return result["rows"]
 
+    def seed_open(self, start, end):
+        for batch in range(start, end, 16):
+            self.add("".join(f"""
+                <{self.repo}> a:githubOpenPRSlot <urn:slot:{n}> .
+                <urn:slot:{n}> a:githubOpenPR <urn:p:{n}> ; a:githubOpenNumber {n} ;
+                    a:githubOpenKind "pull_request.opened" ; a:githubOpenAt "2026-01-01T00:00:00Z" .
+                """ for n in reversed(range(batch, min(end, batch+16)))))
+
+    def test_unlimited_and_scoped(self):
+        self.add(f"""<{self.repo}> a:githubPRIndexReady true .
+            <urn:other> a:githubOpenPRSlot <urn:outside> ; a:githubPendingPRActivity <urn:x> .
+            <urn:outside> a:githubOpenPR <urn:other> ; a:githubOpenNumber 1 ;
+                a:githubOpenKind "pull_request.opened" ; a:githubOpenAt "2026-01-02T00:00:00Z" .""")
+        self.seed_open(1, 124)
+        self.assertEqual([r["number"] for r in self.read()], list(range(1, 124)))
+
+    def test_history_growth(self):
+        self.add(f"<{self.repo}> a:githubPRIndexReady true .")
+        self.seed_open(1, 66)
+
+        def measure():
+            with (self.post.db_path.parent / "server.log").open() as log:
+                log.seek(0, 2)
+                start = time.perf_counter()
+                rows = self.read()
+                elapsed = (time.perf_counter() - start) * 1000
+                events = [json.loads(line) for line in log if line.startswith("{")]
+            done, = [e for e in events if e.get("event") == "request_complete" and e["path"] == "/ask"]
+            peak = done["request_peak_alloc_bytes"]
+            self.assertEqual([r["number"] for r in rows], list(range(1, 66)))
+            print(f"open=65 read_ms={elapsed:.2f} peak_bytes={peak}", flush=True)
+            return peak
+
+        cold = measure()
+        history = 1024 if os.environ.get("CAMAYOC_INDEX_SCALE") == "1" else 128
+        for start in range(0, history, 32):
+            self.add("".join(f"""
+                <urn:closed:{n}> a:inGitHubRepository <{self.repo}> ; a:githubNumber {n+1000} .
+                <urn:slot:c{n}> a:githubLatestPRActivity <urn:end:{n}> .
+                <urn:end:{n}> a:aboutGitHubEntity <urn:closed:{n}> ;
+                    a:githubEventKind "pull_request.closed" ; a:githubState "closed" ;
+                    a:occurredAt "2026-01-01T00:00:00Z" .
+                <urn:hot:{n}> a:aboutGitHubEntity <urn:p:1> ; a:githubState "open" ;
+                    a:githubEventKind "pull_request.edited" ; a:commitSha "old" ;
+                    a:githubDraft true ; a:occurredAt "2025-01-01T00:00:00Z" .
+                """ for n in range(start, start+32)))
+        self.assertLess(measure(), cold * 2)
+        self.assertLess(measure(), cold * 2)
+
+    def test_batch_replay_and_cost(self):
+        self.add(f"<{self.repo}> a:githubPRIndexReady true .")
+        self.send("/shapes", {"action": "load", "name": "github-test",
+                              "turtle": (ROOT / "shapes/github.shapes.ttl").read_text()})
+        event = ingress.LatestActivityOrderTests.pr_event
+        bodies = [event("opened", f"PR_kwDOTvaTnM8AAAAOrder{n}", n, "a"*40, False,
+                        "open", "2026-01-01T00:00:00Z") for n in range(1, 5)]
+        batch = gi.merge_episodes(bodies)
+        start = time.perf_counter()
+        self.send("/episode", index.marked(batch))
+        episode = time.perf_counter() - start
+        self.assertTrue(self.writer.confirmed(GRAPH, index.marked(batch)["name"],
+                                              gi.episode_content_hash(index.marked(batch))))
+        self.assertEqual(self.read(), [{"number": -1}] * 4)
+        start = time.perf_counter()
+        self.writer.finish(batch)
+        overhead = time.perf_counter() - start
+        print(f"batch=4 episode_ms={1000*episode:.2f} index_ms={1000*overhead:.2f}", flush=True)
+        self.assertEqual([r["number"] for r in self.read()], [1, 2, 3, 4])
+        self.writer.finish(batch)
+        self.assertEqual([r["number"] for r in self.read()], [1, 2, 3, 4])
+
+    def test_broken_slot(self):
+        self.add(f"<{self.repo}> a:githubPRIndexReady true ; a:githubOpenPRSlot <urn:broken> .")
+        self.assertEqual(self.read(), [{"number": -1}])
+
+    def test_interrupted_acknowledgement(self):
+        self.add(f"<{self.repo}> a:githubPRIndexReady true .")
+        event = ingress.LatestActivityOrderTests.pr_event
+        body = event("opened", "PR_kwDOTvaTnM8AAAAOrderA", 1, "1"*40, False,
+                     "open", "2026-01-01T00:00:00Z")
+        self.send("/episode", index.marked(body))
+        calls = 0
+
+        def lose_ack(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise TimeoutError()
+            return self.send(*args, **kwargs)
+
+        with self.assertRaises(TimeoutError):
+            index.maintain(lose_ack, A, body)
+        self.assertEqual(self.read(), [{"number": -1}])
+        self.writer.finish(body)
+        self.assertEqual([r["number"] for r in self.read()], [1])
+
     def test_order_and_recovery(self):
         self.assertEqual(self.read(), [{"number": -1}])
         self.add(f"<{self.repo}> a:githubPRIndexReady true .")
@@ -59,6 +155,16 @@ class OpenIndex(unittest.TestCase):
         row, = self.read()
         self.assertEqual((row["number"], row["head"], row["draft"]), (1, "3"*40, True))
         self.assertEqual(row["kind"], "pull_request.reopened")
+        exact = "camayoc_github_pr_current_state_v2"
+        self.send("/queries", json.loads((ROOT / f"queries/{exact}.json").read_text()))
+        current, = self.send("/ask", dict(name=exact, params={"pr": row["pr"]}))["rows"]
+        for key in ("at", "kind", "head", "draft"):
+            self.assertEqual(current[key], row[key])
+        merged = event("closed", node, 1, "4"*40, False, "closed", "2026-01-02T00:00:00Z")
+        merged["nodes"][0]["properties"].update(githubMerged=True, githubMergeCommitSha="5"*40)
+        self.writer(merged)
+        self.writer.finish(reopen)
+        self.assertEqual(self.read(), [])
 
     def test_tie_and_field_removal(self):
         self.repo = "urn:r"

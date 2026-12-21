@@ -11,7 +11,7 @@ GRAPH = "https://camayoc.local/operational/github"
 EARLY = "2026-01-01T00:00:00Z"
 LATE = "2026-01-02T00:00:00Z"
 DATA = f"""
-<urn:r> a:githubPRIndexReady true ; a:githubOpenPRActivity <urn:z> .
+<urn:r> a:githubPRIndexReady true ; a:githubOpenPRSlot <urn:z> .
 <urn:z> a:githubOpenPR <urn:p> ; a:githubOpenNumber 1 ;
  a:githubOpenKind "pull_request.opened" ; a:githubOpenAt "{LATE}" ;
  a:githubOpenHead "new" ; a:githubOpenDraft false .

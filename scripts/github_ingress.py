@@ -1230,8 +1230,11 @@ class Writer:
             raise ValueError("incomplete episode lookup")
         if not rows:
             return False
-        if (len(rows) != 1 or not isinstance(rows[0].get("at"), str)
-                or not rows[0]["at"].strip() or rows[0].get("hash") != expected):
+        at = rows[0].get("at")
+        if isinstance(at, dict) and at.get("datatype") == "xsd:dateTime":
+            at = at.get("value")
+        if (len(rows) != 1 or not isinstance(at, str)
+                or not at.strip() or rows[0].get("hash") != expected):
             raise ValueError("incomplete or conflicting episode evidence")
         return True
 
@@ -1239,16 +1242,8 @@ class Writer:
         import planes
         if self.index_prs:
             import github_pr_index
-            ns = _base_ns()
-            for repo, pr, activity, state in github_pr_index.events(body):
-                for update in github_pr_index.updates(ns, body["graph"], ns + repo, ns + pr,
-                                                      ns + activity, state):
-                    result = planes._post("/update", dict(actor=body["actor"], source=body["source"],
-                                                          update=update), client=CLIENT, form=True)
-                    if result.get("conforms") is False or any(
-                            type(result.get(k)) is not int or not 0 <= result[k] <= 8
-                            for k in ("asserted", "retracted")):
-                        raise RuntimeError("unconfirmed PR index update")
+            from functools import partial
+            github_pr_index.maintain(partial(planes._post, client=CLIENT), _base_ns(), body)
         if body["nodes"][0]["properties"]["githubEventKind"] == "pull_request.unlabeled":
             result = planes._post("/update", label_retraction(body), client=CLIENT, form=True)
             if type(result.get("retracted")) is not int or result["retracted"] not in (0, 1):
