@@ -139,15 +139,15 @@ class Snapshot:
             stamp = scalar(at, "dateTime" if at.datatype.value.endswith("#dateTime") else "string")
             rank = instant(stamp), a.value
             row = dict(pr=pr.value, number=identities[pr][1], at=stamp, kind=kind)
-            extra = ""
+            extra = []
             for key, field, dtype in (("head", "commitSha", "string"), ("draft", "githubDraft", "boolean")):
                 if g(field) in facts[a]:
                     term = one(a, field)
                     row[key] = scalar(term, dtype)
-                    extra += f" ; g:{field} {term}"
-            self.seed.append((5 + len(row) - 4, f"""{iri(repo)} g:{PENDING} {iri(a)} .
+                    extra.append(f" ; g:{field} {term}")
+            self.seed.append((6 + len(extra), f"""{iri(repo)} g:{PENDING} {iri(a)} .
                 {iri(a)} g:inGitHubRepository {iri(repo)} ; g:aboutGitHubEntity {iri(pr)} ;
-                g:githubState "{state}" ; g:githubEventKind "{kind}" ; g:occurredAt {at}{extra} ."""))
+                g:githubState "{state}" ; g:githubEventKind "{kind}" ; g:occurredAt {at}{"".join(extra)} ."""))
             self.events.append((repo.value, pr.value, a.value, state))
             if pr not in winners or rank > winners[pr][0]:
                 winners[pr] = rank, state, row
