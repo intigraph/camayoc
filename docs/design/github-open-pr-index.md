@@ -137,3 +137,67 @@ retries and drain sleep. They cannot establish production capacity.
 ```bash
 CAMAYOC_INDEX_COST=1 python3 -m unittest discover -s tests -p test_github_index_cost.py
 ```
+
+## Disposable export rehearsal
+
+Run from the repository root on Linux in an isolated workspace. Use an
+independently approved, complete single-transaction N-Triples export of
+one GitHub graph, with no paging or continuation. Keep the files private.
+Supply the SHA-256 of the exact JSON pin file from a trusted source separate
+from the export. Computing a replacement pin from an incomplete download
+invalidates the completeness check.
+
+```bash
+uv run --frozen --python 3.11 --group review python scripts/github_pr_backfill.py \
+  "$PIN_FILE" "$APPROVED_PIN_SHA256" "$EXPORT_NT" "$SERVER_BINARY"
+```
+
+The JSON object has exactly these keys. All hashes are lowercase SHA-256
+hex of file bytes.
+
+- `namespace` and `graph` match the packaged reader prefix and default graph.
+  `repositories` lists every repository node IRI exactly once, including
+  empty repositories.
+- `transaction` is a nonempty snapshot identifier string. `complete` is
+  boolean true. `export_sha256` binds the entire file to this attestation.
+- `triples` counts parsed statements. `prs` and `activities` count distinct
+  typed PRs and GitHub activities. `pr_events` counts distinct activities
+  with a `pull_request.` kind, including closed history.
+- `server_sha256` pins a trusted standalone Linux server executable.
+  `manifests` maps each of the five packaged GitHub query names to the
+  hash of its JSON file.
+
+The exporter must attest graph scope and completeness at the pinned
+transaction. A local file cannot prove the exporter saw every source page.
+Repository and PR node IDs must resolve to their subject IRIs. Every PR
+needs history and a unique positive number within its repository. PR
+events need matching activity keys, repository and entity edges, a state,
+a kind and a zoned string timestamp. Include available merged, draft and
+head values. The reducer checks cardinality before ranking events.
+
+The harness reconstructs only the facts needed for index updates plus
+one pending edge per event. It ignores old projection data. It accepts
+no endpoint, owner path or credentials. The child uses a private temporary
+directory, an isolated environment and a single loopback connection whose
+accepted socket must belong to the child according to Linux procfs.
+Run only in a private environment with no other clients or upstream access.
+The entire export must fit in memory and each predicate scan must fit in
+one complete response. A refusal, truncation or ambiguous write fails the
+run. Discard the temporary store and start fresh after any failure.
+
+Only exact projection parity permits local readiness. The script then
+compares ordered default and explicit graph results and prints aggregate
+timings and server allocation peaks. The cold sample is the first read
+for that repository after readiness. These measurements exclude source
+export, episode acceptance and production contention. No readiness or
+configuration survives teardown. This does not qualify owner routing,
+atomicity, production capacity, delivery coverage or reader activation.
+
+For a synthetic rehearsal including interrupted replay and history growth
+with a compatible server on PATH, run the following command.
+
+```bash
+CAMAYOC_INDEX_SCALE=1 uv run --frozen --python 3.11 --group review \
+  python -m pytest -q -s tests/test_github_pr_backfill.py \
+  tests/test_github_pr_index.py tests/test_github_queries.py
+```

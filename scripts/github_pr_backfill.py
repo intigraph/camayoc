@@ -16,6 +16,7 @@ from urllib.parse import urlencode
 
 from pyoxigraph import Literal, NamedNode, RdfFormat, parse
 
+from github_ingress import node_name
 import github_pr_index
 
 NAME = "camayoc_github_open_pr_states"
@@ -66,15 +67,23 @@ def scalar(term, kind):
 
 
 class Snapshot:
-    def __init__(self, pin, data, manifest):
+    def __init__(self, pin, data):
+        require(set(pin) == {
+            "namespace", "graph", "complete", "transaction", "export_sha256", "server_sha256",
+            "manifests", "repositories", "triples", "activities", "prs", "pr_events",
+        }, "unexpected or missing snapshot metadata")
+        require(re.fullmatch("[a-f0-9]{64}", pin["server_sha256"]), "missing server pin")
         self.ns, self.graph = pin["namespace"], pin["graph"]
         ns = self.ns
         require(pin["complete"] is True and type(pin["transaction"]) is str and
-                pin["transaction"].strip() and sha256(data).hexdigest() == pin["export_sha256"]
-                and sha256(manifest).hexdigest() == pin["manifest_sha256"], "unconfirmed snapshot")
-        self.spec = json.loads(manifest, object_pairs_hook=unique)
-        require(self.spec["name"] == NAME and self.spec["template"].startswith(f"PREFIX aegis: <{ns}>")
-                and self.spec["params"][1]["default"] == self.graph, "manifest scope mismatch")
+                pin["transaction"].strip() and sha256(data).hexdigest() == pin["export_sha256"], "unconfirmed snapshot")
+        manifests = {p.stem: p.read_bytes() for p in MANIFEST.parent.glob("camayoc_github_*.json")}
+        require(len(manifests) == 5 and pin["manifests"] == {
+            name: sha256(body).hexdigest() for name, body in manifests.items()}, "manifest pin mismatch")
+        self.specs = {name: json.loads(body, object_pairs_hook=unique) for name, body in manifests.items()}
+        spec = self.specs[NAME]
+        require(spec["name"] == NAME and spec["template"].startswith(f"PREFIX aegis: <{ns}>")
+                and spec["params"][1]["default"] == self.graph, "manifest scope mismatch")
         self.repos = pin["repositories"]
         require(type(self.repos) is list and self.repos and len(set(self.repos)) == len(self.repos),
                 "invalid repository list")
@@ -109,10 +118,14 @@ class Snapshot:
                 "incomplete activity identity")
         check_count("activities", len(activities))
         check_count("prs", len(prs))
+        for subject in repos | prs:
+            iri(subject)
+            node = scalar(one(subject, "githubNodeId"), "string")
+            require(subject == g(node_name(node)), "node IRI mismatch")
         self.seed = []
         identities = {}
         numbers = set()
-        for pr in prs:
+        for pr in sorted(prs, key=lambda node: node.value):
             repo = one(pr, "inGitHubRepository")
             number = scalar(one(pr, "githubNumber"), "integer")
             require(repo in repos and number > 0 and (repo, number) not in numbers, "PR conflict")
@@ -126,17 +139,22 @@ class Snapshot:
             kind = scalar(one(a, "githubEventKind"), "string")
             if not kind.startswith("pull_request."):
                 continue
+            key = scalar(one(a, "githubActivityKey"), "string")
+            require(re.fullmatch("[0-9a-f]{64}", key) and a == g("github.activity." + key[:32]),
+                    "activity IRI mismatch")
             require(re.fullmatch(r"pull_request\.[a-z0-9_]+", kind), "invalid kind")
             pr = one(a, "aboutGitHubEntity")
             repo = one(a, "inGitHubRepository")
             require(pr in identities and identities[pr][0] == repo, "activity conflict")
             state = scalar(one(a, "githubState"), "string")
             require(state in ("open", "closed"), "invalid state")
+            if kind in ("pull_request.opened", "pull_request.reopened", "pull_request.closed"):
+                require(state == ("closed" if kind == "pull_request.closed" else "open"), "action conflict")
             if g("githubMerged") in facts[a]:
                 require(not scalar(one(a, "githubMerged"), "boolean") or state == "closed",
                         "merged open PR")
             at = one(a, "occurredAt")
-            stamp = scalar(at, "dateTime" if at.datatype.value.endswith("#dateTime") else "string")
+            stamp = scalar(at, "string")
             rank = instant(stamp), a.value
             row = dict(pr=pr.value, number=identities[pr][1], at=stamp, kind=kind)
             extra = []
@@ -144,6 +162,8 @@ class Snapshot:
                 if g(field) in facts[a]:
                     term = one(a, field)
                     row[key] = scalar(term, dtype)
+                    if key == "head":
+                        require(re.fullmatch("[0-9a-f]{40}", row[key]), "invalid head")
                     extra.append(f" ; g:{field} {term}")
             self.seed.append((6 + len(extra), f"""{iri(repo)} g:{PENDING} {iri(a)} .
                 {iri(a)} g:inGitHubRepository {iri(repo)} ; g:aboutGitHubEntity {iri(pr)} ;
@@ -231,7 +251,12 @@ def private_server(binary, digest, ns):
         finally:
             http.close()
             child.terminate()
-            child.wait(timeout=10)
+            try:
+                child.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+                raise
 
 
 def write(post, graph, update, added, removed):
@@ -275,8 +300,11 @@ def check_rows(result, columns, expected, *, ordered):
 
 def qualify(post, snap, log):
     for key, expected in snap.expected.items():
-        query = f"SELECT ?s ?o WHERE {{ GRAPH <{snap.graph}> {{ ?s <{snap.ns}{key}> ?o }} }}"
-        check_rows(post("/query", {"query": query}), ["s", "o"], expected, ordered=False)
+        query = (f"SELECT ?s ?o (isIRI(?s) AS ?subject) (isIRI(?o) AS ?object) WHERE {{ "
+                 f"GRAPH <{snap.graph}> {{ ?s <{snap.ns}{key}> ?o }} }}")
+        resource = key in (WINNER, MEMBER, FIELDS["pr"])
+        typed = [dict(row, subject=True, object=resource) for row in expected]
+        check_rows(post("/query", {"query": query}), ["s", "o", "subject", "object"], typed, ordered=False)
     insert(post, snap, " ".join(f"<{r}> g:{READY} true ." for r in snap.repos), len(snap.repos))
     for repo, rows in snap.rows.items():
         for mode in ("cold", "warm", "explicit"):
@@ -299,8 +327,15 @@ def qualify(post, snap, log):
 def prepare(post, snap):
     created = post("/graph/create", {"graph": snap.graph})
     require(created["created"] is True and created["graph"] == snap.graph, "expected fresh graph")
-    loaded = post("/queries", snap.spec)
-    require(loaded == {"loaded": NAME, "params": 2}, "manifest load failed")
+    for name, spec in snap.specs.items():
+        loaded = post("/queries", spec)
+        require(loaded == {"loaded": name, "params": len(spec["params"])}, "manifest load failed")
+    catalog = post("/ask", {"name": "list"})
+    require(catalog["truncated"] is False, "incomplete query catalog")
+    for name, spec in snap.specs.items():
+        served, = [q for q in catalog["queries"] if q["name"] == name]
+        expected = [{"default": None, **param} for param in spec["params"]]
+        require(served["source"] == "stored" and served["params"] == expected, "parameter mismatch")
     for count, part in snap.seed:
         insert(post, snap, part, count)
 
@@ -308,7 +343,7 @@ def prepare(post, snap):
 def run(pin_bytes, digest, export, server):
     require(sha256(pin_bytes).hexdigest() == digest, "untrusted pin")
     pin = json.loads(pin_bytes, object_pairs_hook=unique)
-    snap = Snapshot(pin, export, MANIFEST.read_bytes())
+    snap = Snapshot(pin, export)
     with private_server(server, pin["server_sha256"], snap.ns) as (post, log):
         prepare(post, snap)
         start = time.perf_counter()
