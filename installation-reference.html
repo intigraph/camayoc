@@ -386,6 +386,10 @@ IRIs and trusted planes without querying the store. <code>--changes</code> consu
 JSON request with <code>now</code> and either <code>discover: true</code>, <code>route: [fact changes]</code>, or
 <code>items: [local keys]</code>. Responses carry protocol <code>version: 1</code> and respectively
 <code>items</code>, <code>items</code>, or <code>scope</code>/<code>records</code>/<code>next_checks</code>.</p>
+<p><code>pr-merged</code> and <code>ci-green</code> blockers are read through the forge provider in
+<code>scripts/forge_provider.py</code>. <code>CAMAYOC_FORGE</code> selects it and defaults to
+<code>github</code>, the only one implemented. Any other value makes those blockers
+UNKNOWN, with the reason on stderr, and queries no forge.</p>
 <p>Routing follows changed observations to their WorkItems, then reverse blocker
 edges to dependent work. Review routing follows verification links, including
 retracted <code>old_value</code> links. Existing graph-plane and legacy/public vocabulary
