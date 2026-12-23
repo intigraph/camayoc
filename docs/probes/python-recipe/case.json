@@ -1,0 +1,16 @@
+{
+  "params": {"namespace": "https://example.org/ns/", "project": "demo"},
+  "pendant": [
+    ["<https://example.org/item/1>", "<http://purl.org/dc/terms/identifier>", "\"demo-a1\""],
+    ["<https://example.org/item/2>", "<http://purl.org/dc/terms/identifier>", "\"demo-b2\""],
+    ["<https://example.org/commit/01>", "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>", "<https://example.org/ns/GitCommit>"],
+    ["<https://example.org/commit/01>", "<http://www.w3.org/2000/01/rdf-schema#label>", "\"fix: close the loop (demo-a1)\""],
+    ["<https://example.org/commit/02>", "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>", "<https://example.org/ns/GitCommit>"],
+    ["<https://example.org/commit/02>", "<http://www.w3.org/2000/01/rdf-schema#label>", "\"feat: demo-b2 lands\""],
+    ["<https://example.org/commit/03>", "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>", "<https://example.org/ns/GitCommit>"],
+    ["<https://example.org/commit/03>", "<http://www.w3.org/2000/01/rdf-schema#label>", "\"chore: names demo-zz, which is unknown\""],
+    ["<https://example.org/commit/04>", "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>", "<https://example.org/ns/GitCommit>"],
+    ["<https://example.org/commit/04>", "<http://www.w3.org/2000/01/rdf-schema#label>", "\"docs: names nothing\""]
+  ],
+  "declaration": {"reach": "act", "effects": ["example.report-unlinked"]}
+}

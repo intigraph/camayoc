@@ -144,7 +144,7 @@ Stiwi asked whether these could be scripts, a justfile or Python. The recommenda
 |---|---|---|
 | Argument list or steps | **first** | It is what Camayoc runs today, so this is a move, not a new feature. With no shell, a shape can check every argument. |
 | Query | **first** | For graph-only commands. Policies and stored queries already work this way, and it runs wherever Quipu does, the browser included. |
-| Python function | **spike** | Camayoc is Python, so it can run one today with no new engine. It has to be a pure function with an import allow list, or it is an arbitrary script. The browser target is Pyodide beside the Quipu store; I have not measured its size or start time, so that is the spike's job. |
+| Python function | **spike** | Camayoc is Python, so it can run one today with no new engine. It has to be a pure function with an import allow list, or it is an arbitrary script. The browser target is Pyodide beside the Quipu store; I have not measured its size or start time, so that is the spike's job. Results: [Python as a command body](python-command-bodies.md). |
 | Shell script or justfile | **refuse in v0** | A justfile is a file of shell recipes. Shell interpolation is what the external-cli adapter's no-shell rule exists to prevent, and a shape cannot check it. Keep `just` as a developer convenience that calls `cy`. |
 | WebAssembly module | **later** | The right portable form, and what Audley's packages carry. Not needed until a body must run inside Quipu with no host around it. |
 
