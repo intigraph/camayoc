@@ -17,6 +17,12 @@ The connector is only a resource server (RFC 9728). It never issues tokens.
   who ruled (decision ``by``, directive ``issuedBy``, preference ``person``),
   the connector stamps the operator identity mapped from the token subject.
   A call that supplies a different identity is refused, not rewritten.
+- **A directive is the operator's own words.** ``record_directive`` needs the
+  verbatim text and stores it unchanged. It lands declared and unsigned, with no
+  card.
+- **A decision is only proposed.** ``record_decision`` lands proposed and
+  unsigned, and becomes a card on the operator's Brief. Only the operator's
+  passkey tap, through Quipu's attest routes, approves it (see ``card.py``).
 - **Refuse, don't queue.** Writes call ``memory.record`` directly, never
   ``memory.record_or_queue``. When Quipu is unreachable the write fails with a
   plain error and nothing enters the offline queue.
@@ -40,6 +46,10 @@ Configuration (environment):
   CONNECTOR_ALLOWED_ORIGINS    comma list of browser Origins to accept
                                default https://claude.ai,https://claude.com
   CONNECTOR_HOST / CONNECTOR_PORT   listen address                       default 127.0.0.1:3070
+  CONNECTOR_CARD_FILE          JSON card configuration (see card.py). Without it
+                               record_decision is refused                          optional
+  CONNECTOR_CARD_TOKEN_FILE    credential that may write only the card request graph
+                               default: the credential cy uses                     optional
   QUIPU_SERVER, QUIPU_AUTH_TOKEN[_FILE], CAMAYOC_*   as for cy
 """
 from __future__ import annotations
@@ -59,9 +69,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+for _path in (str(ROOT), str(Path(__file__).resolve().parent)):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
 
+import card  # noqa: E402
 from camayoc_cli import definitions, mcp, memory, quipu  # noqa: E402
 
 JOB_SEARCH_GRAPH = "urn:stiwi:graph:job-search"
@@ -95,6 +107,8 @@ class Config:
     introspection_secret: str | None = None
     host: str = "127.0.0.1"
     port: int = 3070
+    cards: card.CardConfig | None = None
+    card_token: str | None = None
 
     def __post_init__(self):
         for name in ("resource", "issuer", "introspection_url"):
@@ -130,6 +144,16 @@ class Config:
         secret = None
         if env.get("CONNECTOR_INTROSPECTION_SECRET_FILE"):
             secret = Path(env["CONNECTOR_INTROSPECTION_SECRET_FILE"]).read_text(encoding="utf-8").strip()
+        cards = card_token = None
+        if env.get("CONNECTOR_CARD_FILE"):
+            try:
+                cards = card.CardConfig.load(env["CONNECTOR_CARD_FILE"])
+            except ValueError as exc:
+                raise ConfigError(str(exc)) from None
+        if env.get("CONNECTOR_CARD_TOKEN_FILE"):
+            card_token = Path(env["CONNECTOR_CARD_TOKEN_FILE"]).read_text(encoding="utf-8").strip()
+            if not card_token:
+                raise ConfigError("the card credential file is empty")
         deny = env.get("CONNECTOR_DENY_GRAPHS")
         origins = env.get("CONNECTOR_ALLOWED_ORIGINS")
         return cls(
@@ -145,6 +169,7 @@ class Config:
             introspection_secret=secret,
             host=env.get("CONNECTOR_HOST", "127.0.0.1"),
             port=int(env.get("CONNECTOR_PORT", "3070")),
+            cards=cards, card_token=card_token,
         )
 
     @property
@@ -259,6 +284,32 @@ QUIPU_TOOLS = [
          "required": ["iri"]}},
 ]
 
+DECISION_STATUS = {
+    "name": "decision_status",
+    "description": "Whether a decision recorded here is approved. Reads the signed receipt: proposed, "
+                   "deferred, rejected or approved. Only approved is a ruling.",
+    "inputSchema": {"type": "object", "properties": {
+        "iri": {"type": "string", "description": "The IRI record_decision returned."}},
+        "required": ["iri"]}}
+
+
+def _write_semantics(tool: dict) -> None:
+    """What the two ruling tools do here, which differs from cy."""
+    schema = tool["inputSchema"]
+    if tool["name"] == "record_directive":
+        tool["description"] = ("Record a standing rule the operator typed. verbatim is their exact text and is "
+                               "stored unchanged. The record is declared and unsigned.")
+        schema["required"] = [*schema.get("required", []), "verbatim"]
+        schema["properties"]["verbatim"]["description"] = (
+            "The operator's own message, copied word for word. Never a summary or a rewrite.")
+    elif tool["name"] == "record_decision":
+        tool["description"] = ("Propose a decision for the operator to approve. It is stored as proposed and "
+                               "unsigned and becomes a card on their Brief. It is not a ruling until "
+                               "decision_status says approved.")
+        schema["required"] = [*schema.get("required", []), "decidedIn"]
+        schema["properties"]["decidedIn"]["description"] = "The open board item this decides. The card hangs on it."
+        schema["properties"].pop("supersede", None)
+
 
 def _routes() -> dict[str, tuple[str, str, dict | None]]:
     return mcp._routes()
@@ -283,10 +334,11 @@ def tool_list() -> list[dict]:
             prop = schema["properties"].get(issuer, {})
             prop["description"] = ("Stamped by the connector with the signed-in operator; "
                                    "a different identity is refused. " + prop.get("description", ""))
+        _write_semantics(tool)
         tool["annotations"] = {"title": _title(tool["name"]),
                                **(WRITE_ANNOTATIONS if write else READ_ANNOTATIONS)}
         out.append(tool)
-    for tool in QUIPU_TOOLS:
+    for tool in [*QUIPU_TOOLS, DECISION_STATUS]:
         out.append({**copy.deepcopy(tool), "annotations": {"title": _title(tool["name"]), **READ_ANNOTATIONS}})
     return out
 
@@ -308,6 +360,8 @@ class Connector:
         self.introspector = introspector or Introspector(config)
         self.provenance_env = {"QUIPU_AGENT": CONNECTOR_AGENT, "QUIPU_HARNESS": "connector"}
         self.client_factory = client_factory or (lambda: quipu.Client(provenance_env=self.provenance_env))
+        self.desk = card.CardDesk(config.cards, lambda: self.client_factory(),
+                                  token=config.card_token) if config.cards else None
 
     # -- writes ---------------------------------------------------------------------
 
@@ -324,6 +378,12 @@ class Connector:
                                f"({principal.identity}); this connector does not record on behalf of "
                                "anyone else.")
             arguments[issuer] = principal.identity
+        if entity_name == "decision":
+            return self._propose(entity, tool, arguments, principal)
+        verbatim = arguments.get("verbatim")
+        if entity_name == "directive" and not (isinstance(verbatim, str) and verbatim.strip()):
+            return _refuse("Not recorded: a directive needs verbatim, the operator's own words, as one text. "
+                           "Ask the operator to type the rule.")
         values = {f["name"]: arguments.get(f["name"]) for f in entity["fields"]}
         flags = {k: bool(arguments.get(k)) for k in (entity["sourceKind"].get("flags") or {})}
         try:
@@ -334,7 +394,58 @@ class Connector:
             return memory.Outcome(3, [f"Not recorded: Quipu is unreachable ({exc}). Nothing was queued; "
                                       "try again when it is back."])
 
+    def _propose(self, entity: dict, tool: str, arguments: dict, principal: Principal) -> memory.Outcome:
+        """Store the decision as proposed, then ask for the operator's signature with a card."""
+        if self.desk is None:
+            return _refuse("Not recorded: this connector has no decision cards configured, so nobody could "
+                           "approve the decision.")
+        if arguments.get("supersede"):
+            return _refuse("Not recorded: a proposed decision cannot supersede a record.")
+        values = {f["name"]: arguments.get(f["name"]) for f in entity["fields"]}
+        problem = card.check_text(values)
+        if problem:
+            return _refuse(f"Not recorded: {problem}.")
+        try:
+            # Before any write: the card must have a signer and an open item to hang on.
+            self.desk.operator(principal.identity)
+            values["decidedIn"], _ = self.desk.item(values.get("decidedIn"))
+            out = memory.record("decision", values, dry_run=bool(arguments.get("dry_run")), proposal=True,
+                                client=self.client_factory(), env=self.provenance_env,
+                                source=f"camayoc:connector {tool}")
+        except quipu.Unreachable as exc:
+            return memory.Outcome(3, [f"Not recorded: Quipu is unreachable ({exc}). Nothing was queued; "
+                                      "try again when it is back."])
+        except card.CardError as exc:
+            return _refuse(f"Not recorded: {exc}.")
+        iri = (out.data or {}).get("iri")
+        if out.code == 2 or iri is None or arguments.get("dry_run"):
+            return out
+        try:
+            state = self.desk.publish(iri, self.provenance_env)
+        except (card.CardError, quipu.QuipuError) as exc:
+            return memory.Outcome(1, [f"Proposed and unsigned: {iri}. Its card is NOT confirmed on the Brief: "
+                                      f"{exc}. Send the same decision again to retry the card."],
+                                  {"iri": iri, "status": "proposed", "signed": False, "card": None})
+        told = {"proposed": "Proposed and unsigned. Its card is on the Brief; it is a ruling only after the "
+                            "operator approves it there.",
+                "approved": "Already approved with a verified signature.",
+                "rejected": "The operator already rejected this decision."}[state["status"]]
+        return memory.Outcome(0, [f"{told} {iri}"], {"iri": iri, **state})
+
     # -- reads ----------------------------------------------------------------------
+
+    def _decision_status(self, arguments: dict) -> memory.Outcome:
+        iri = arguments.get("iri")
+        if not isinstance(iri, str) or not _GRAPH_IRI.match(iri.strip()):
+            return _refuse("iri must be one full IRI")
+        if self.desk is None:
+            return _refuse("this connector has no decision cards configured")
+        try:
+            return self._json(self.desk.status(iri.strip()))
+        except card.Unknown as exc:
+            return memory.Outcome(3, [f"UNKNOWN: {exc}. Do not treat the decision as approved."])
+        except card.CardError as exc:
+            return _refuse(str(exc))
 
     def _scope(self, graph) -> list[str] | memory.Outcome:
         if graph in (None, ""):
@@ -394,6 +505,8 @@ class Connector:
                 return self._ask(arguments)
             if name == "quipu_entity":
                 return self._entity(arguments)
+            if name == "decision_status":
+                return self._decision_status(arguments)
             route = _routes().get(name)
             if route is None:
                 return _refuse(f"unknown tool {name}")
@@ -430,6 +543,8 @@ class Connector:
                 reply["result"]["instructions"] = (
                     "Agent memory for the signed-in operator. record_<entity> writes one typed record; "
                     "the operator identity is taken from the sign-in, never from arguments. "
+                    "record_directive needs the operator's own words. record_decision only proposes: "
+                    "check decision_status before treating it as approved. "
                     "recall_<entity> and quipu_* read. Writes fail, and are not queued, when the "
                     "store is unreachable.")
             return reply

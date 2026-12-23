@@ -22,6 +22,9 @@ from .secret_rules import refusals as secret_refusals
 
 CREW = "crew"
 TOPIC_NS = "mem/topic/"
+#: Key path of decisions that are proposed and not approved.
+PROPOSAL_PATH = "mem/decision-proposal/"
+WORK_STATUS = "https://schema.org/creativeWorkStatus"
 
 
 class BadInput(ValueError):
@@ -426,7 +429,17 @@ def repair(client: quipu.Client, current: list[dict], env=None) -> list[str]:
 
 def record(entity_name: str, args: dict, *, supersede: str | None = None, flags: dict | None = None,
            dry_run: bool = False, client: quipu.Client | None = None, env=None,
-           derived_from: str | None = None, source: str | None = None) -> Outcome:
+           derived_from: str | None = None, source: str | None = None,
+           proposal: bool = False) -> Outcome:
+    """Write one record.
+
+    ``proposal`` stores a decision nobody has approved yet: in the inferred
+    plane, marked ``proposed``, and under a key of its own. The separate key
+    means a proposal never supersedes a ruling and a ruling never hides a
+    proposal, for this version of cy and for older ones.
+    """
+    if proposal and entity_name != "decision":
+        raise ValueError("only a decision can be recorded as a proposal")
     defs = definitions.load()
     entity = defs["entities"][entity_name]
     flags = flags or {}
@@ -475,7 +488,9 @@ def record(entity_name: str, args: dict, *, supersede: str | None = None, flags:
                 except BadInput:
                     unknown.append(f"Not recorded: {f['flag']} {_shown(v)} is not an entity IRI or local name.")
                     continue
-                verified = entity_name == "directive" and f["name"] == "trackedBy"
+                verified = (entity_name == "directive" and f["name"] == "trackedBy"
+                            # The proposer has read this open item on its own board graph.
+                            or proposal and f["name"] == "decidedIn")
                 if iri != ns() + CREW and not verified and not entity_exists(client, iri):
                     near = nearest(client, local_name(iri))
                     hint = f" Nearest: {', '.join(near)}." if near else ""
@@ -495,10 +510,12 @@ def record(entity_name: str, args: dict, *, supersede: str | None = None, flags:
         for flag, spec in (rule.get("flags") or {}).items():
             if flags.get(flag):
                 source_kind = spec["sourceKind"]
+        if proposal:
+            source_kind = "inferred"
 
         a = ns()
         key_parts = [local_name(resolved[k][0]) for k in entity["key"]]
-        key_path = f"mem/{entity_name}/" + "/".join(key_parts)
+        key_path = (PROPOSAL_PATH if proposal else f"mem/{entity_name}/") + "/".join(key_parts)
         key = instance_base() + key_path
         t = now()
         version = f"{key}/{t.strftime('%Y%m%dT%H%M%SZ')}"
@@ -532,7 +549,7 @@ def record(entity_name: str, args: dict, *, supersede: str | None = None, flags:
 
         # Build the record.
         body = " ".join(resolved.get(entity["body"], [])) if by_name[entity["body"]]["kind"] != "iri" else ""
-        label = f"{entity_name.capitalize()}: {body}".strip()
+        label = f"{'Proposed decision' if proposal else entity_name.capitalize()}: {body}".strip()
         if len(label) > 160:
             label = label[:157] + "..."
         triples = [f"a <{definitions.expand(entity['class'])}>",
@@ -542,6 +559,8 @@ def record(entity_name: str, args: dict, *, supersede: str | None = None, flags:
                    f'<{a}recordedAt> "{iso(t)}"^^<http://www.w3.org/2001/XMLSchema#dateTime>',
                    f"<{a}recordedBy> {lit(agent_name(env))}",
                    f"<{a}contentHash> {lit(content_hash)}"]
+        if proposal:
+            triples.append(f"<{WORK_STATUS}> {lit('proposed')}")
         session = session_iri(env)
         if session:
             triples.append(f"<http://www.w3.org/ns/prov#wasAssociatedWith> {iri_ref(session)}")
@@ -956,7 +975,11 @@ def _recall(entity_name: str, filters: dict, *, history: str | None = None,
     for r in rows:
         date = r.get("recordedAt", "")[:10]
         text = r.get("body") or r.get("label", "")
-        lines.append(f"[{r.get('kind', entity_name)}] {text} ({r.get('sourceKind', '')}, {date}) {r.get('iri', '')}")
+        standing = r.get("sourceKind", "")
+        if f"/{PROPOSAL_PATH}" in r.get("naturalKey", ""):
+            r["status"] = "proposed"
+            standing = "PROPOSED, not approved unless a signed receipt says so"
+        lines.append(f"[{r.get('kind', entity_name)}] {text} ({standing}, {date}) {r.get('iri', '')}")
     if not rows:
         lines.append(f"no current {entity_name} records match")
     warning = f"Recall truncated: at least {count} matches; showing {len(rows)}. Narrow the query or give --limit."
