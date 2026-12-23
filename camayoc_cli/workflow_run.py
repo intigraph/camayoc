@@ -6,6 +6,7 @@ memory versions. Metadata uses schema PropertyValue rather than local vocabulary
 from __future__ import annotations
 
 import datetime as dt
+import json
 import os
 import re
 
@@ -24,8 +25,35 @@ def add_parser(sub):
     for field in FIELDS:
         parser.add_argument('--' + field.replace('_', '-'), required=True)
     parser.add_argument('--definition-digest', help='pinned definition digest (64 lowercase hex digits)')
+    parser.add_argument('--pinned-start', help='original Shuttle start JSON, required with --definition-digest')
     parser.add_argument('--dry-run', action='store_true', help='print triples; write nothing')
     parser.add_argument('--json', action='store_true')
+
+
+def _pinned_start(raw, values, run_id):
+    """Preserve Shuttle's signed start, including its initial (not final) state."""
+    if not isinstance(raw, str):
+        raise ValueError('--definition-digest requires --pinned-start JSON')
+    try:
+        start = json.loads(raw)
+        payload = json.dumps(start, sort_keys=True, ensure_ascii=True, allow_nan=False)
+    except (ValueError, RecursionError):
+        raise ValueError('invalid --pinned-start JSON') from None
+    if not isinstance(start, dict) or len(payload) > 131072:
+        raise ValueError('--pinned-start must be an object of at most 131072 serialized characters')
+    expected = dict(type='start', run=run_id, at=values['started_at'],
+                    definition=values['workflow'], definition_version=values['workflow_version'],
+                    definition_digest=values['definition_digest'])
+    if any(start.get(k) != v for k, v in expected.items()):
+        raise ValueError('--pinned-start does not match the run or definition')
+    signature = start.get('signature')
+    if not isinstance(signature, str) or not re.fullmatch(r'[0-9a-f]{128}', signature):
+        raise ValueError('--pinned-start requires a 128-character lowercase hex signature')
+    if not all(isinstance(start.get(k), str) and start[k].strip() for k in ('agent', 'state')):
+        raise ValueError('--pinned-start requires the starting agent and state')
+    if refusals({'pinned_start': json.dumps(start, ensure_ascii=False)}):
+        raise ValueError('--pinned-start looks like it contains a secret')
+    return payload, signature
 
 
 def record(args: dict, *, dry_run=False, client=None, env=None) -> memory.Outcome:
@@ -52,11 +80,15 @@ def record(args: dict, *, dry_run=False, client=None, env=None) -> memory.Outcom
         if not re.fullmatch(re.escape(entity_ns) + r'run:[A-Za-z0-9._~-]+', run):
             raise ValueError('--run-id must use SHUTTLE_ENTITY_NS followed by run:<id>')
         definition = entity_ns + 'workflow:' + values['workflow']
+        pinned = None
         if 'definition_digest' in values:
             if not re.fullmatch(r'[0-9a-f]{64}', values['definition_digest']):
                 raise ValueError('--definition-digest must be 64 lowercase hex digits')
             # Shuttle definitions.content_address is independent of entity_ns.
             definition = 'urn:shuttle:definition:sha256:' + values['definition_digest']
+            pinned = _pinned_start(args.get('pinned_start'), values, run.removeprefix(entity_ns + 'run:'))
+        elif args.get('pinned_start') is not None:
+            raise ValueError('--pinned-start requires --definition-digest')
         for name in ('job_kind', 'workflow', 'workflow_version', 'verdict', 'state'):
             if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._~-]*', values[name]):
                 raise ValueError('--' + name.replace('_', '-') + ' must be a name')
@@ -88,10 +120,7 @@ def record(args: dict, *, dry_run=False, client=None, env=None) -> memory.Outcom
         memory.iri_ref(graph)
         a = memory.ns()
         core = vocabulary.CORE
-        # Pinned starts use Quechua directly in Shuttle v0.12.0.
-        pinned = 'definition_digest' in values
-        run_type = ('https://w3id.org/intigraph/quechua/ns#WorkflowRun' if pinned
-                    else vocabulary._OWNERS['WorkflowRun'] + 'WorkflowRun')
+        run_type = vocabulary.QUIPU + 'WorkflowRun'
         iri, lit = memory.iri_ref, memory.lit
         props = [f'a {iri(run_type)}',
                  f'{iri(core + "runOf")} {iri(definition)}',
@@ -103,8 +132,11 @@ def record(args: dict, *, dry_run=False, client=None, env=None) -> memory.Outcom
                  f'{iri("http://purl.org/dc/terms/conformsTo")} {iri(values["agent_type"])}',
                  f'{iri("http://purl.org/dc/terms/references")} {iri(values["item"])}',
                  f'{iri(SCHEMA + "codeRepository")} {lit(values["repo"])}']
-        if not pinned:
-            props.append(f'{iri(core + "sourceKind")} "observed"')
+        props.append(f'{iri(core + "sourceKind")} "observed"')
+        if pinned:
+            payload, signature = pinned
+            props.append(f'{iri("http://www.w3.org/1999/02/22-rdf-syntax-ns#value")} {lit(payload)}')
+            props.append(f'{iri(core + "signature")} {lit(signature)}')
         session = memory.session_iri(env)
         if session:
             props.append(f'{iri(PROV + "wasDerivedFrom")} {iri(session)}')
