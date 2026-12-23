@@ -30,22 +30,18 @@ def public(node):
             return URIRef(f"{W3ID}{owner}/id/{kind}/{rest}")
     if text.startswith(f"{A}repo_"):
         return URIRef(f"{W3ID}{text[len(str(A)) + 5:]}/id/repo")
-    if text == f"{A}repo-embedded-knowledge-databases-directive-2026-09-03":
-        return URIRef(f"{W3ID}stack/id/repo-embedded-knowledge-databases-directive-2026-09-03")
     if text.startswith(IDEA) and not text.startswith(IDEA + "publication-policy/"):
         return URIRef(f"{W3ID}quipu/id/idea/{text[len(IDEA):]}")
     return node
 
 
 def published(triples):
-    """Rename subjects and non-class objects, and link each renamed subject back."""
+    """Rename subjects and non-class objects without former-name aliases."""
     out = set()
     for s, p, o in triples:
         new = public(s)
         obj = o if p == RDF.type or not isinstance(o, URIRef) else public(o)
         out.add((new, p, obj))
-        if new != s:
-            out.add((new, OWL_NS.sameAs, s))
     return out
 
 
@@ -170,13 +166,29 @@ class RepositoryQuery(unittest.TestCase):
         self.assertIn((new, RDF.type, A.Document), result)
         self.assertIn((new, RDFS.seeAlso, URIRef(W3ID + "quipu/id/doc/README.md")), result)
         self.assertIn((new, A.mentions, literal), result)
-        self.assertIn((new, OWL_NS.sameAs, own), result)
+        self.assertNotIn((new, OWL_NS.sameAs, own), result)
         for s, p, o in result:
             self.assertFalse(str(s).startswith(str(A)), s)
             if p not in (OWL_NS.sameAs, RDF.type) and isinstance(o, URIRef):
                 self.assertFalse(str(o).startswith(str(A)), o)
 
-    def test_build_admits_only_exact_former_name_links(self):
+    def test_jobs_graph_cannot_reintroduce_stack_directive_or_aliases(self):
+        source = Dataset(default_union=True)
+        jobs = source.graph(URIRef("urn:camayoc:jobs-source"))
+        profile = URIRef(W3ID + "camayoc/id/jobs/capabilities")
+        allowed = (profile, RDFS.label, Literal("Capabilities"))
+        jobs.add(allowed)
+        jobs.add((profile, OWL_NS.sameAs, DOC.old))
+        name = "repo-embedded-knowledge-databases-directive-2026-09-03"
+        for directive in (A[name], URIRef(W3ID + "stack/id/" + name)):
+            jobs.add((directive, RDF.type, A.Directive))
+            jobs.add((directive, RDFS.label, Literal("Stack directive")))
+            jobs.add((profile, RDFS.seeAlso, directive))
+            jobs.add((profile, RDF.type, directive))
+            jobs.add((profile, directive, DOC.old))
+        self.assertEqual(set(source.query(QUERY).graph), {allowed})
+
+    def test_build_refuses_aliases_and_stack_directive(self):
         spec = importlib.util.spec_from_file_location(
             "share_builder", Path(__file__).resolve().parents[1] / "scripts/build-repository-share.py")
         builder = importlib.util.module_from_spec(spec)
@@ -189,9 +201,18 @@ class RepositoryQuery(unittest.TestCase):
         same = "<http://www.w3.org/2002/07/owl#sameAs>"
         with tempfile.TemporaryDirectory() as work:
             export = Path(work) / "export.nt"
-            export.write_bytes(source.query(QUERY).graph.serialize(format="nt", encoding="utf-8"))
-            self.assertEqual(builder.verify_former_names(export), 1)
+            result = source.query(QUERY).graph
+            self.assertFalse(any(p == OWL_NS.sameAs for _, p, _ in result))
+            export.write_bytes(result.serialize(format="nt", encoding="utf-8"))
+            self.assertEqual(builder.verify_public_names(export), 1)
+            export.write_text(f'<{new}> <{RDFS.label}> "Example {same}" . # {same}\n')
+            self.assertEqual(builder.verify_public_names(export), 1)
+            escaped = same.replace("A", r"\u0041")
             refused = {
+                "compact": f"<{new}>{same}<{own}>.",
+                "escaped alias": f"<{new}> {escaped} <{own}> .",
+                "exact former name": f"<{new}> {same} <{own}> .",
+                "tab separated": f"<{new}>\t{same}\t<{own}> .",
                 "arbitrary": f"<{new}> {same} <https://example.org/other> .",
                 "mismatched path": f"<{new}> {same} <{A}doc/camayoc/OTHER.md> .",
                 "other repository": f"<{new}> {same} <{A}doc/quipu/README.md> .",
@@ -199,11 +220,17 @@ class RepositoryQuery(unittest.TestCase):
                 "public to public": f"<{new}> {same} <https://w3id.org/intigraph/quipu/id/doc/README.md> .",
                 "second link": f"<{new}> {same} <{own}> .\n<{new}> {same} <{own}> .",
             }
+            slug = "repo-embedded-knowledge-databases-directive-2026-09-03"
+            for directive in (A[slug], URIRef(W3ID + "stack/id/" + slug)):
+                refused[f"comment {directive}"] = f"_:node <{RDFS.seeAlso}> <{directive}> . # link"
+                refused[f"predicate {directive}"] = f"<{new}> <{directive}> <{own}> ."
+                refused[f"subject {directive}"] = f"<{directive}> <{RDF.type}> <{A.Directive}> ."
+                refused[f"reference {directive}"] = f"<{new}> <{RDFS.seeAlso}> <{directive}> ."
             for name, line in refused.items():
                 with self.subTest(name=name):
                     export.write_text(line + "\n")
                     with self.assertRaises(ValueError):
-                        builder.verify_former_names(export)
+                        builder.verify_public_names(export)
 
 if __name__ == "__main__":
     unittest.main()
