@@ -16,7 +16,8 @@ from urllib.parse import urlsplit
 from . import memory, planes, quipu, query_manifest
 
 
-def ensure_server(client, project):
+def ensure_server(client, project, start=None):
+    """Start a loopback store unless one answers. `start(argv, cwd, log)` replaces a detached server."""
     try:
         client.health(timeout=2)
         return
@@ -67,10 +68,13 @@ def ensure_server(client, project):
                       'bind = ' + json.dumps(f'127.0.0.1:{port}') + '\n'
                       'auth_token = ' + json.dumps(bearer) + '\n')
     state.mkdir(exist_ok=True)
-    with (state / 'server.log').open('ab') as log:
-        proc = subprocess.Popen([binary, '--db', str(state / 'store.db'), '--bind', f'127.0.0.1:{port}'],
-                                cwd=project, stdin=subprocess.DEVNULL, stdout=log,
-                                stderr=subprocess.STDOUT, start_new_session=True)
+    command = [binary, '--db', str(state / 'store.db'), '--bind', f'127.0.0.1:{port}']
+    if start:
+        proc = start(command, project, state / 'server.log')
+    else:
+        with (state / 'server.log').open('ab') as log:
+            proc = subprocess.Popen(command, cwd=project, stdin=subprocess.DEVNULL, stdout=log,
+                                    stderr=subprocess.STDOUT, start_new_session=True)
     (state / 'server.pid').write_text(str(proc.pid) + '\n')
     for _ in range(50):
         if proc.poll() is not None:

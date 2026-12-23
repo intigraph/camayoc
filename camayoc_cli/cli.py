@@ -191,8 +191,11 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _main(argv: list[str] | None) -> int:
-    ap = build_parser()
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["store-guard"]:  # internal: `cy mcp` starts it, so it is not in the help
+        from . import store_guard
+        return store_guard.main(argv[1:])
+    ap = build_parser()
     if argv and argv[0] == "recall" and len(argv) > 1:
         if argv[1] not in {*definitions.load()["entities"], "all", "-h", "--help"}:
             argv.insert(1, "all")
