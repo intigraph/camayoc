@@ -54,8 +54,10 @@ own approval prompt.
 2. The connector publishes a standard
    [Rikuy request](https://github.com/intigraph/rikuy/blob/main/docs/deck/contract.md)
    with the full text and the options Approve and Reject. The card is bound to
-   the open board item named in `decidedIn`. Without an open item, or without
-   a card configuration, the call is refused and nothing is written.
+   the open board item named in `decidedIn`. If that item is missing, closed or
+   can't be verified, the call is refused, nothing is written and the message
+   says how to retry. The connector never creates an item. Without a card
+   configuration every decision is refused.
 3. The operator taps the card. The card, not the connector, calls Quipu's
    `/attest/challenge` and `/attest/commit` with their passkey.
 4. `decision_status` answers `proposed`, `deferred`, `rejected` or `approved`.
@@ -101,22 +103,16 @@ exact fields of the Rikuy deployment that shows the cards:
 `CONNECTOR_CARD_TOKEN_FILE` names a separate credential for the card. Limit it
 to the request graph.
 
-### Is a receipt a W3C Verifiable Credential proof?
+### W3C Verifiable Credentials
 
-No. It proves the same thing, that this person approved this content, but in a
-different format:
+A Quipu receipt alone does not show conformance with
+[Verifiable Credential Data Integrity](https://www.w3.org/TR/vc-data-integrity/).
+A Data Integrity proof signs a hash of the canonical document and the proof
+options, under a named cryptosuite. A passkey signs `authenticatorData` and a
+hash of `clientDataJSON`, with the decision inside as the WebAuthn challenge.
 
-- A Data Integrity proof signs a hash of the canonical document and the proof
-  options, under a named cryptosuite.
-- A passkey signs `authenticatorData` and a hash of `clientDataJSON`. The
-  decision is inside, as the WebAuthn challenge. A generic Data Integrity
-  verifier can't check that signature, and rewrapping it can't change what was
-  signed.
-
-So the receipt stays the only proof of approval. If another system needs a
-credential, an issuer key can sign one that carries the receipt as `evidence`.
-That credential would say "this issuer verified the receipt". It would not be
-the operator's signature, and it must never approve anything here.
+Conformance is a separate requirement that this connector does not claim. The
+receipt from Quipu's attest routes is the only proof of approval here.
 
 ## Not in this slice
 

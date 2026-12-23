@@ -408,15 +408,22 @@ class Connector:
         try:
             # Before any write: the card must have a signer and an open item to hang on.
             self.desk.operator(principal.identity)
+        except card.CardError as exc:
+            return _refuse(f"Not recorded: {exc}.")
+        retry = "Nothing was written. Send it again with decidedIn set to an open board item."
+        try:
             values["decidedIn"], _ = self.desk.item(values.get("decidedIn"))
+        except card.CardError as exc:
+            return _refuse(f"Not recorded: {exc}. {retry}")
+        except quipu.QuipuError as exc:
+            return memory.Outcome(3, [f"Not recorded: the board item could not be checked ({exc}). {retry}"])
+        try:
             out = memory.record("decision", values, dry_run=bool(arguments.get("dry_run")), proposal=True,
                                 client=self.client_factory(), env=self.provenance_env,
                                 source=f"camayoc:connector {tool}")
         except quipu.Unreachable as exc:
             return memory.Outcome(3, [f"Not recorded: Quipu is unreachable ({exc}). Nothing was queued; "
                                       "try again when it is back."])
-        except card.CardError as exc:
-            return _refuse(f"Not recorded: {exc}.")
         iri = (out.data or {}).get("iri")
         if out.code == 2 or iri is None or arguments.get("dry_run"):
             return out

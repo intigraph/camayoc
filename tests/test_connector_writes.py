@@ -424,17 +424,75 @@ class LiveStore(unittest.TestCase):
         self.assertIn("PROPOSED, not approved", proposed)
         self.assertIn("(declared,", declared)
 
-    def test_a_decision_needs_an_open_board_item(self):
-        for item, message in ((None, "must name one board item"), ("demo-none", "was not found"),
-                              ("x> } #", "must name one board item")):
-            result = self.call("record_decision", {**DECISION, "about": self.about, "decidedIn": item})
-            self.assertTrue(result["isError"])
-            self.assertIn(message, result["content"][0]["text"])
-        self.set_item(4, "https://schema.org/CompletedActionStatus")
-        result = self.call("record_decision", {**DECISION, "about": self.about, "decidedIn": self.item})
-        self.assertIn("not open", result["content"][0]["text"])
-        self.assertEqual([], self.rows(f"GRAPH <{planes.plane_for('inferred')}> {{ ?s <{A}about> <{A}{self.about}> }}"))
+    def test_without_a_verified_open_item_nothing_at_all_is_written(self):
+        """No proposal, no card and no other transaction, and the refusal says how to retry."""
+        item = f"<{B['itemPrefix']}{self.item}>"
+        real = quipu.Client._request
+
+        def board_read(change):
+            def reply(client, path, body=None, *args, **kwargs):
+                if B["itemGraph"] in json.dumps(body or {}):
+                    return change(real(client, path, body, *args, **kwargs))
+                return real(client, path, body, *args, **kwargs)
+            return patch.object(quipu.Client, "_request", reply)
+
+        def lost(_):
+            raise quipu.Unreachable("connection lost")
+
+        def extra(predicate, value):
+            self.update(f"INSERT DATA {{ GRAPH <{B['itemGraph']}> {{ {item} <{B[predicate]}> {value} }} }}")
+
+        def set_up_none():
+            pass
+
+        def closed():
+            self.set_item(4, "https://schema.org/CompletedActionStatus")
+
+        def two_states():
+            self.set_item(5)
+            extra("statusPredicate", "<https://schema.org/CompletedActionStatus>")
+
+        def two_revisions():
+            self.set_item(6)
+            extra("revisionPredicate", "7")
+
+        def reopen():
+            self.set_item(8)
+
+        cases = [
+            ("absent", None, set_up_none, None, "must name one board item"),
+            ("blank", " ", set_up_none, None, "must name one board item"),
+            ("not an item", "x> } #", set_up_none, None, "must name one board item"),
+            ("unknown item", "demo-none", set_up_none, None, "was not found"),
+            ("closed", self.item, closed, None, "is not open"),
+            ("two states", self.item, two_states, None, "is ambiguous"),
+            ("two revisions", self.item, two_revisions, None, "is ambiguous"),
+            ("board unreachable", self.item, reopen, lost, "could not be checked"),
+            ("partial answer", self.item, reopen, lambda out: {**out, "truncated": True}, "could not be checked"),
+        ]
+        for name, target, prepare, change, message in cases:
+            prepare()
+            args = {**DECISION, "about": self.about, "decidedIn": target}
+            if target is None:
+                del args["decidedIn"]
+            before = self.api("/watermark")
+            with self.subTest(name):
+                if change:
+                    with board_read(change):
+                        result = self.call("record_decision", args)
+                else:
+                    result = self.call("record_decision", args)
+                text = result["content"][0]["text"]
+                self.assertTrue(result["isError"])
+                self.assertIn(message, text)
+                self.assertIn("Send it again with decidedIn set to an open board item", text)
+                self.assertEqual(before, self.api("/watermark"), "the store has a new transaction")
+        self.assertEqual([], self.rows(f"GRAPH ?g {{ ?s <{A}about> <{A}{self.about}> }}"))
         self.assertEqual([], self.cards())
+        # The same store and the same decision do write once the item is open.
+        before = self.api("/watermark")
+        self.propose()
+        self.assertNotEqual(before, self.api("/watermark"))
 
     def test_a_lost_card_is_reported_and_the_same_call_repairs_it(self):
         args = {**DECISION, "about": self.about, "decidedIn": self.item}
