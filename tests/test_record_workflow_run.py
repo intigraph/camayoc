@@ -6,8 +6,13 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from rdflib import Graph, URIRef
+from pyshacl import validate
+from rdflib import Graph, URIRef, RDF
 from camayoc_cli import cli, quipu, workflow_run as wf
+
+ROOT = Path(__file__).parent / 'fixtures' / 'shuttle'
+START = json.loads((ROOT / 'pinned.json').read_text())['record']
+PIN = dict(definition_digest=START['definition_digest'], pinned_start=json.dumps(START))
 
 ARGS = dict(run_id='urn:shuttle:run:eph-demo', job_kind='task',
             agent_type='urn:quechua:agent-type:worker-v1', workflow='eph-task',
@@ -77,15 +82,14 @@ class WorkflowRunTests(unittest.TestCase):
         self.assertEqual(result.data['graph'], 'https://example.test/window/shuttle/runs/2026-11')
 
     def test_real_shuttle_export_parity(self):
-        root = Path(__file__).parent / 'fixtures' / 'shuttle-v0.12.0'
         predicates = [URIRef(wf.vocabulary.CORE + name) for name in
                       ('runOf', 'currentState', 'createdAt', 'sourceKind')]
         predicates.append(URIRef('http://www.w3.org/1999/02/22-rdf-syntax-ns#type'))
         for kind in ('unpinned', 'pinned'):
             with self.subTest(kind=kind):
-                fixture = json.loads((root / (kind + '.json')).read_text())
-                rec, exported = fixture['record'], fixture['export']
-                args = dict(ARGS, definition_digest=rec.get('definition_digest'))
+                fixture = json.loads((ROOT / (kind + '.json')).read_text())
+                exported = fixture['export']
+                args = dict(ARGS, **PIN) if kind == 'pinned' else ARGS
                 store = Store()
                 result = wf.record(args, client=store)
                 self.assertEqual(result.code, 0, result.lines)
@@ -96,7 +100,10 @@ class WorkflowRunTests(unittest.TestCase):
                 actual = store.graphs[result.data['graph']]
                 run = URIRef(ARGS['run_id'])
                 self.assertEqual(set(expected.subjects(predicates[-1], None)), {run})
-                for predicate in predicates:
+                shared = predicates.copy()
+                if kind == 'pinned':
+                    shared.extend([RDF.value, URIRef(wf.vocabulary.CORE + 'signature')])
+                for predicate in shared:
                     want = set(expected.triples((run, predicate, None)))
                     self.assertEqual(set(actual.triples((run, predicate, None))), want)
                     union = actual + expected
@@ -106,26 +113,53 @@ class WorkflowRunTests(unittest.TestCase):
                     self.assertEqual(list(actual.objects(
                         run, URIRef(wf.vocabulary.LEGACY + name))), [])
 
+    def test_shuttle_observed_runs_and_shape(self):
+        store = Store()
+        unpinned = dict(ARGS, run_id='urn:shuttle:run:other')
+        for args in (unpinned, dict(ARGS, **PIN, state='archived')):
+            result = wf.record(args, client=store)
+            self.assertEqual(result.code, 0, result.lines)
+        graph = store.graphs[result.data['graph']]
+        expected = {
+            (URIRef(unpinned['run_id']), URIRef('urn:shuttle:workflow:eph-task')),
+            (URIRef(ARGS['run_id']), URIRef('urn:shuttle:definition:sha256:' + PIN['definition_digest'])),
+        }
+        self.assertEqual(set(graph.query((ROOT / 'observed-runs.rq').read_text())), expected)
+        for _, definition in expected:
+            graph.add((definition, RDF.type, URIRef(wf.vocabulary.QUIPU + 'WorkflowDefinition')))
+        conforms, _, report = validate(graph, shacl_graph=str(ROOT / 'run.shapes.ttl'))
+        self.assertTrue(conforms, report)
+
+    def test_pinned_start_required_and_bound_before_write(self):
+        store = Store()
+        for pin in [dict(definition_digest=PIN['definition_digest']), dict(pinned_start=PIN['pinned_start']),
+                    dict(PIN, pinned_start='bad JSON'), dict(PIN, definition_digest='c'*64),
+                    *(dict(PIN, pinned_start=json.dumps(dict(START, **change))) for change in (
+                        dict(signature='bad'), dict(run='another'), dict(type='step'),
+                        dict(parameters={'value': 'ghp_' + 'A'*36}), dict(agent='x'*131072)))]:
+            self.assertEqual(wf.record(dict(ARGS, **pin), client=store).code, 2)
+        self.assertEqual(store.writes, [])
+
     def test_custom_shuttle_namespace(self):
         args = dict(ARGS, run_id='https://example.test/shuttle/run:eph-demo')
         env = {'SHUTTLE_ENTITY_NS': 'https://example.test/shuttle/'}
-        for digest, definition in [
-            (None, 'https://example.test/shuttle/workflow:eph-task'),
-            ('c'*64, 'urn:shuttle:definition:sha256:' + 'c'*64),
+        for pin, definition in [
+            ({}, 'https://example.test/shuttle/workflow:eph-task'),
+            (PIN, 'urn:shuttle:definition:sha256:' + PIN['definition_digest']),
         ]:
-            result = wf.record(dict(args, definition_digest=digest), dry_run=True, env=env)
+            result = wf.record(dict(args, **pin), dry_run=True, env=env)
             self.assertEqual(result.code, 0, result.lines)
             self.assertIn('runOf> <' + definition + '>', result.data['turtle'])
         with patch.dict('os.environ', env):
             self.assertEqual(wf.record(args, dry_run=True).code, 0)
 
     def test_pinned_cli_dry_run(self):
-        argv = ['record', 'workflow-run', '--dry-run', '--definition-digest', 'c'*64]
-        for key, value in ARGS.items():
+        argv = ['record', 'workflow-run', '--dry-run']
+        for key, value in dict(ARGS, **PIN).items():
             argv += ['--'+key.replace('_', '-'), value]
         with contextlib.redirect_stdout(io.StringIO()) as output:
             self.assertEqual(cli.main(argv), 0)
-        self.assertIn('urn:shuttle:definition:sha256:' + 'c'*64, output.getvalue())
+        self.assertIn('urn:shuttle:definition:sha256:' + PIN['definition_digest'], output.getvalue())
 
     def test_invalid_input_refuses_before_writing(self):
         for key, bad in [('run_id', 'urn:bad:run'), ('agent_type', 'unregistered-name'),

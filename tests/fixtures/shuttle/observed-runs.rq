@@ -1,0 +1,8 @@
+PREFIX qp: <https://w3id.org/intigraph/quipu/ns#>
+PREFIX core: <https://w3id.org/intigraph/camayoc/core/ns#>
+
+SELECT ?run ?workflow WHERE {
+  ?run a qp:WorkflowRun ;
+       core:sourceKind "observed" ;
+       core:runOf ?workflow .
+}
