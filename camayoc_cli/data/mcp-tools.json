@@ -7,6 +7,18 @@
       "description": "Record one ruling on a scoped question: what was chosen, by whom, about what. Refuses in plain words when a field is missing.",
       "inputSchema": {
         "additionalProperties": false,
+        "oneOf": [
+          {
+            "required": [
+              "door"
+            ]
+          },
+          {
+            "required": [
+              "doorOverride"
+            ]
+          }
+        ],
         "properties": {
           "about": {
             "description": "The entity the decision is about: host, repo, service, role, agent or person (IRI or local name).",
@@ -22,6 +34,19 @@
           },
           "decidedIn": {
             "description": "The board item or session the decision was made in (IRI or local name).",
+            "type": "string"
+          },
+          "door": {
+            "description": "Choose two-way for reversible work or one-way when the operator is required. Classification grants no approval.",
+            "enum": [
+              "two-way",
+              "one-way"
+            ],
+            "type": "string"
+          },
+          "doorOverride": {
+            "description": "Instead of a door, explain why classification is being overridden.",
+            "pattern": "\\S",
             "type": "string"
           },
           "dry_run": {

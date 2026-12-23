@@ -430,6 +430,10 @@ def build(shapes: dict[str, dict], sidecars: dict[str, dict]) -> tuple[dict, dic
     for entity, car in sorted(sidecars.items()):
         fields = [public(f) for f in shapes[car["shape"]]["fields"]]
         by_name = {f["name"]: f for f in fields}
+        if entity == "decision":
+            # The override flag supplies both the stored door and its reason.
+            by_name["door"]["required"] = False
+            by_name["door"]["enum"].remove("override")
         recalls = []
         for r in car.get("recall", []):
             template, params = recall_template(car, by_name, r)
@@ -485,7 +489,7 @@ def _schema(f: dict) -> dict:
     item = {"type": "string"}
     if f["enum"]:
         item["enum"] = f["enum"]
-    if f["pattern"] and f["name"] == "secretRef":
+    if f["pattern"] and f["name"] in ("secretRef", "doorOverride"):
         item["pattern"] = f["pattern"]
     if f["repeatable"]:
         out = {"type": "array", "items": item, "description": f["description"]}
@@ -508,6 +512,8 @@ def mcp_tools(doc: dict) -> dict:
                       "inputSchema": {"type": "object", "properties": props,
                                       "required": [f["name"] for f in e["fields"] if f["required"]],
                                       "additionalProperties": False}})
+        if name == "decision":
+            tools[-1]["inputSchema"]["oneOf"] = [{"required": ["door"]}, {"required": ["doorOverride"]}]
         by_name = {f["name"]: f for f in e["fields"]}
         for r in e["recall"]:
             if r.get("history"):

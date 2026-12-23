@@ -33,7 +33,7 @@ aegis:LegacyBlockedOnShape a sh:NodeShape ;
                   sh:or ( [ sh:class aegis:WorkItem ] [ sh:class schema:Action ] [ sh:class aegis:Blocker ] ) ] .
 
 # A declared review age must be machine-readable, or the reactor can never
-# tell due from not-due (aegis-kxjack). Any subject that declares one is
+# tell due from not-due. Any subject that declares one is
 # checked; months and years are refused, because their length is ambiguous.
 aegis:CamayocReviewAgeShape a sh:NodeShape ;
     sh:targetSubjectsOf aegis:reviewAfter , aegis:maxAge , aegis:idleLimit ;
@@ -53,7 +53,7 @@ aegis:CamayocReviewAgeShape a sh:NodeShape ;
     ] ;
     # No maxCount: a WorkItem is re-emitted byte-identically, so a kind change APPENDS
     # a second limit and a maxCount would refuse that item's every later write. Each
-    # value is its own basis instead; the earliest lapse wins (aegis-qx96wr).
+    # value is its own basis instead; the earliest lapse wins.
     sh:property [
         sh:path aegis:idleLimit ;
         sh:datatype xsd:string ;
@@ -69,6 +69,30 @@ aegis:CamayocReviewAgeShape a sh:NodeShape ;
 
 aegis:CamayocDecisionShape a sh:NodeShape ;
     sh:targetClass aegis:Decision ;
+    sh:property [
+        sh:path aegis:door ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ;
+        sh:in ("two-way" "one-way" "override") ;
+        sh:order 9 ; sh:name "door" ;
+        sh:description "Choose two-way for reversible work or one-way when the operator is required. Classification grants no approval." ;
+        sh:message "Not recorded. Choose --door two-way for reversible work. The team decides at the recommendation and records the assumption and rollback. Choose --door one-way for money, deletion, external sends, security posture, or the operator's presence or credentials. This requires the operator and does not grant approval. Otherwise give --door-override REASON with a nonblank reason. Choose exactly one." ] ;
+    sh:property [
+        sh:path aegis:doorOverride ; sh:maxCount 1 ; sh:datatype xsd:string ;
+        sh:pattern "\\S" ;
+        sh:order 10 ; sh:name "doorOverride" ;
+        sh:description "Instead of a door, explain why classification is being overridden." ;
+        sh:message "Not recorded. Give a nonblank --door-override reason." ] ;
+    sh:or (
+        [ sh:property [ sh:path aegis:door ; sh:maxCount 0 ] ]
+        [ sh:and (
+            [ sh:property [ sh:path aegis:door ; sh:hasValue "override" ] ]
+            [ sh:property [ sh:path aegis:doorOverride ; sh:minCount 1 ] ]
+        ) ]
+        [ sh:and (
+            [ sh:property [ sh:path aegis:door ; sh:in ("two-way" "one-way") ] ]
+            [ sh:property [ sh:path aegis:doorOverride ; sh:maxCount 0 ] ]
+        ) ]
+    ) ;
+    sh:message "Not recorded. Choose --door two-way for reversible work. The team decides at the recommendation and records the assumption and rollback. Choose --door one-way for money, deletion, external sends, security posture, or the operator's presence or credentials. This requires the operator and does not grant approval. Otherwise give --door-override REASON with a nonblank reason. Choose exactly one." ;
     sh:property [
         sh:path aegis:sourceKind ;
         sh:minCount 1 ;
@@ -210,7 +234,7 @@ aegis:CamayocBlockerShape a sh:NodeShape ;
     ] ;
     # A KINDED blocker (a condition work waits on) must be checkable: the
     # parameters its kind's probe needs. An unkinded one is a stated reason, as
-    # before (aegis-c0awwp). The probe CODE lives in camayoc, never in the graph.
+    # before. The probe CODE lives in camayoc, never in the graph.
     sh:or (
         [ sh:path aegis:blockerKind ; sh:maxCount 0 ]
         [ sh:and (
@@ -277,7 +301,7 @@ aegis:CamayocMetricShape a sh:NodeShape ;
     sh:property [ sh:path aegis:contentHash ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ] .
 
 # The four minCount requirements of an Observation are write-validation
-# debt: see shapes/observation-debt.shapes.ttl (aegis-g51c C10).
+# debt: see shapes/observation-debt.shapes.ttl.
 aegis:CamayocObservationShape a sh:NodeShape ;
     sh:targetClass aegis:Observation ;
     sh:property [ sh:path aegis:sourceKind ; sh:maxCount 1 ; sh:in ("observed") ] ;
@@ -511,10 +535,10 @@ aegis:CamayocUsageRecordShape a sh:NodeShape ;
     ] .
 
 # aegis:ownedBy names a PRINCIPAL, so its object is an IRI on every subject, not
-# only on the classes shaped above. One literal ("aegis-crew") among 591 IRI
+# only on the classes shaped above. One literal among 591 IRI
 # owners was invisible to every reader that joins the owner to a principal or
-# crew node: owner routing and the ownership views silently skipped it
-# (aegis-j32oup). Targeted by subject, so a new class that uses ownedBy is
+# crew node: owner routing and the ownership views silently skipped it.
+# Targeted by subject, so a new class that uses ownedBy is
 # covered without anyone remembering to add it here.
 aegis:CamayocOwnedByIsIriShape a sh:NodeShape ;
     sh:targetSubjectsOf aegis:ownedBy ;
@@ -523,3 +547,34 @@ aegis:CamayocOwnedByIsIriShape a sh:NodeShape ;
         sh:nodeKind sh:IRI ;
         sh:message "camayoc: aegis:ownedBy names a principal by IRI, never a string" ;
     ] .
+
+@prefix q: <https://w3id.org/intigraph/quechua/ns#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+q:DecisionDoorShape a sh:NodeShape ;
+    sh:targetClass q:Decision ;
+    sh:property [
+        sh:path q:door ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ;
+        sh:in ("two-way" "one-way" "override") ;
+        sh:order 9 ; sh:name "door" ;
+        sh:description "Choose two-way for reversible work or one-way when the operator is required. Classification grants no approval." ;
+        sh:message "Not recorded. Choose --door two-way for reversible work. The team decides at the recommendation and records the assumption and rollback. Choose --door one-way for money, deletion, external sends, security posture, or the operator's presence or credentials. This requires the operator and does not grant approval. Otherwise give --door-override REASON with a nonblank reason. Choose exactly one." ] ;
+    sh:property [
+        sh:path q:doorOverride ; sh:maxCount 1 ; sh:datatype xsd:string ;
+        sh:pattern "\\S" ;
+        sh:order 10 ; sh:name "doorOverride" ;
+        sh:description "Instead of a door, explain why classification is being overridden." ;
+        sh:message "Not recorded. Give a nonblank --door-override reason." ] ;
+    sh:or (
+        [ sh:property [ sh:path q:door ; sh:maxCount 0 ] ]
+        [ sh:and (
+            [ sh:property [ sh:path q:door ; sh:hasValue "override" ] ]
+            [ sh:property [ sh:path q:doorOverride ; sh:minCount 1 ] ]
+        ) ]
+        [ sh:and (
+            [ sh:property [ sh:path q:door ; sh:in ("two-way" "one-way") ] ]
+            [ sh:property [ sh:path q:doorOverride ; sh:maxCount 0 ] ]
+        ) ]
+    ) ;
+    sh:message "Not recorded. Choose --door two-way for reversible work. The team decides at the recommendation and records the assumption and rollback. Choose --door one-way for money, deletion, external sends, security posture, or the operator's presence or credentials. This requires the operator and does not grant approval. Otherwise give --door-override REASON with a nonblank reason. Choose exactly one." .

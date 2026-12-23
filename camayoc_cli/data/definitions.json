@@ -8,6 +8,7 @@
         "about": "topic-public-launch",
         "by": "person-stiwi",
         "chose": "Hostnames and crew names may appear in public repos and posts.",
+        "door": "one-way",
         "rationale": "They are not secrets; history rewrites cost more than they protect.",
         "topic": "hostnames-in-public"
       },
@@ -121,6 +122,37 @@
           "name": "verbatim",
           "path": "aegis:verbatim",
           "pattern": null,
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "datatype": "xsd:string",
+          "description": "Choose two-way for reversible work or one-way when the operator is required. Classification grants no approval.",
+          "enum": [
+            "two-way",
+            "one-way"
+          ],
+          "flag": "--door",
+          "kind": "enum",
+          "maxCount": 1,
+          "message": "Not recorded. Choose --door two-way for reversible work. The team decides at the recommendation and records the assumption and rollback. Choose --door one-way for money, deletion, external sends, security posture, or the operator's presence or credentials. This requires the operator and does not grant approval. Otherwise give --door-override REASON with a nonblank reason. Choose exactly one.",
+          "name": "door",
+          "path": "aegis:door",
+          "pattern": null,
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "datatype": "xsd:string",
+          "description": "Instead of a door, explain why classification is being overridden.",
+          "enum": null,
+          "flag": "--door-override",
+          "kind": "text",
+          "maxCount": 1,
+          "message": "Not recorded. Give a nonblank --door-override reason.",
+          "name": "doorOverride",
+          "path": "aegis:doorOverride",
+          "pattern": "\\S",
           "repeatable": false,
           "required": false
         }

@@ -104,6 +104,20 @@
       ]
     },
     {
+      "old": "http://aegis.gastown.local/ontology/door",
+      "new": "https://w3id.org/intigraph/camayoc/core/ns#door",
+      "roles": [
+        "property"
+      ]
+    },
+    {
+      "old": "http://aegis.gastown.local/ontology/doorOverride",
+      "new": "https://w3id.org/intigraph/camayoc/core/ns#doorOverride",
+      "roles": [
+        "property"
+      ]
+    },
+    {
       "old": "http://aegis.gastown.local/ontology/example",
       "new": "https://w3id.org/intigraph/camayoc/core/ns#example",
       "roles": [
