@@ -1,0 +1,94 @@
+# Lemma: one condition a competency question depends on (docs/design/lemmas.md).
+#
+# SHARED TERMS, OWNED BY QUECHUA. The iq: declarations and iq:LemmaShape belong in
+# Quechua, which has not published them. They are here only as the exact text of
+# that change, and no store loads this file. Quechua has to publish them before
+# this pack is released; then this file is deleted and the pack reads Quechua's.
+#
+# Reused, not minted: schema:Question, schema:text, schema:identifier,
+# schema:creativeWorkStatus (Quechua's public replacement for `status`),
+# aegis:decidedBy, sh:Violation / sh:Warning / sh:Info.
+#
+# HOLON ALIGNMENT. skos:closeMatch is owed and absent on purpose. The group's
+# repository (w3c-cg/holon at 2e58abdb, 2026-11-20) contains no lemma term, and
+# the articles that describe the idea publish no term IRI. rdfs:seeAlso records
+# the sources; add the closeMatch links when the group publishes a namespace.
+#
+# Core SHACL only: Quipu refuses SHACL-SPARQL constraints at admission.
+
+@prefix iq:     <https://w3id.org/intigraph/quechua/ns#> .
+@prefix aegis:  <http://aegis.gastown.local/ontology/> .
+@prefix schema: <https://schema.org/> .
+@prefix prov:   <http://www.w3.org/ns/prov#> .
+@prefix sh:     <http://www.w3.org/ns/shacl#> .
+@prefix rdf:    <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs:   <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd:    <http://www.w3.org/2001/XMLSchema#> .
+
+iq:Lemma a rdfs:Class ;
+    rdfs:label "Lemma" ;
+    rdfs:subClassOf prov:Entity ;
+    rdfs:comment "One atomic condition that must, should or may hold for a competency question to be answerable. It states an obligation; whether data meets it is computed at read time and never stored." ;
+    rdfs:seeAlso <https://ontologist.substack.com/p/competency-questions-lemmas-and-shapes> ,
+        <https://theholonicweb.substack.com/p/lemmas-lambdas-and-lattices-for-executable> .
+
+iq:level a rdf:Property ;
+    rdfs:label "level" ;
+    rdfs:range xsd:string ;
+    rdfs:comment "The lemma's obligation: MUST, SHOULD or MAY. It fixes the severity of an enforcing shape: sh:Violation, sh:Warning or sh:Info." .
+
+iq:fromQuestion a rdf:Property ;
+    rdfs:label "fromQuestion" ;
+    rdfs:range schema:Question ;
+    rdfs:comment "A competency question whose answer depends on this lemma." .
+
+iq:enforcedBy a rdf:Property ;
+    rdfs:label "enforcedBy" ;
+    rdfs:comment "The shape, policy or stored query that checks this lemma. Absent when nothing does, which is a gap to report." .
+
+iq:onPath a rdf:Property ;
+    rdfs:label "onPath" ;
+    rdfs:comment "The property whose constraints, within the enforcing node shape, check this lemma. Needed because one node shape usually enforces several lemmas." .
+
+iq:origin a rdf:Property ;
+    rdfs:label "origin" ;
+    rdfs:range xsd:string ;
+    rdfs:comment "Who drafted the lemma: person or model. It never changes, including after a person accepts a model's draft." .
+
+iq:LemmaShape a sh:NodeShape ;
+    sh:targetClass iq:Lemma ;
+    sh:property [
+        sh:path schema:text ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ; sh:pattern "\\S" ;
+        sh:message "A lemma needs exactly one sentence of text." ] ;
+    sh:property [
+        sh:path iq:level ; sh:minCount 1 ; sh:maxCount 1 ; sh:in ( "MUST" "SHOULD" "MAY" ) ;
+        sh:message "A lemma needs exactly one level: MUST, SHOULD or MAY." ] ;
+    sh:property [
+        sh:path iq:fromQuestion ; sh:minCount 1 ; sh:class schema:Question ;
+        sh:message "A lemma needs at least one competency question that depends on it." ] ;
+    sh:property [
+        sh:path iq:enforcedBy ; sh:nodeKind sh:IRI ;
+        sh:message "enforcedBy names a shape, policy or stored query by IRI." ] ;
+    sh:property [
+        sh:path iq:onPath ; sh:nodeKind sh:IRI ;
+        sh:message "onPath names a property by IRI." ] ;
+    sh:property [
+        sh:path iq:origin ; sh:minCount 1 ; sh:maxCount 1 ; sh:in ( "person" "model" ) ;
+        sh:message "A lemma needs exactly one origin: person or model." ] ;
+    sh:property [
+        sh:path schema:creativeWorkStatus ; sh:minCount 1 ; sh:maxCount 1 ;
+        sh:in ( "proposed" "accepted" "rejected" ) ;
+        sh:message "A lemma needs exactly one status: proposed, accepted or rejected." ] ;
+    sh:property [
+        sh:path aegis:decidedBy ; sh:maxCount 1 ;
+        sh:or ( [ sh:class aegis:Person ] [ sh:class schema:Person ] ) ;
+        sh:message "Only a person accepts or rejects a lemma." ] ;
+    sh:or (
+        [ sh:and (
+            [ sh:property [ sh:path schema:creativeWorkStatus ; sh:in ( "proposed" ) ] ]
+            [ sh:property [ sh:path aegis:decidedBy ; sh:maxCount 0 ] ] ) ]
+        [ sh:and (
+            [ sh:property [ sh:path schema:creativeWorkStatus ; sh:in ( "accepted" "rejected" ) ] ]
+            [ sh:property [ sh:path aegis:decidedBy ; sh:minCount 1 ] ] ) ]
+    ) ;
+    sh:message "An accepted or rejected lemma names the person who decided; a proposed one names nobody." .

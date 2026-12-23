@@ -1,0 +1,70 @@
+{
+    "conforms": false,
+    "violations": 6,
+    "warnings": 1,
+    "results": [
+        {
+            "severity": "Violation",
+            "focus_node": "https://example.org/d3",
+            "component": "http://www.w3.org/ns/shacl#PatternConstraintComponent",
+            "path": "http://aegis.gastown.local/ontology/expiresAt",
+            "value": "2026-12-31T00:00:00+05:00",
+            "source_shape": "_:a6488b089983559f6a6f92812ff36b68",
+            "message": "A memory record's expiry is one UTC xsd:dateTime ending in Z."
+        },
+        {
+            "severity": "Violation",
+            "focus_node": "https://example.org/d3",
+            "component": "http://www.w3.org/ns/shacl#MinCountConstraintComponent",
+            "path": "http://www.w3.org/2000/01/rdf-schema#label",
+            "value": null,
+            "source_shape": "_:f3ba8683718c22440f5ec85a6dcf7718",
+            "message": "Not recorded: the record has no label (camayoc tool bug; report it)."
+        },
+        {
+            "severity": "Violation",
+            "focus_node": "https://example.org/r2",
+            "component": "http://www.w3.org/ns/shacl#MinCountConstraintComponent",
+            "path": "http://aegis.gastown.local/ontology/recordedBy",
+            "value": null,
+            "source_shape": "_:a10c2fa581e41ac447a3e6872ba284d9",
+            "message": "Not recorded: the record does not say which agent wrote it; set SHANTY_AGENT."
+        },
+        {
+            "severity": "Violation",
+            "focus_node": "https://example.org/h1",
+            "component": "http://www.w3.org/ns/shacl#PatternConstraintComponent",
+            "path": "http://aegis.gastown.local/ontology/recordedAt",
+            "value": "2026-12-01T00:00:00+05:00",
+            "source_shape": "_:e1df9dc85be0d57d90a55a584aa7d0b5",
+            "message": "A memory record's recordedAt is a UTC instant ending in Z."
+        },
+        {
+            "severity": "Warning",
+            "focus_node": "https://example.org/r1",
+            "component": "http://www.w3.org/ns/shacl#MinCountConstraintComponent",
+            "path": "http://aegis.gastown.local/ontology/supersededAt",
+            "value": null,
+            "source_shape": "_:b3a07985bc008394c3a9787e910af2e2",
+            "message": "A superseded memory record should say when it was superseded."
+        },
+        {
+            "severity": "Violation",
+            "focus_node": "https://example.org/h1",
+            "component": "http://www.w3.org/ns/shacl#PatternConstraintComponent",
+            "path": "http://aegis.gastown.local/ontology/supersededAt",
+            "value": "2026-12-02T00:00:00+05:00",
+            "source_shape": "_:cf13412072e45efd2ef55afb555ca99",
+            "message": "A memory record's supersededAt is a UTC instant ending in Z."
+        },
+        {
+            "severity": "Violation",
+            "focus_node": "https://example.org/d2",
+            "component": "http://www.w3.org/ns/shacl#MinCountConstraintComponent",
+            "path": "http://aegis.gastown.local/ontology/chose",
+            "value": null,
+            "source_shape": "_:a68884007f9b4604721692a3f7de8848",
+            "message": "Not recorded: a decision needs what was chosen (--chose)."
+        }
+    ]
+}

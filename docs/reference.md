@@ -9,6 +9,7 @@ Each takes `--help`.
 | `scripts/competency.py "<question>"` | is a question covered by the competency suite? (`--map` asks Jev and returns a stored query) |
 | `scripts/competency.py --list` | the whole suite, with its watermark |
 | `scripts/query_coverage.py` | which competency questions have a stored query that answers them |
+| `scripts/lemma.py check\|report\|enforce` | which conditions the memory questions depend on, and which answers a validation failure affects |
 | `scripts/planes.py status` | the quarantine planes, and whether each is labelled |
 | `scripts/settled_decisions.py "<proposal>" --declared <file>` | does a proposal collide with a decision already made? |
 | `scripts/jev.py noul\|choice\|score ...` | ask Jev for one typed decision (needs a TypeSafe key) |
