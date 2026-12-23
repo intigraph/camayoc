@@ -5,7 +5,9 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
+import tempfile
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -13,40 +15,80 @@ CONTRACT = ROOT / 'shapes/aegis/seeds-profile.json'
 MAX_BYTES = 256 * 1024
 
 
-def profiles(*, source=None, fetch=None):
+PROFILE_PATHS = {
+    'full-profile': 'shapes/seeds.shapes.ttl',
+    'server-admission': 'shapes/quipu-gate.shapes.ttl',
+}
+
+
+def _url(contract, template, **fields):
+    url = contract[template].format(repository=contract['repository'],
+                                    commit=contract['commit'], **fields)
+    if not url.startswith('https://'):
+        raise ValueError('expected HTTPS profile source')
+    return url
+
+
+def _checksums(contract, repository):
+    """Check the pinned object chain in an isolated, shallow object store."""
+    commit = contract['commit']
+    env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+    env.update(GIT_TERMINAL_PROMPT='0', GIT_NO_REPLACE_OBJECTS='1')
+    with tempfile.TemporaryDirectory() as directory:
+        def git(*args):
+            return subprocess.check_output(['git', '-C', directory, *args],
+                                           env=env, timeout=60)
+
+        git('init', '--quiet', '--bare', '--object-format=sha1')
+        git('-c', 'fetch.fsckObjects=true', 'fetch', '--quiet', '--no-tags',
+            '--depth=1', repository, commit)
+        if (git('rev-parse', 'FETCH_HEAD').decode().strip() != commit
+                or git('cat-file', '-t', commit) != b'commit\n'):
+            raise ValueError('unexpected Seeds commit')
+        expected = {}
+        for path in PROFILE_PATHS.values():
+            ref = f'{commit}:{path}'
+            if (git('cat-file', '-t', ref) != b'blob\n'
+                    or int(git('cat-file', '-s', ref)) > MAX_BYTES):
+                raise ValueError('invalid Seeds profile blob')
+            expected[path] = hashlib.sha256(git('cat-file', 'blob', ref)).digest()
+        return expected
+
+
+def profiles(*, source=None, fetch=None, repository=None):
     contract = json.loads(CONTRACT.read_text())
-    if contract['repository'] != 'scbrown/seeds':
+    if contract['repository'] != 'intigraph/seeds':
         raise ValueError('unexpected profile owner')
     if not re.fullmatch(r'[0-9a-f]{40}', contract['commit']):
         raise ValueError('profile source is not immutable')
+    rows = contract['profiles']
+    if (len(rows) != len(PROFILE_PATHS)
+            or {r.get('role'): r.get('path') for r in rows} != PROFILE_PATHS):
+        raise ValueError('unexpected Seeds profile paths or roles')
+    local = repository or os.environ.get('CAMAYOC_SEEDS_GIT') or source
+    origin = str(Path(local).resolve()) if local else _url(contract, 'git_url_template')
+    expected = _checksums(contract, origin)
     result = []
-    for row in contract['profiles']:
-        # The server's smaller admission subset reuses shape identifiers; do
-        # not overlay it onto the full standalone validation profile.
-        if row.get('role', 'full-profile') != 'full-profile':
-            continue
-        if row['path'] not in ('shapes/seeds.shapes.ttl', 'shapes/quipu-gate.shapes.ttl'):
-            raise ValueError('unexpected Seeds profile path')
+    for row in rows:
+        relative = row['path']
         if source is not None:
             root = Path(source).resolve()
-            path = (root/row['path']).resolve()
+            path = (root/relative).resolve()
             if not path.is_relative_to(root):
                 raise ValueError('profile path escapes source')
             with path.open('rb') as stream:
                 data = stream.read(MAX_BYTES + 1)
         else:
-            url = ('https://raw.githubusercontent.com/scbrown/seeds/'
-                   + contract['commit'] + '/' + row['path'])
+            url = _url(contract, 'raw_url_template', path=relative)
             if fetch is not None:
                 data = fetch(url)
             else:
                 with urllib.request.urlopen(url, timeout=15) as response:
                     data = response.read(MAX_BYTES + 1)
-        if len(data) > MAX_BYTES or hashlib.sha256(data).hexdigest() != row['sha256']:
+        if len(data) > MAX_BYTES or hashlib.sha256(data).digest() != expected[relative]:
             raise ValueError('Seeds source profile checksum mismatch')
-        result.append((Path(row['path']).stem, data.decode()))
-    if not result:
-        raise ValueError('full Seeds profile missing')
+        if row['role'] == 'full-profile':
+            result.append((Path(relative).stem, data.decode()))
     return result
 
 
@@ -68,4 +110,7 @@ def load(server):
 
 
 if __name__ == '__main__':
-    load(sys.argv[1])
+    if sys.argv[1] == '--check':
+        profiles(source=os.environ.get('CAMAYOC_SEEDS_SOURCE'))
+    else:
+        load(sys.argv[1])

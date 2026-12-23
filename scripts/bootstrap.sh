@@ -139,6 +139,8 @@ PY
 
 # ================================================================= main
 say "camayoc bootstrap → $SERVER"
+# Check before provisioning or writing ontology. The loader rechecks its own bytes.
+python3 "$PLUGIN_ROOT/scripts/seed_profile.py" --check || exit 1
 ensure_server || {
   say "REFUSING TO PROCEED: no quipu and none could be installed."
   say "This is 'could not look', not 'nothing exists'."

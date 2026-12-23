@@ -3,9 +3,11 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import subprocess
 import tempfile
+import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('seed_profile', ROOT/'scripts/seed_profile.py')
@@ -14,43 +16,98 @@ spec.loader.exec_module(m)
 
 
 class Source(unittest.TestCase):
-    def contract(self, directory, **changes):
-        body = b'@prefix x: <https://example.org/> . x:s x:p x:o .'
-        data = {'repository': 'scbrown/seeds', 'commit': 'a'*40,
-                'profiles': [{'path': 'shapes/seeds.shapes.ttl',
-                              'sha256': hashlib.sha256(body).hexdigest()}], **changes}
-        path = Path(directory)/'contract.json'
-        path.write_text(json.dumps(data))
-        return path, body
+    def git(self, *args):
+        return subprocess.check_output(['git', '-C', str(self.root), *args], env=self.env)
 
-    def test_exact_remote_bytes_and_changed_hash_refusal(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path, body = self.contract(directory)
-            urls = []
-            def fetch(url): urls.append(url); return body
-            with patch.object(m, 'CONTRACT', path):
-                self.assertEqual(m.profiles(fetch=fetch)[0][1], body.decode())
-                self.assertIn('/'+'a'*40+'/', urls[0])
-                with self.assertRaises(ValueError): m.profiles(fetch=lambda _: body+b'changed')
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.env = {k: v for k, v in m.os.environ.items() if not k.startswith('GIT_')}
+        self.env['CAMAYOC_SEEDS_GIT'] = str(self.root)
+        self.enterContext(patch.dict(m.os.environ, self.env))
+        self.git('init', '-q', '--object-format=sha1')
+        self.git('config', 'user.name', 'Example')
+        self.git('config', 'user.email', 'tester@example.org')
+        self.contract = json.loads(m.CONTRACT.read_text())
+        self.assertIs(self.contract['automatic_load'], False)
+        self.assertIs(self.contract['vendored'], False)
+        self.assertRegex(self.contract['commit'], r'^[0-9a-f]{40}$')
+        self.assertEqual(self.contract['repository'], 'intigraph/seeds')
+        self.full = 'shapes/seeds.shapes.ttl'
+        self.gate = 'shapes/quipu-gate.shapes.ttl'
+        (self.root/'shapes').mkdir()
+        for path, name in [(self.full, 'full'), (self.gate, 'gate')]:
+            (self.root/path).write_text(f'<urn:{name}> <urn:p> <urn:o> .')
+        self.git('add', 'shapes')
+        self.git('commit', '-qm', 'fixture')
+        self.pin = self.git('rev-parse', 'HEAD').decode().strip()
+        self.contract.update(commit=self.pin,
+                             raw_url_template='https://example.org/{repository}/{commit}/{path}')
+        self.path = self.root/'contract.json'
+        self.path.write_text(json.dumps(self.contract))
+        self.enterContext(patch.object(m, 'CONTRACT', self.path))
 
-    def test_wrong_owner_mutable_ref_and_path_refused_before_fetch(self):
-        with tempfile.TemporaryDirectory() as directory:
-            for changes in ({'repository': 'other/repo'}, {'commit': 'main'},
-                            {'profiles': [{'path': '../other', 'sha256': 'b'*64}]}):
-                path, _ = self.contract(directory, **changes)
-                with patch.object(m, 'CONTRACT', path):
-                    with self.assertRaises(ValueError):
-                        m.profiles(fetch=lambda _: self.fail('unexpected fetch'))
+    def test_verified_blobs_and_only_full_profile_returned(self):
+        expected = {path: hashlib.sha256(self.git('show', f'{self.pin}:{path}')).digest()
+                    for path in (self.full, self.gate)}
+        self.assertEqual(m._checksums(self.contract, str(self.root)), expected)
+        urls = {f'https://example.org/intigraph/seeds/{self.pin}/{path}':
+                (self.root/path).read_bytes() for path in expected}
+        fetch = Mock(side_effect=urls.__getitem__)
+        self.assertEqual(m.profiles(fetch=fetch), [('seeds.shapes', (self.root/self.full).read_text())])
+        self.assertEqual({call.args[0] for call in fetch.call_args_list}, set(urls))
+        for url in urls:
+            with self.subTest(url=url), self.assertRaisesRegex(ValueError, 'checksum mismatch'):
+                m.profiles(fetch={**urls, url: b'changed'}.__getitem__)
 
-    def test_local_source_is_checked_without_network(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path, body = self.contract(directory)
-            source = Path(directory)/'source';(source/'shapes').mkdir(parents=True)
-            (source/'shapes/seeds.shapes.ttl').write_bytes(body)
-            with patch.object(m, 'CONTRACT', path):
-                self.assertEqual(len(m.profiles(source=source)), 1)
-                (source/'shapes/seeds.shapes.ttl').write_bytes(b'wrong')
-                with self.assertRaises(ValueError): m.profiles(source=source)
+    def test_wrong_owner_mutable_short_pin_and_path_refused_before_fetch(self):
+        for changes in ({'repository': 'other/repo'}, {'commit': 'main'},
+                        {'commit': self.pin[:12]}, {'commit': 'HEAD'},
+                        {'profiles': [{'path': '../other'}, self.contract['profiles'][1]]}):
+            self.path.write_text(json.dumps({**self.contract, **changes}))
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                m.profiles(fetch=lambda _: self.fail('unexpected fetch'))
+
+    def test_new_head_cannot_authorize_changed_bytes(self):
+        original = (self.root/self.full).read_bytes()
+        (self.root/self.full).write_bytes(b'changed')
+        self.git('commit', '-qam', 'move branch')
+        with self.assertRaisesRegex(ValueError, 'checksum mismatch'):
+            m.profiles(source=self.root)
+        (self.root/self.full).write_bytes(original)
+        self.assertEqual(m.profiles(source=self.root), [('seeds.shapes', original.decode())])
+
+    def test_bad_checksum_stops_before_credentials_or_write(self):
+        for path in (self.full, self.gate):
+            original = (self.root/path).read_bytes()
+            (self.root/path).write_bytes(b'changed')
+            auth = Mock()
+            with (self.subTest(path=path),
+                  patch.dict(m.os.environ, CAMAYOC_SEEDS_SOURCE=str(self.root)),
+                  patch.dict(sys.modules, quipu_auth=auth),
+                  patch.object(m.urllib.request, 'urlopen') as request):
+                with self.assertRaisesRegex(ValueError, 'checksum mismatch'):
+                    m.load('https://example.org')
+                auth.write_headers.assert_not_called()
+                request.assert_not_called()
+            (self.root/path).write_bytes(original)
+
+    def test_bootstrap_rejects_tampering_before_server_setup(self):
+        (self.root/self.full).write_bytes(b'changed')
+        # The fixture commit is absent from the real manifest. Exercise the
+        # bootstrap entrypoint with a private copy of the synthetic contract.
+        import shutil
+        (self.root/'scripts').mkdir()
+        (self.root/'shapes/aegis').mkdir()
+        shutil.copy(self.path, self.root/'shapes/aegis/seeds-profile.json')
+        shutil.copy(m.__file__, self.root/'scripts/seed_profile.py')
+        result = subprocess.run(['bash', ROOT/'scripts/bootstrap.sh'], capture_output=True,
+                                text=True, env={**self.env, 'CLAUDE_PLUGIN_ROOT': str(self.root),
+                                                'CAMAYOC_SEEDS_SOURCE': str(self.root),
+                                                'QUIPU_SERVER': 'invalid://example.org'})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('checksum mismatch', result.stderr)
 
 
 if __name__ == '__main__': unittest.main()
