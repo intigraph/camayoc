@@ -5677,7 +5677,7 @@ argv = ["/path/to/pin-release", "{tag}"]
 <div class="table-wrapper"><table><thead><tr><th>Body kind</th><th>Verdict</th><th>Why</th></tr></thead><tbody>
 <tr><td>Argument list or steps</td><td><strong>first</strong></td><td>It is what Camayoc runs today, so this is a move, not a new feature. With no shell, a shape can check every argument.</td></tr>
 <tr><td>Query</td><td><strong>first</strong></td><td>For graph-only commands. Policies and stored queries already work this way, and it runs wherever Quipu does, the browser included.</td></tr>
-<tr><td>Python function</td><td><strong>spike</strong></td><td>Camayoc is Python, so it can run one today with no new engine. It has to be a pure function with an import allow list, or it is an arbitrary script. The browser target is Pyodide beside the Quipu store; I have not measured its size or start time, so that is the spike's job.</td></tr>
+<tr><td>Python function</td><td><strong>spike</strong></td><td>Camayoc is Python, so it can run one today with no new engine. It has to be a pure function with an import allow list, or it is an arbitrary script. The browser target is Pyodide beside the Quipu store; I have not measured its size or start time, so that is the spike's job. Results: <a href="design/python-command-bodies.html">Python as a command body</a>.</td></tr>
 <tr><td>Shell script or justfile</td><td><strong>refuse in v0</strong></td><td>A justfile is a file of shell recipes. Shell interpolation is what the external-cli adapter's no-shell rule exists to prevent, and a shape cannot check it. Keep <code>just</code> as a developer convenience that calls <code>cy</code>.</td></tr>
 <tr><td>WebAssembly module</td><td><strong>later</strong></td><td>The right portable form, and what Audley's packages carry. Not needed until a body must run inside Quipu with no host around it.</td></tr>
 </tbody></table>
@@ -5787,6 +5787,155 @@ argv = ["/path/to/pin-release", "{tag}"]
 <li><a href="https://aws.amazon.com/blogs/opensource/how-open-source-projects-are-using-kani-to-write-better-software-in-rust">How open source projects are using Kani</a>; <a href="https://rustfoundation.org/?p=120341">Rust standard library verification contest</a></li>
 </ul>
 <p>Written in one session from repository docs on the Mac. The local Chaski checkout may be behind its main branch. Verification figures come from abstracts and search summaries, not full papers. No code, configuration or paper was changed by this note.</p>
+<div style="break-before: page; page-break-before: always;"></div><h1 id="python-as-a-command-body"><a class="header" href="#python-as-a-command-body">Python as a command body</a></h1>
+<p><strong>Status: SPIKE (2026-12-23).</strong> The probe in
+<a href="https://github.com/intigraph/camayoc/tree/main/docs/probes/python-recipe"><code>docs/probes/python-recipe/</code></a>
+runs. No command can use it, and nothing in production changed. The
+recommendation below is not ruled on.</p>
+<p><a href="design/commands-in-the-graph.html">Commands in the graph</a> left one body kind open: a
+Python function, run by Camayoc now and perhaps beside a browser Quipu later.
+This note reports what that takes.</p>
+<h2 id="recommendation"><a class="header" href="#recommendation">Recommendation</a></h2>
+<p><strong>Go, for the contract, with Monty as the engine. Build it when a real command
+needs it.</strong></p>
+<ul>
+<li><strong>Go:</strong> add a body kind <code>python</code>, meaning one pure function in a small subset
+of Python. The same body ran unchanged on five CPython versions, Pyodide and
+Monty.</li>
+<li><strong>Engine:</strong> <a href="https://github.com/pydantic/monty">Monty</a>, a Python interpreter
+written in Rust. Of the engines tested, it was the fastest to start and the
+smallest in the browser. It is also the only one built as a sandbox.</li>
+<li><strong>No-go:</strong> CPython as the production engine, Pyodide as the default browser
+engine, and RustPython as the embedded target.</li>
+<li><strong>Wait for a user:</strong> I did not look for a command that argument lists and
+queries cannot express. Until there is one, this adds a dependency for nothing.</li>
+</ul>
+<p>The main risk is Monty's age. It releases often, and its own documentation calls
+it a language-level sandbox, not an operating-system one. The contract does not
+depend on it, so the engine can be replaced.</p>
+<h2 id="the-contract"><a class="header" href="#the-contract">The contract</a></h2>
+<pre><code class="language-python">def recipe(params, pendant):
+    return {'propose': [(subject, predicate, object)], 'effects': []}
+</code></pre>
+<div class="table-wrapper"><table><thead><tr><th>Part</th><th>Rule</th></tr></thead><tbody>
+<tr><td><code>params</code></td><td>A plain dictionary of the command's validated parameters.</td></tr>
+<tr><td><code>pendant</code></td><td>A tuple of <code>(subject, predicate, object)</code> tuples, each an N-Triples term. It is a copy, so the body cannot change what anyone else reads.</td></tr>
+<tr><td><code>propose</code></td><td>Facts to propose, in the same form, with no blank nodes. The body writes nothing; Quipu's gate still decides.</td></tr>
+<tr><td><code>effects</code></td><td>Calls to declared commands, each a name and string arguments. The body performs none of them. An effect missing from the command's declaration is refused.</td></tr>
+<tr><td>Imports</td><td>Named functions from nine standard modules, such as <code>from re import search</code>. Never a whole module: <code>import json</code> would expose <code>json.codecs.open</code>.</td></tr>
+<tr><td>Purity</td><td>No clock, randomness, files or network. Results are sorted before they are compared or hashed.</td></tr>
+</tbody></table>
+</div>
+<p>A command with reach <code>read</code> may return neither facts nor effects.</p>
+<p>The example body links commits to the work items their messages name. It
+proposes a link only when the item is in the pendant, and otherwise declares an
+effect that reports the commit.</p>
+<h2 id="what-a-safe-subset-costs-on-cpython"><a class="header" href="#what-a-safe-subset-costs-on-cpython">What a safe subset costs on CPython</a></h2>
+<p>CPython cannot sandbox itself, so the probe uses separate layers.</p>
+<div class="table-wrapper"><table><thead><tr><th>Layer</th><th>Stops</th><th>Code</th><th>Time per run</th></tr></thead><tbody>
+<tr><td>Source check</td><td>Imports, private names and syntax off the allow list</td><td>about 100 lines</td><td>0.5 ms</td></tr>
+<tr><td>Child process with memory and time limits</td><td>Endless loops, memory exhaustion</td><td>about 35 lines</td><td>about 40 ms, almost all of it Python starting and importing</td></tr>
+<tr><td>System call filter</td><td>Files, sockets, new processes</td><td>about 45 lines, Linux only</td><td>about 1 ms</td></tr>
+<tr><td>Result check</td><td>Malformed facts, undeclared effects</td><td>about 40 lines</td><td>under 1 ms</td></tr>
+</tbody></table>
+</div>
+<p>The time is small. The upkeep is the real cost:</p>
+<ul>
+<li><strong>Python changes underneath it.</strong> Python 3.14 loads part of <code>ast</code> lazily, after
+the filter is in place, so the first version of the probe was killed on 3.14
+and passed on 3.11. Every new Python version needs a retest.</li>
+<li><strong>The filter is Linux only.</strong> Camayoc also ships for macOS and Windows. Each
+would need its own boundary, and the probe has none for them.</li>
+<li><strong>The source check is one mistake from open.</strong> It refuses the known escapes in
+the tests. That does not show there are no others, which is why the filter is
+tested with the check removed.</li>
+</ul>
+<p>Running the child in Bubblewrap instead of the filter added about 18 ms and is
+also Linux only.</p>
+<h2 id="the-same-function-in-a-browser"><a class="header" href="#the-same-function-in-a-browser">The same function in a browser</a></h2>
+<p>It runs unchanged. A page opened Quipu 0.19.27's published browser build, loaded
+the example facts, and gave the body a copy of them in a separate worker. The
+result matched the subprocess result byte for byte. The page then wrote the
+proposed links, and Quipu's own validation accepted them.</p>
+<div class="table-wrapper"><table><thead><tr><th>Chrome 151</th><th>Pyodide 314.0.8</th><th>Monty 1.7.0</th><th>Quipu, for scale</th></tr></thead><tbody>
+<tr><td>Download, gzip</td><td>6.3 MB</td><td>2.6 MB</td><td>3.9 MB</td></tr>
+<tr><td>Download, Brotli</td><td>5.5 MB</td><td>1.9 MB</td><td>2.6 MB</td></tr>
+<tr><td>Uncompressed</td><td>13.5 MB</td><td>7.3 MB</td><td>11.3 MB</td></tr>
+<tr><td>Start, new browser profile</td><td>2.7 to 4.0 s</td><td>0.10 to 0.12 s</td><td>not measured</td></tr>
+<tr><td>Start, files cached</td><td>2.9 to 3.7 s</td><td>not measured</td><td>0.3 to 0.6 s</td></tr>
+<tr><td>One call</td><td>2.4 to 2.7 ms</td><td>1.0 to 1.9 ms</td><td></td></tr>
+</tbody></table>
+</div>
+<p>Both were served from the same machine, so start time leaves out the download.</p>
+<p>Three things a real version must handle:</p>
+<ul>
+<li><strong>Build the pendant view from Quipu's N-Triples export.</strong> Query results
+shorten some IRIs to prefixed names. The first browser run used them, matched
+nothing and reported success.</li>
+<li><strong>Treat the worker as untrusted.</strong> With the source check removed, Python in
+Pyodide could not open the network, start a process or evaluate JavaScript in
+the attempts made. It could reach Pyodide's own JavaScript objects, and I did
+not explore those further. The page must check the result itself, which the
+probe page leaves to Quipu's gate.</li>
+<li><strong>Replace a worker that fails or runs late.</strong> Terminating it stopped an endless
+loop at the 1 second limit. A blocked JavaScript call also left Pyodide
+unusable afterwards.</li>
+</ul>
+<h2 id="which-engine-to-embed"><a class="header" href="#which-engine-to-embed">Which engine to embed</a></h2>
+<div class="table-wrapper"><table><thead><tr><th></th><th>Monty 1.7.0</th><th>RustPython 0.6.0</th><th>Pyodide</th></tr></thead><tbody>
+<tr><td>Ran the example unchanged</td><td>yes: Python package, npm package and in Chrome</td><td>not run</td><td>yes</td></tr>
+<tr><td>Allowed imports available</td><td>all</td><td>not tested</td><td>all</td></tr>
+<tr><td>Browser build, uncompressed</td><td>7.3 MB, size-optimised</td><td>35.0 MB, or 21.2 MB without the standard library; default settings</td><td>13.5 MB</td></tr>
+<tr><td>Links into a Rust <code>wasm32-unknown-unknown</code> build</td><td>yes</td><td>yes</td><td>no, it is a separate module</td></tr>
+<tr><td>Time and memory limits</td><td>built in</td><td>not checked</td><td>none used; the page ends the worker</td></tr>
+<tr><td>Purpose</td><td>sandbox for untrusted code</td><td>general Python</td><td>full CPython</td></tr>
+</tbody></table>
+</div>
+<p><strong>Monty is the better embedded target.</strong> From Python, a new worker process plus
+one run took about 9 ms, against about 40 ms for the confined CPython child. Six
+hostile bodies (reading a file, listing a directory, importing <code>socket</code>, walking
+to <code>__subclasses__</code>, a huge string and an endless loop) were all stopped with no
+source check in front. A set of 17 small snippets matched CPython except in two
+places: <code>__class__</code> does not exist, and sets iterate in a different order. The
+contract already forbids the first and sorts away the second.</p>
+<p>Limits of that evidence:</p>
+<ul>
+<li><strong>RustPython was built, not run.</strong> The two size figures are not a like-for-like
+comparison, because Monty's build was optimised for size and RustPython's was
+not. I stopped there: a tuned build would shrink it, but I saw nothing to
+suggest it would beat an engine designed as a sandbox.</li>
+<li><strong>Monty's npm browser package is much larger</strong>, 28.3 MB uncompressed and 8.9 MB
+gzipped. The 7.3 MB figure is the Rust crate built directly.</li>
+<li><strong>In-process Monty can take its host down.</strong> Its documentation says an abort in
+the Rust crate aborts the calling process, and recommends worker processes for
+untrusted code. In a browser, keep it in its own worker.</li>
+<li><strong>Six attempts are not a security review.</strong> Monty's sandbox needs one before it
+runs a body that nobody has read.</li>
+</ul>
+<p>Starlark, another Rust-native option, was ruled out without a test: it is a
+different language, with no <code>try</code> and no standard <code>re</code>.</p>
+<h2 id="if-this-goes-ahead"><a class="header" href="#if-this-goes-ahead">If this goes ahead</a></h2>
+<ol>
+<li>Name the first command that needs a Python body, and say why a query cannot do
+the job.</li>
+<li>Add <code>python</code> to the recipe body kinds. The body is hashed, approved and named
+on receipts like any other, and the receipt also names the engine and version.</li>
+<li>Run it through Monty's Python package as an optional dependency (the Linux
+runtime is a 17 MB download). Without it, refuse the command.</li>
+<li>Keep the result check, and keep the source check as a portability rule that
+gives clear errors, not as the security boundary.</li>
+<li>Turn the probe's cases into a conformance suite that every engine and upgrade
+must pass.</li>
+</ol>
+<p>Embedding any engine inside Quipu stays out of scope. Nothing here needs it: the
+page holds the store and the engine side by side.</p>
+<h2 id="how-it-was-measured"><a class="header" href="#how-it-was-measured">How it was measured</a></h2>
+<p>One shared 20-core Linux host, 2026-12-23, with a load average between 30 and 58.
+Read the times as upper estimates and trust the ratios more than the values. Each
+browser start is the median of 7 and each process figure the median of 30 or 40.
+Ranges come from separate runs.</p>
+<p>The probe reproduces the CPython and Pyodide results. The Monty and RustPython
+comparisons used throwaway scripts that are not in the repository.</p>
 <div style="break-before: page; page-break-before: always;"></div><h1 id="design-lemmas-from-question-to-enforcing-shape"><a class="header" href="#design-lemmas-from-question-to-enforcing-shape">Design: lemmas, from question to enforcing shape</a></h1>
 <p><strong>Status: source slice built (2026-12-23) for the memory pack. Its vocabulary
 is shared, so it belongs to Quechua, which has not published it. No lemma is

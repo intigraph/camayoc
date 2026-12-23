@@ -300,7 +300,7 @@ argv = ["/path/to/pin-release", "{tag}"]
 <div class="table-wrapper"><table><thead><tr><th>Body kind</th><th>Verdict</th><th>Why</th></tr></thead><tbody>
 <tr><td>Argument list or steps</td><td><strong>first</strong></td><td>It is what Camayoc runs today, so this is a move, not a new feature. With no shell, a shape can check every argument.</td></tr>
 <tr><td>Query</td><td><strong>first</strong></td><td>For graph-only commands. Policies and stored queries already work this way, and it runs wherever Quipu does, the browser included.</td></tr>
-<tr><td>Python function</td><td><strong>spike</strong></td><td>Camayoc is Python, so it can run one today with no new engine. It has to be a pure function with an import allow list, or it is an arbitrary script. The browser target is Pyodide beside the Quipu store; I have not measured its size or start time, so that is the spike's job.</td></tr>
+<tr><td>Python function</td><td><strong>spike</strong></td><td>Camayoc is Python, so it can run one today with no new engine. It has to be a pure function with an import allow list, or it is an arbitrary script. The browser target is Pyodide beside the Quipu store; I have not measured its size or start time, so that is the spike's job. Results: <a href="python-command-bodies.html">Python as a command body</a>.</td></tr>
 <tr><td>Shell script or justfile</td><td><strong>refuse in v0</strong></td><td>A justfile is a file of shell recipes. Shell interpolation is what the external-cli adapter's no-shell rule exists to prevent, and a shape cannot check it. Keep <code>just</code> as a developer convenience that calls <code>cy</code>.</td></tr>
 <tr><td>WebAssembly module</td><td><strong>later</strong></td><td>The right portable form, and what Audley's packages carry. Not needed until a body must run inside Quipu with no host around it.</td></tr>
 </tbody></table>
@@ -419,7 +419,7 @@ argv = ["/path/to/pin-release", "{tag}"]
                                 <i class="fa fa-angle-left"></i>
                             </a>
 
-                            <a rel="next prefetch" href="../design/lemmas.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="../design/python-command-bodies.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <i class="fa fa-angle-right"></i>
                             </a>
 
@@ -433,7 +433,7 @@ argv = ["/path/to/pin-release", "{tag}"]
                         <i class="fa fa-angle-left"></i>
                     </a>
 
-                    <a rel="next prefetch" href="../design/lemmas.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="../design/python-command-bodies.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <i class="fa fa-angle-right"></i>
                     </a>
             </nav>
