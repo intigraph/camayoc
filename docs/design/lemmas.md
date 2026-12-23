@@ -67,6 +67,9 @@ It depends on the write path. Measured on 2026-12-23 with Quipu 0.19.28 (commit
 tests `conforms`, which SHACL defines as false for a result of any severity. The
 refusal then reads "SHACL validation failed: 0 violation(s)".
 
+Quipu 0.16.1 was stricter: without the annotation, `/episode` refused Warning
+and Info results too. With it, every row was written there as well.
+
 So severity alone does not make a shape advisory. A shape for a SHOULD or MAY
 lemma also needs `quipu:onViolation "emit"`, on the node shape itself.
 `lemma.py check` refuses an advisory shape without it.

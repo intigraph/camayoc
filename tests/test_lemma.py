@@ -18,8 +18,8 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import coverage_tables  # noqa: E402
 import lemma  # noqa: E402
 import test_cy_cli as cy  # noqa: E402
-from quipu_bin_guard import QUIPU_REPORT, requires_quipu_report, requires_quipu_server  # noqa: E402
-from quipu_bin_guard import QUIPU_SERVER as QUIPU_SERVER_BIN  # noqa: E402
+from quipu_bin_guard import QUIPU_REPORT, requires_quipu_memory_server, requires_quipu_report  # noqa: E402
+from quipu_bin_guard import QUIPU_MEMORY_SERVER  # noqa: E402
 
 FIXTURES = ROOT / "tests/fixtures/lemma"
 MEMORY = ROOT / "shapes/agent-memory.shapes.ttl"
@@ -230,7 +230,7 @@ class QuipuReportTests(unittest.TestCase):
                          keys(json.loads(run.stdout)["results"]))
 
 
-@requires_quipu_server
+@requires_quipu_memory_server
 class SeverityGateTests(unittest.TestCase):
     """What the write gate does with each severity, on both write paths.
 
@@ -251,7 +251,7 @@ class SeverityGateTests(unittest.TestCase):
             Path(tmp, ".bobbin/config.toml").write_text('[quipu]\nbase_ns = "http://ex.org/"\n')
             bind = f"127.0.0.1:{cy.free_port()}"
             type(self).base = "http://" + bind
-            with subprocess.Popen([QUIPU_SERVER_BIN, "--db", "s.db", "--bind", bind], cwd=tmp,
+            with subprocess.Popen([QUIPU_MEMORY_SERVER, "--db", "s.db", "--bind", bind], cwd=tmp,
                                   env={"HOME": tmp, "PATH": os.environ["PATH"]},
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as server:
                 try:
