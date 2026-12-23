@@ -1,8 +1,8 @@
 # Design: lemmas, from question to enforcing shape
 
-**Status: source slice built (2026-12-23) for the memory pack. The vocabulary is
-proposed for Quechua and not accepted. No lemma is accepted, and nothing is
-loaded into a store.**
+**Status: source slice built (2026-12-23) for the memory pack. It uses
+Camayoc's own pack terms; the shared vocabulary is still to be proposed to
+Quechua. No lemma is accepted, and nothing is loaded into a store.**
 
 A competency question rests on conditions nobody wrote down. "What is the
 current decision about X?" assumes that every decision says what was chosen. If
@@ -20,26 +20,46 @@ and Patrick Audley's
 ## The record
 
 `shapes/lemma.shapes.ttl` declares the terms and the shape that admits them.
-`iq:` is Quechua's stable namespace.
+`cl:` is `https://w3id.org/intigraph/camayoc/lemma/ns#`, a Camayoc scope for this
+pack format.
 
 | property | count | meaning |
 |---|---|---|
 | `schema:text` | 1 | the condition, in one sentence |
-| `iq:level` | 1 | `MUST`, `SHOULD` or `MAY` |
-| `iq:fromQuestion` | 1 or more | a `schema:Question` that depends on it |
-| `iq:enforcedBy` | any | the shape, policy or stored query that checks it |
-| `iq:onPath` | any | which property's constraints in that shape check it |
-| `iq:origin` | 1 | `person` or `model`: who drafted it |
+| `cl:level` | 1 | `MUST`, `SHOULD` or `MAY` |
+| `cl:fromQuestion` | 1 or more | a `schema:Question` that depends on it |
+| `cl:enforcedBy` | any | the shape, policy or stored query that checks it |
+| `cl:onPath` | any | which property's constraints in that shape check it |
+| `cl:origin` | 1 | `person` or `model`: who drafted it |
 | `schema:creativeWorkStatus` | 1 | `proposed`, `accepted` or `rejected` |
 | `aegis:decidedBy` | 1 once decided | the person who accepted or rejected it |
 
-`iq:onPath` was not in the source article. It is needed because the memory
+`cl:onPath` was not in the source article. It is needed because the memory
 shapes put many constraints in one node shape, and the property shapes inside
 are blank nodes with no name to point at.
 
 Quechua retired its own `status` in favour of `schema:creativeWorkStatus`, so
 the lemma uses that. Whether data meets a lemma is never stored. It changes with
 the data, so the report computes it each time.
+
+### What Quechua needs
+
+Quechua owns the shared vocabulary, and as of 0.18.1 it has no lemma term. This
+repository therefore declares nothing in Quechua's namespace. The proposal is one
+class and five properties, with the meanings above:
+
+| proposed Quechua term | pack term used until then |
+|---|---|
+| `Lemma`, a subclass of `prov:Entity` | `cl:Lemma` |
+| `level` | `cl:level` |
+| `fromQuestion`, range `schema:Question` | `cl:fromQuestion` |
+| `enforcedBy` | `cl:enforcedBy` |
+| `onPath` | `cl:onPath` |
+| `origin` | `cl:origin` |
+
+When Quechua publishes them, the pack and `lemma.py` switch to that namespace and
+the declarations in `shapes/lemma.shapes.ttl` are deleted. No store holds a lemma,
+so there is no data to migrate.
 
 ### Alignment to the Holon group
 
@@ -72,7 +92,8 @@ and Info results too. With it, every row was written there as well.
 
 So severity alone does not make a shape advisory. A shape for a SHOULD or MAY
 lemma also needs `quipu:onViolation "emit"`, on the node shape itself.
-`lemma.py check` refuses an advisory shape without it.
+`lemma.py check` refuses an advisory shape without it. It also refuses a MUST
+lemma whose shape has it, because Quipu would write the record anyway.
 
 Two related behaviours, from the same build:
 
@@ -104,7 +125,8 @@ They stay in force whatever the status of the lemmas that describe them.
 ## The report
 
 `lemma.py report` reads Quipu's JSON validation report and the data it was run
-on. It matches each result to a lemma by record and property.
+on. It matches each result to a lemma by record, property and message. The message
+is needed because two lemmas can check different things about one property.
 
 | lemma verdict | meaning |
 |---|---|
@@ -129,22 +151,24 @@ missing `recordedBy`, which no memory question reads.
 
 The seven stored memory queries had no competency question. They now have one
 each, and the suite stands at 151 questions with 53 stored. Their answers depend
-on 21 lemmas: 19 MUST, one SHOULD and one MAY. Sixteen of the MUST lemmas are
-already enforced. The other three are not:
+on 23 lemmas: 21 MUST, one SHOULD and one MAY. Sixteen of the MUST lemmas are
+already enforced. The other five are not:
 
 | lemma | why it matters |
 |---|---|
-| Every memory record has a natural key. | The shape that requires a key targets only records that have one. A decision without a key passes validation, and every recall query leaves it out. |
+| Every memory record has a natural key. | The shape that requires a key targets only records that have one. A decision without a key passes validation, and the queries for questions 1, 2 and 7 leave it out. The change feed does return a directive without a key. |
 | An expiry is a single UTC instant. | The recall queries compare expiry as text, so another offset gives a wrong answer without an error. A candidate shape is ready. |
+| The instant a record was recorded is in UTC. | The handoff query and the change feed compare it as text, but its shape only requires an `xsd:dateTime`. A candidate shape is ready. |
+| The instant a record was superseded is in UTC. | The change feed compares it as text, with the same gap. A candidate shape is ready. |
 | At most one record per natural key is current. | Two current records both come back as the answer. Core SHACL cannot compare records, and Quipu refuses SHACL-SPARQL, so this needs a stored query. |
 
 Until the first is enforced, no memory question can score better than `UNKNOWN`.
 
 ## Next
 
-1. A person reviews the 21 proposed lemmas.
-2. The terms go to Quechua as a proposal. Its catalog tables need one row for
-   the class and one for each new property.
+1. A person reviews the 23 proposed lemmas.
+2. The terms above go to Quechua as a proposal. Its catalog tables need one row
+   for the class and one for each new property.
 3. `/knot` admits Warning and Info results in Quipu, or the difference is
    documented there as intended.
 4. A shape or query covers the missing natural key and the duplicate current

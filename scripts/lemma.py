@@ -31,7 +31,8 @@ import competency  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 PACK = ROOT / "packs/memory"
-IQ = Namespace("https://w3id.org/intigraph/quechua/ns#")
+#: Camayoc's own pack vocabulary, until Quechua publishes shared lemma terms.
+CL = Namespace("https://w3id.org/intigraph/camayoc/lemma/ns#")
 AEGIS = Namespace("http://aegis.gastown.local/ontology/")
 SCHEMA = Namespace("https://schema.org/")
 ON_VIOLATION = (URIRef("http://quipu.dev/ontology/onViolation"),
@@ -68,17 +69,17 @@ class Lemma:
         self.iri = node
         self.id = local(node)
         self.text = one(SCHEMA.text)
-        self.level = one(IQ.level)
+        self.level = one(CL.level)
         self.status = one(SCHEMA.creativeWorkStatus)
-        self.origin = one(IQ.origin)
+        self.origin = one(CL.origin)
         self.deciders = list(graph.objects(node, AEGIS.decidedBy))
-        self.questions = sorted(graph.objects(node, IQ.fromQuestion))
-        self.enforcers = sorted(graph.objects(node, IQ.enforcedBy))
-        self.paths = {str(p) for p in graph.objects(node, IQ.onPath)}
+        self.questions = sorted(graph.objects(node, CL.fromQuestion))
+        self.enforcers = sorted(graph.objects(node, CL.enforcedBy))
+        self.paths = {str(p) for p in graph.objects(node, CL.onPath)}
 
 
 def lemmas_in(graph):
-    return [Lemma(graph, n) for n in sorted(graph.subjects(RDF.type, IQ.Lemma))]
+    return [Lemma(graph, n) for n in sorted(graph.subjects(RDF.type, CL.Lemma))]
 
 
 def questions_in(graph):
@@ -156,6 +157,9 @@ def check(graph, shapes, suite=None):
                 severity = shapes.value(prop, SH.severity) or SH.Violation
                 if severity != SEVERITY[lemma.level]:
                     bad(f"is {lemma.level} but {local(enforcer)} raises {local(severity)}")
+            if lemma.level == "MUST" and emits(shapes, enforcer):
+                bad(f"is MUST but {local(enforcer)} has quipu:onViolation "
+                    '"emit", so Quipu would write the record anyway')
             if lemma.level != "MUST" and not emits(shapes, enforcer):
                 bad(f"is {lemma.level} but {local(enforcer)} lacks quipu:onViolation "
                     '"emit", so /knot would refuse the write')
@@ -181,10 +185,27 @@ def instances(data, classes):
 
 def seen_by(entry, reads):
     """The lemma's entry as one question sees it: failures outside the records
-    that question reads do not count against it."""
+    that question reads do not count against it. An enforcer that did not run
+    still leaves the lemma unchecked."""
     if reads is None or not entry["failures"] or reads & set(entry["failures"]):
         return entry
-    return {**entry, "verdict": "OK"}
+    return {**entry, "verdict": "NOT CHECKED" if entry["not_checked"] else "OK"}
+
+
+def explains(shapes, shape, paths, row):
+    """Whether a result came from the shape's constraints on the given paths.
+
+    Two lemmas can share a path, so the message decides between them. A
+    constraint or a result without one is matched on its path alone.
+    """
+    if not paths:
+        return True
+    for prop in constraints(shapes, shape, paths):
+        messages = {str(m) for m in shapes.objects(prop, SH.message)}
+        if str(shapes.value(prop, SH.path)) == row["path"] and (
+                not messages or row.get("message") in messages | {None}):
+            return True
+    return False
 
 
 def focus_nodes(shapes, shape, data):
@@ -216,8 +237,8 @@ def read_results(payload):
 def report(graph, shapes, data, rows):
     """Join results to lemmas, then lemmas to questions.
 
-    The join is (enforcing shape's focus nodes, path), not the result's source
-    shape: the memory property shapes are blank nodes, whose labels do not
+    The join is (enforcing shape's focus nodes, path, message), not the result's
+    source shape: the memory property shapes are blank nodes, whose labels do not
     survive from one parse to the next.
     """
     claimed, entries = set(), []
@@ -226,7 +247,7 @@ def report(graph, shapes, data, rows):
                  "status": lemma.status, "origin": lemma.origin,
                  "questions": [str(graph.value(q, SCHEMA.identifier)) for q in lemma.questions],
                  "enforcedBy": [local(e) for e in lemma.enforcers],
-                 "checked_nodes": 0, "failures": []}
+                 "not_checked": [], "checked_nodes": 0, "failures": []}
         entries.append(entry)
         known = [e for e in lemma.enforcers if is_node_shape(shapes, e)]
         if lemma.status == "rejected":
@@ -235,20 +256,23 @@ def report(graph, shapes, data, rows):
         if not lemma.enforcers:
             entry["verdict"] = "UNENFORCED"
             continue
-        if len(known) != len(lemma.enforcers):
-            # A policy, a stored query, or a shape this validation did not run.
-            entry["verdict"] = "NOT CHECKED"
-        nodes = set().union(*(focus_nodes(shapes, e, data) for e in known)) if known else set()
+        # A policy, a stored query, or a shape this validation did not run.
+        entry["not_checked"] = [local(e) for e in lemma.enforcers if e not in known]
+        targets = {e: focus_nodes(shapes, e, data) for e in known}
+        nodes = set().union(*targets.values())
         entry["checked_nodes"] = len(nodes)
         failed = set()
         for index, row in enumerate(rows):
-            if row["focus_node"] in nodes and (not lemma.paths or row["path"] in lemma.paths):
+            if any(row["focus_node"] in targets[e] and explains(shapes, e, lemma.paths, row)
+                   for e in known):
                 claimed.add(index)
                 failed.add(row["focus_node"])
         entry["failures"] = sorted(failed)
         if failed:
             entry["verdict"] = FAILED[lemma.level]
-        elif "verdict" not in entry:
+        elif entry["not_checked"]:
+            entry["verdict"] = "NOT CHECKED"
+        else:
             entry["verdict"] = "OK" if nodes else "NO DATA"
 
     questions = []

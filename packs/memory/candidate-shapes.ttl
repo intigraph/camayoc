@@ -24,3 +24,19 @@ aegis:MemorySupersededAtShape a sh:NodeShape ;
         sh:path aegis:supersededAt ; sh:minCount 1 ;
         sh:severity sh:Warning ;
         sh:message "A superseded memory record should say when it was superseded." ] .
+
+# MemoryRecordShape already requires both instants to be xsd:dateTime. These two
+# add the UTC form, because the queries compare them as text.
+aegis:MemoryRecordedAtUtcShape a sh:NodeShape ;
+    sh:targetSubjectsOf aegis:naturalKey ;
+    sh:property [
+        sh:path aegis:recordedAt ; sh:pattern "Z$" ;
+        sh:severity sh:Violation ;
+        sh:message "A memory record's recordedAt is a UTC instant ending in Z." ] .
+
+aegis:MemorySupersededAtUtcShape a sh:NodeShape ;
+    sh:targetSubjectsOf aegis:naturalKey ;
+    sh:property [
+        sh:path aegis:supersededAt ; sh:pattern "Z$" ;
+        sh:severity sh:Violation ;
+        sh:message "A memory record's supersededAt is a UTC instant ending in Z." ] .

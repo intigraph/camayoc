@@ -57,6 +57,13 @@ class PackTests(unittest.TestCase):
         self.assertEqual([], lemma.check(self.graph, self.shapes))
         self.assertTrue(self.admits(self.graph))
 
+    def test_the_pack_declares_nothing_in_quechuas_namespace(self):
+        # Shared terms belong to Quechua; using one it has not published mints it.
+        quechua = "https://w3id.org/intigraph/quechua/ns#"
+        terms = {str(term) for graph in (self.graph, self.candidates, self.admission)
+                 for triple in graph for term in triple}
+        self.assertEqual([], [term for term in terms if term.startswith(quechua)])
+
     def test_manifest_names_files_that_exist(self):
         manifest = json.loads((lemma.PACK / "manifest.json").read_text())
         for key in ("data", "shapes", "candidate_shapes", "vocabulary"):
@@ -85,7 +92,7 @@ class PackTests(unittest.TestCase):
             self.assertEqual(("model", "proposed"), (item.origin, item.status), item.id)
         out, released, withheld = lemma.enforceable(self.graph, self.candidates)
         self.assertEqual((0, []), (len(out), released))
-        self.assertEqual(2, len(withheld))
+        self.assertEqual(4, len(withheld))
 
     def test_a_persons_acceptance_releases_only_that_shape(self):
         decide(self.graph, "record-superseded-at", "accepted")
@@ -106,7 +113,7 @@ class PackTests(unittest.TestCase):
 
     def test_a_shape_shared_with_an_unaccepted_lemma_is_withheld(self):
         decide(self.graph, "record-superseded-at", "accepted")
-        self.graph.add((URIRef(L + "record-review-date"), lemma.IQ.enforcedBy,
+        self.graph.add((URIRef(L + "record-review-date"), lemma.CL.enforcedBy,
                         lemma.AEGIS.MemorySupersededAtShape))
         self.assertEqual([], lemma.enforceable(self.graph, self.candidates)[1])
 
@@ -115,18 +122,21 @@ class PackTests(unittest.TestCase):
         later = URIRef(L + "record-superseded-at")
         question = next(q for q, i in lemma.questions_in(self.graph).items() if i.endswith("#1"))
         cases = (
-            ("level and severity disagree", lambda g, s: g.set((chose, lemma.IQ.level, Literal("SHOULD"))),
+            ("level and severity disagree", lambda g, s: g.set((chose, lemma.CL.level, Literal("SHOULD"))),
              "raises Violation"),
             ("path the shape does not constrain",
-             lambda g, s: g.set((chose, lemma.IQ.onPath, lemma.AEGIS.nope)), "no constraint on nope"),
-            ("unknown enforcer", lambda g, s: g.set((chose, lemma.IQ.enforcedBy, lemma.AEGIS.NoShape)),
+             lambda g, s: g.set((chose, lemma.CL.onPath, lemma.AEGIS.nope)), "no constraint on nope"),
+            ("unknown enforcer", lambda g, s: g.set((chose, lemma.CL.enforcedBy, lemma.AEGIS.NoShape)),
              "NoShape is not a known"),
             ("question reworded", lambda g, s: g.set((question, lemma.SCHEMA.text, Literal("What?"))),
              "text differs"),
             ("advisory shape that /knot would refuse on",
              lambda g, s: s.remove((lemma.AEGIS.MemorySupersededAtShape, None, Literal("emit"))),
              "lacks quipu:onViolation"),
-            ("no question", lambda g, s: g.remove((later, lemma.IQ.fromQuestion, None)),
+            ("MUST shape that Quipu would write past",
+             lambda g, s: s.add((lemma.AEGIS.MemoryExpiryShape, lemma.ON_VIOLATION[0], Literal("emit"))),
+             "is MUST but MemoryExpiryShape has quipu:onViolation"),
+            ("no question", lambda g, s: g.remove((later, lemma.CL.fromQuestion, None)),
              "no question depends on it"),
         )
         for name, change, expected in cases:
@@ -158,14 +168,15 @@ class ReportTests(unittest.TestCase):
         failed = {k: [n.rsplit("/", 1)[-1] for n in e["failures"]]
                   for k, e in entries.items() if e["failures"]}
         self.assertEqual({"decision-chose": ["d2"], "record-label": ["d3"],
-                          "record-expiry-utc": ["d3"], "record-superseded-at": ["r1"]}, failed)
+                          "record-expiry-utc": ["d3"], "record-superseded-at": ["r1"],
+                          "record-recorded-at-utc": ["h1"], "record-superseded-at-utc": ["h1"]}, failed)
         # recordedBy is constrained, and no question depends on it.
         self.assertEqual(["https://example.org/r2"], [r["focus_node"] for r in result["unattributed"]])
 
     def test_verdicts_keep_unchecked_and_empty_apart_from_ok(self):
         entries, _, _ = self.run_report()
         self.assertEqual("OK", entries["decision-about"]["verdict"])
-        self.assertEqual("NO DATA", entries["handoff-next"]["verdict"])
+        self.assertEqual("NO DATA", entries["preference-prefers"]["verdict"])
         self.assertEqual("UNENFORCED", entries["record-key"]["verdict"])
         self.assertEqual("GAP", entries["record-superseded-at"]["verdict"])
         entries, _, _ = self.run_report(shapes=lemma.load([MEMORY]))
@@ -187,6 +198,24 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(["1", "2", "7"],
                          [k for k, q in questions.items() if "record-label" in q["breached_proposals"]])
         self.assertEqual("UNKNOWN", questions["4"]["verdict"])
+
+    def test_a_recording_instant_that_is_not_utc_counts_against_the_text_comparisons(self):
+        # h1 is a valid xsd:dateTime, so the lemma on the same path is still OK.
+        entries, questions, _ = self.run_report()
+        self.assertEqual("OK", entries["record-recorded-at"]["verdict"])
+        self.assertEqual(["6", "7"], [k for k, q in questions.items()
+                                      if "record-recorded-at-utc" in q["breached_proposals"]])
+
+    def test_a_breach_in_another_class_does_not_hide_an_enforcer_that_did_not_run(self):
+        # d3 breaks record-label. Question 4 reads no Decision, so for it the
+        # lemma is not breached, and the second enforcer decides the verdict.
+        label = URIRef(L + "record-label")
+        _, questions, _ = self.run_report()
+        self.assertNotIn("record-label", questions["4"]["unchecked"])
+        self.graph.add((label, lemma.CL.enforcedBy, URIRef("urn:quipu:query:labels")))
+        _, questions, _ = self.run_report()
+        self.assertIn("record-label", questions["4"]["unchecked"])
+        self.assertIn("record-label", questions["1"]["breached_proposals"])
 
     def test_no_failures_is_still_unknown_while_a_must_is_unenforced(self):
         entries, questions, _ = self.run_report(data=Graph(), rows=[])
@@ -212,6 +241,17 @@ class ReportTests(unittest.TestCase):
         command = [sys.executable, str(ROOT / "scripts/lemma.py"), "report", "--with-candidates",
                    "--results", str(FIXTURES / "report.json"), "--data", str(FIXTURES / "memory.ttl")]
         self.assertEqual(0, subprocess.run(command, capture_output=True).returncode)
+        manifest = json.loads((lemma.PACK / "manifest.json").read_text())
+        with tempfile.TemporaryDirectory() as tmp:
+            for key in ("shapes", "candidate_shapes"):
+                manifest[key] = [str((lemma.PACK / path).resolve()) for path in manifest[key]]
+            Path(tmp, "manifest.json").write_text(json.dumps(manifest))
+            for name, expected in (("decision-chose", 1), ("decision-about", 0)):
+                with self.subTest(name):
+                    decide(pack(), name, "accepted").serialize(Path(tmp, "lemmas.ttl"), format="turtle")
+                    run = subprocess.run([*command, "--pack", tmp], capture_output=True, text=True)
+                    self.assertEqual(expected, run.returncode, run.stderr)
+                    self.assertEqual(bool(expected), " UNTRUSTWORTHY  " in run.stdout)
 
 
 @requires_quipu_report
