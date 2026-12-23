@@ -264,7 +264,6 @@ def stable_bundle(root, ledger_path=None, stage_two_path=None):
     stage_two_path = Path(stage_two_path or root / 'namespaces/intigraph/stage-two.json')
     ledger = combined_ledger(root, ledger_path, stage_two_path)
     mapping = {row['old']: row['new'] for row in ledger['pairs']}
-    inverse = {new: old for old, new in mapping.items()}
     artifacts, records, subjects = {}, [], set()
     # Ontology facts and SHACL gates retain distinct loading roles.
     groups = {'camayoc/core/ontology.ttl': ('ontology/core.ttl',),
@@ -287,6 +286,10 @@ def stable_bundle(root, ledger_path=None, stage_two_path=None):
                     if term.startswith(LEGACY_NAMESPACES) and term not in mapping}
         if not unmapped <= set(ledger['retained_legacy']):
             raise ValueError('new unmapped declaration requires a separate disposition')
+        # Only reverse substitutions made in this graph. A source can
+        # already use a stable IRI without ever mentioning its legacy alias.
+        terms = {str(t) for triple in original for t in triple if isinstance(t, URIRef)}
+        inverse = {mapping[old]: old for old in mapping.keys() & terms}
         migrated = remap_graph(original, mapping)
         if not isomorphic(remap_graph(migrated, inverse), original):
             raise ValueError('inverse mapping does not preserve source constraints')

@@ -56,7 +56,10 @@ class StableNamespaces(unittest.TestCase):
             for file in files:
                 original += Graph().parse(ROOT/file)
             actual = Graph().parse(data=self.artifacts[f'camayoc/{pack}/ns.ttl'], format='turtle')
-            self.assertTrue(isomorphic(remap_graph(actual, self.inverse), original), pack)
+            nodes = original.all_nodes()
+            inverse = {new: old for new, old in self.inverse.items()
+                       if URIRef(old) in nodes or (None, URIRef(old), None) in original}
+            self.assertTrue(isomorphic(remap_graph(actual, inverse), original), pack)
             self.assertFalse(isomorphic(Graph(), original), pack)
             self.assertEqual(len(set(actual.subjects(RDF.type, SH.NodeShape))),
                              len(set(original.subjects(RDF.type, SH.NodeShape))), pack)
