@@ -72,6 +72,8 @@ PAGE = 5000
 
 def paged(post, query: str, scope: dict, name: str, graph) -> list[dict]:
     """Every row of `query`, in ORDER BY pages, refusing any truncated page."""
+    if scope != ({"graph": graph} if graph else {}):
+        raise ValueError("coverage graph and scope differ")
     rows: list[dict] = []
     var = query.split()[1]  # the first projected variable, a stable sort key
     for offset in range(0, 10_000_000, PAGE):

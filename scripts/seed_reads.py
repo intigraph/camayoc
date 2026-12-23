@@ -42,6 +42,9 @@ def complete(result):
     if (not isinstance(result, dict) or 'error' in result
             or result.get('status', 'OK') != 'OK'
             or result.get('outcome', 'complete') != 'complete'
+            or result.get('state', 'OK') not in ('OK', 'COMPLETE')
+            or result.get('complete', True) is not True
+            or result.get('refused', False) is not False
             or result.get('partial', False) is not False
             or result.get('truncated', False) is not False):
         raise ValueError('Seeds read refused or incomplete')
@@ -71,19 +74,22 @@ def select_body(query, graph=None):
 
 
 def select(post, query, graph=None):
+    route = owner()
     result = post('/query', select_body(query, graph))
-    return checked(result) if owner() else result
+    return checked(result) if route else complete(result)
 
 
 def named(post, name, **params):
     """Execute the two board templates through the composed dispatcher."""
-    if not owner():
-        return post('/ask', {'name': name, 'params': params})
+    route = owner()
+    if not route:
+        return complete(post('/ask', {'name': name, 'params': params}))
     required = {'camayoc_planned_actions': {'board', 'identifier'},
                 'camayoc_effective_work_priority': {'project', 'inferred'}}
     if required.get(name) != set(params):
         raise ValueError('unsupported board query or parameters')
-    owner(params.get('board', params.get('project')))
+    if params.get('board', params.get('project')) != route['graph']:
+        raise ValueError('board query differs from configured project')
     path = Path(__file__).resolve().parents[1] / 'queries' / (name + '.json')
     template = json.loads(path.read_text())['template']
     for key, value in params.items():

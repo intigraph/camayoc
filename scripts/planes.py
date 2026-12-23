@@ -270,6 +270,11 @@ def _post(path: str, body: dict, *, client: str, form: bool = False,
           operation: str | None = None) -> dict:
     split_read = path == '/query' and 'CAMAYOC_SEEDS_OWNER' in os.environ
     if split_read:
+        try:
+            import seed_reads
+        except ModuleNotFoundError:
+            from scripts import seed_reads
+        seed_reads.owner()
         if 'graph' in body or ('tx' in body and not isinstance(body['tx'], dict)):
             raise PlaneError('split query requires explicit dataset and qualified history')
     if write_id is not None:
@@ -316,7 +321,6 @@ def _post(path: str, body: dict, *, client: str, form: bool = False,
                 raise PlaneError("Response exceeds explicit byte budget")
             result = json.loads(raw or b"{}")
             if split_read:
-                import seed_reads
                 seed_reads.complete(result)
             return result
     except urllib.error.HTTPError as e:

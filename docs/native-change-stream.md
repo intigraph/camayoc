@@ -84,3 +84,43 @@ per-client route rates. This source PR does not start a service or change a
 schedule. Roll back by stopping this mode and restoring the prior finite
 command with the same custody files; never rewind, reinitialize or discard a
 pending effect.
+
+## Split Seeds readers
+
+Leave `CAMAYOC_SEEDS_OWNER` unset for the single-store deployment. To
+select a split board, supply one JSON object in that variable. Each field
+is a nonempty string.
+
+| Field | Meaning |
+| --- | --- |
+| `graph` | Exact project graph IRI from the protected board authority |
+| `endpoint` | HTTP or HTTPS origin serving the owner's local feed |
+| `credential_file` | Reference to the feed reader's bearer file |
+| `store_id` | Published owner identity |
+| `log_epoch` | Independently verified epoch of that log |
+
+Keep `QUIPU_SERVER` and the receiving authority pointed at the central
+service. Configure a central bearer authorized to read the selected graphs.
+The board readers send explicit datasets to central `/query`. Default
+scope stays on ROOT. Planned actions use the repository query template
+and fetch records separately. For effective priority run
+`python3 scripts/seed_reads.py --project PROJECT_IRI --inferred COMPANION_IRI`
+with the reviewed companion graph after checking inference freshness.
+Distribute both query templates and the shared `seed_reads.py` module
+with the readers. Existing local stored queries alone cannot read a
+remote board.
+
+The finite tick, subscription, idle probe and burn-down feed use the
+owner origin. The receiving process start time cannot verify a remote
+feed, so split subscriptions require a fresh frame or idle proof after
+restart. Each page must match the configured source and previous cursor.
+
+Before switching, reconcile outstanding effects under the old authority.
+Use a separate journal and a reviewed owner-local starting transaction
+for the finite tick. It binds the source when creating the journal. Use
+the matching protected identity file for subsequent stream starts. A
+changed store or epoch requires fresh reconciliation. Never copy the old
+numeric position into a new history. For burn-down, enroll a separate
+window using a committed transaction from that owner. The opening query
+pins the store, epoch and local transaction together. Previous journals
+remain bound to their original histories.

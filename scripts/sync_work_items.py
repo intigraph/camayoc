@@ -604,6 +604,8 @@ def native_main(args):
                     headers={'X-Quipu-Client':'camayoc-ingress',**planes.provenance_headers('camayoc-ingress')})
                 with urllib.request.urlopen(request,timeout=10) as response:
                     payload=json.loads(response.read(64*1024))
+                if journal.route:
+                    seed_reads.complete(payload)
                 rows=payload.get('transactions') if isinstance(payload,dict) else None
                 if not rows or not isinstance(rows[0],dict) or rows[0].get('id')!=tx:
                     raise ValueError('cursor transaction not found')

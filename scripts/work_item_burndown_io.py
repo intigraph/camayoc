@@ -115,7 +115,7 @@ def readback(post, journal):
     query = b.readback_query(journal.scope, expected)
     response = post('/query', dict(query=query))
     if journal.scope.route:
-        seed_reads.complete(response)
+        seed_reads.checked(response)
     rows = response.get('rows') if isinstance(response, dict) else None
     if not isinstance(rows, list) or response.get('truncated', False) is not False or len(rows) != len(expected) or response.get('count') != len(rows):
         raise b.Unknown('effect readback coverage differs')
@@ -153,7 +153,7 @@ def enroll(post, journal, *, cursor, observed_at):
         pin = dict(seed_reads.identity(journal.scope.route), local_tx=pin)
     response = post('/query', dict(query=opening_query(journal.scope), tx=pin))
     if journal.scope.route:
-        seed_reads.complete(response)
+        seed_reads.checked(response)
     records = opening_records(journal.scope, response)
     body = journal.enroll(cursor, records, observed_at)
     send_once(post, journal, body)

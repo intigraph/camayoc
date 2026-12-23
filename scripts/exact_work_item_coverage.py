@@ -475,6 +475,12 @@ def snapshot_phase(plan, manifest_sha, root, phase, *, request_factory=None,
                 except (ValueError, UnicodeError):
                     data = None
                     checks['json_parse'] = False
+                if seed_reads.owner():
+                    try:
+                        seed_reads.checked(data)
+                        checks['complete_result'] = True
+                    except ValueError:
+                        checks['complete_result'] = False
                 checks['json_object'] = isinstance(data, dict)
                 checks['truncated_false'] = isinstance(data, dict) and data.get('truncated') is False
                 checks['rows_list'] = isinstance(data, dict) and isinstance(data.get('rows'), list)

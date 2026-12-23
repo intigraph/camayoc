@@ -193,6 +193,8 @@ class Reader:
                  f'FILTER NOT EXISTS {{ GRAPH <{self.board.graph}> {{ <{subject}> ?p ?o }} }} '
                  f'FILTER NOT EXISTS {{ GRAPH <{self.board.archive_graph}> {{ <{subject}> ?ap ?ao }} }} }}')
         response = self.post('/query', {'query': query})
+        if seed_reads.owner():
+            seed_reads.complete(response)
         if (not isinstance(response, dict) or response.get('truncated', False) is not False
                 or response.get('result') is not True):
             raise NativeUnknown('operations-log move control unproved')
@@ -266,6 +268,8 @@ class Reader:
         query = (f'ASK {{ GRAPH <{self.board.archive_graph}> {{ <{subject}> ?p ?o }} '
                  f'FILTER NOT EXISTS {{ GRAPH <{self.board.graph}> {{ <{subject}> ?q ?v }} }} }}')
         response = self.post('/query', {'query': query})
+        if seed_reads.owner():
+            seed_reads.complete(response)
         return (isinstance(response, dict) and response.get('truncated', False) is False
                 and response.get('result') is True)
 

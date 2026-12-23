@@ -157,3 +157,102 @@ class Readers(unittest.TestCase):
         journal.retain(dict(page, source=SOURCE))
         self.assertEqual(journal.cursor, 8)
         self.assertEqual(journal.next()[0], 'test-one')
+
+    def test_isolated_dataset(self):
+        from pyoxigraph import Store
+        import exact_work_item_coverage as exact
+
+        store = Store()
+        store.update(f"""
+            INSERT DATA {{
+                <{native.ITEM}test-one> a <{native.SCHEMA}Action> ;
+                    <{native.SCHEMA}identifier> "test-one" .
+                GRAPH <{BOARD.graph}> {{
+                    <{native.ITEM}test-two> a <{native.SCHEMA}Action> ;
+                        <{native.SCHEMA}identifier> "test-two" ;
+                        <{native.SEEDS}priority> 4 .
+                    <urn:dependent> <{native.SEEDS}priority> 1 .
+                }}
+                GRAPH <urn:test:inferred> {{
+                    <{native.ITEM}test-two> <{native.SEEDS}activeBlocks> <urn:dependent> .
+                }}
+            }}
+        """)
+
+        def post(path, body):
+            self.assertEqual(path, '/query')
+            self.assertEqual(set(body), {'query'})
+            result = store.query(body['query'])
+            rows = [{key.value: row[key].value for key in result.variables} for row in result]
+            return dict(rows=rows, truncated=False, count=len(rows))
+
+        report = exact.receipt(post, ['test-one', 'test-two'], BOARD.graph, 'test-one')
+        self.assertEqual(report['status'], 'COVERED', report)
+        self.assertEqual(report['requests'], 15)
+        priorities = seed_reads.named(post, 'camayoc_effective_work_priority',
+                                      project=BOARD.graph, inferred='urn:test:inferred')
+        self.assertEqual(priorities['rows'], [dict(item=native.ITEM+'test-two', effectivePriority='1')])
+
+    def test_invalid_graph_and_configuration_stop_before_transport(self):
+        with self.assertRaises(ValueError):
+            seed_reads.select(self.post, 'SELECT ?s WHERE { ?s a ?t }', 'urn:x> FROM <urn:y')
+        os.environ[ENV] = '{}'
+        with self.assertRaises(ValueError):
+            seed_reads.select(self.post, 'SELECT ?s WHERE { ?s a ?t }', BOARD.graph)
+        self.assertEqual(self.calls, [])
+
+    def test_burndown_epoch_is_part_of_custody(self):
+        scope = burn.Scope(BOARD, CENTRAL, 'worker', 1, '2026-10')
+        burn.Journal(self.path, scope).db.close()
+        os.environ[ENV] = json.dumps(dict(OWNER, log_epoch='second'))
+        replacement = burn.Scope(BOARD, CENTRAL, 'worker', 1, '2026-10')
+        self.assertNotEqual(scope.graph, replacement.graph)
+        with self.assertRaises(burn.Unknown):
+            burn.Journal(self.path, replacement)
+
+    def test_finite_tick_uses_owner_and_rejects_a_stale_page(self):
+        from io import BytesIO
+        from types import SimpleNamespace
+        import sync_work_items as sync
+        import planes
+
+        state = self.path.with_suffix('.sqlite3')
+        args = SimpleNamespace(state=state, initial_tx=7, actor='fixture', publish_status=False)
+        authority = dict(format='camayoc-tracker-authority-v1', backend='seeds',
+                         server=CENTRAL, graph=BOARD.graph, prefix=BOARD.prefix)
+        page = dict(since=7, next_tx=7, records=[], watermark_tx=7, capture='new_values',
+                    source=dict(SOURCE, log_epoch='old'))
+        stdin = SimpleNamespace(buffer=BytesIO(json.dumps(authority).encode()))
+        with (patch.object(sys, 'stdin', stdin), patch.object(planes, 'SERVER', CENTRAL),
+              patch.object(sync, 'reserve_native_admission', return_value=None),
+              patch.object(quipu_auth, 'routing_module') as routing,
+              patch('urllib.request.urlopen') as get, patch.object(planes, '_post') as send):
+            routing.return_value.credential.return_value = 'owner-reader'
+            get.return_value.__enter__.return_value.read.return_value = json.dumps(page).encode()
+            self.assertEqual(sync.native_main(args), 2)
+            send.assert_not_called()
+            requests = [call.args[0] for call in get.call_args_list]
+            self.assertTrue(requests[0].full_url.startswith(OWNER['endpoint']+'/changes?'))
+            for request in requests:
+                self.assertTrue(request.full_url.startswith(OWNER['endpoint']+'/'))
+                self.assertEqual(request.get_header('Authorization'), 'Bearer owner-reader')
+        journal = custody.Journal(state, BOARD, server=CENTRAL)
+        self.addCleanup(journal.db.close)
+        self.assertEqual(journal.cursor, 7)
+        self.assertIsNone(journal.next())
+
+    def test_burndown_cannot_advance_from_unproved_feed(self):
+        scope = burn.Scope(BOARD, CENTRAL, 'worker', 1, '2026-10')
+        journal = burn.Journal(self.path, scope)
+        self.addCleanup(journal.db.close)
+        journal.db.execute('UPDATE authority SET cursor=7')
+        page = dict(records=[], since=7, next_tx=7, watermark_tx=7, capture='new_row')
+        with patch.object(quipu_auth, 'routing_module') as routing, patch('urllib.request.urlopen') as get:
+            routing.return_value.credential.return_value = 'owner-reader'
+            get.return_value.__enter__.return_value.read.return_value = json.dumps(page).encode()
+            with self.assertRaises(ValueError):
+                io.tick(io.Transport(CENTRAL, opener=get), journal, observed_at='2026-10-01T00:00:00Z')
+            get.assert_called_once()
+            self.assertTrue(get.call_args.args[0].full_url.startswith(OWNER['endpoint']+'/changes?'))
+        self.assertEqual(journal.cursor, 7)
+        self.assertIsNone(journal.pending())

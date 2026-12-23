@@ -143,7 +143,8 @@ class Subscription:
             if len(raw) > custody.FEED_MAX_BYTES:
                 return
             page = admitted_page(json.loads(raw), self.identity)
-            seed_reads.complete(page)
+            if self.route:
+                seed_reads.verify_page(page, self.route, cursor)
             if (page['records'] == [] and page.get('truncated', False) is False
                     and custody.integer(page.get('since')) == cursor
                     and custody.integer(page.get('next_tx')) == cursor
