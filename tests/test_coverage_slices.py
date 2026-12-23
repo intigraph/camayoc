@@ -190,15 +190,16 @@ class SuiteTotalTests(unittest.TestCase):
         # Infrastructure adds four unwritten questions and one admission gap.
         # Discussion participation adds one profile/query activation gap.
         # Desire Path adds two stored questions on cross-host feedback.
-        self.assertEqual(18, figures["slices"])
+        # Stack inventory adds four: two answered by stack_install_gap, two unwritten.
+        self.assertEqual(19, figures["slices"])
         # Finished workflow-run metadata adds one expressible, unwritten query.
         # Branch identity and label membership add two profile and query gaps.
         # Agent memory adds seven questions, all answered by generated queries.
-        self.assertEqual(151, figures["total"])
-        self.assertEqual(53, figures["covered"])
+        self.assertEqual(155, figures["total"])
+        self.assertEqual(55, figures["covered"])
         # Brief adds four offline command questions, without installed receipt queries.
         # Recipes add four offline questions without installed queries.
-        self.assertEqual(48, figures["unwritten"])
+        self.assertEqual(50, figures["unwritten"])
         self.assertEqual(50, figures["gaps"])
 
     def test_the_three_states_account_for_every_question(self):
