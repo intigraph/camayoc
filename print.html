@@ -4290,6 +4290,39 @@ No monetary columns are returned in v1. Any future priced extension must cite
 <code>catalogue_version</code> from the versioned price catalogue and preserve token facts
 and pricing assumptions separately. This contract stores neither totals nor a
 status judgment; both are computed at read time.</p>
+<h3 id="per-item-query-performance"><a class="header" href="#per-item-query-performance">Per-item query performance</a></h3>
+<p>Keep the exact attribution triple first in both branches. The main branch
+reads the selected records' properties together and groups by record and
+session. The breakdown shape permits at most one value per field. Guard each
+<code>MAX</code> with a count because Quipu can return zero for an empty aggregate.
+The coverage branch follows each anchor into its session, then groups by
+session and candidate request before checking attribution, type and time.
+A session with A anchors and R requests produces A × R pairs before grouping.
+Long shared sessions can therefore still be expensive.</p>
+<p>Offline wall times below include starting <code>quipu read</code> 0.19.28. The synthetic
+observed graph replicated the first request in the spend fixture with fresh
+record IRIs, 100 requests per complete session and 2,000 sessions. The large
+item occupied 50 sessions. The small item shared the next session with 80
+requests for another item. All other sessions had separate items. ROOT had
+no usage facts. Both time bounds were empty.</p>
+<div class="table-wrapper"><table><thead><tr><th>Query variant</th><th style="text-align: right">20 requests</th><th style="text-align: right">5,000 requests</th></tr></thead><tbody>
+<tr><td>Previous template</td><td style="text-align: right">stopped at 30.06 s</td><td style="text-align: right">—</td></tr>
+<tr><td>Remove same-session coverage branch</td><td style="text-align: right">3.28 s</td><td style="text-align: right">—</td></tr>
+<tr><td>Also remove source completeness checks</td><td style="text-align: right">3.30 s</td><td style="text-align: right">—</td></tr>
+<tr><td>Also remove optional property and time block</td><td style="text-align: right">4.79 s</td><td style="text-align: right">—</td></tr>
+<tr><td>Previous main branch with attribution first</td><td style="text-align: right">0.013 s</td><td style="text-align: right">7.83 s</td></tr>
+<tr><td>Revised template with coverage</td><td style="text-align: right">0.029 s</td><td style="text-align: right">2.24 s</td></tr>
+</tbody></table>
+</div>
+<p>With attribution first, counting the large item's records and sessions took
+0.084 s. Adding the seven optional fields and time logic took the count to
+6.68 s. Grouping the session candidates alone took 1.31 s. Times are individual
+local measurements and vary with load.</p>
+<p>RDFLib returned identical rows before and after for the multi-harness fixture,
+an unassigned request, an absent item, a missing token field and a lower time
+bound. Quipu 0.19.28 also agreed with its previous rows, but in that engine
+<code>BIND(EXISTS ...)</code> returned an unbound value even for a complete source.
+Both versions reported that fixture as partial there.</p>
 <div style="break-before: page; page-break-before: always;"></div><h1 id="github-ingress-one-reader-typed-facts-events"><a class="header" href="#github-ingress-one-reader-typed-facts-events">GitHub ingress: one reader, typed facts, events</a></h1>
 <p><strong>Status: proposed (2026-10-28).</strong> Shapes and the producer are source only.
 Nothing is deployed, scheduled or registered with GitHub by these changes.</p>
