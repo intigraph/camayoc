@@ -203,3 +203,15 @@ class RequeueTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 future.result(timeout=5)
         self.assertEqual(self.rows(), expected)
+
+    def test_exact_selection_never_reads_body(self):
+        ids = self.cohort()
+
+        def metadata_only(action, table, column, database, source):
+            if action == sqlite3.SQLITE_READ and table == 'deliveries' and column == 'body':
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        self.spool.conn.set_authorizer(metadata_only)
+        self.assertEqual(self.spool.requeue('%_', ids=ids)['moved'], 0)
+        self.assertEqual(self.spool.requeue('%_', ids=ids, apply=True)['moved'], 27)
