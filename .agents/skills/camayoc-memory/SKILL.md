@@ -41,6 +41,8 @@ Record one ruling on a scoped question: what was chosen, by whom, about what.
 | rationale | `--rationale` | `rationale` | no | Why, in one or two sentences. |
 | decidedIn | `--decided-in` | `decidedIn` | no | The board item or session the decision was made in (IRI or local name). |
 | verbatim | `--verbatim` | `verbatim` | no | The ruling in the decider's own words. |
+| door | `--door` | `door` | no | Choose two-way for reversible work or one-way when the operator is required. Classification grants no approval. |
+| doorOverride | `--door-override` | `doorOverride` | no | Instead of a door, explain why classification is being overridden. |
 
 - Natural key: --about + --topic; the same key supersedes.
 - Record: `cy record decision` (MCP `record_decision`)
@@ -48,7 +50,7 @@ Record one ruling on a scoped question: what was chosen, by whom, about what.
 - Recall: `cy recall decision --history <key>` (MCP `recall_decision_history`): Every version of one decision key, newest first, superseded ones included.
 
 ```bash
-cy record decision --chose "Hostnames and crew names may appear in public repos and posts." --by "person-stiwi" --about "topic-public-launch" --topic "hostnames-in-public" --rationale "They are not secrets; history rewrites cost more than they protect."
+cy record decision --chose "Hostnames and crew names may appear in public repos and posts." --by "person-stiwi" --about "topic-public-launch" --topic "hostnames-in-public" --rationale "They are not secrets; history rewrites cost more than they protect." --door "one-way"
 ```
 
 ### directive

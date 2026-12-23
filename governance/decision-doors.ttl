@@ -1,0 +1,30 @@
+@prefix q: <https://w3id.org/intigraph/quechua/ns#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+q:DecisionDoorShape a sh:NodeShape ;
+    sh:targetClass q:Decision ;
+    sh:property [
+        sh:path q:door ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ;
+        sh:in ("two-way" "one-way" "override") ;
+        sh:order 9 ; sh:name "door" ;
+        sh:description "Choose two-way for reversible work or one-way when the operator is required. Classification grants no approval." ;
+        sh:message "Not recorded. Choose --door two-way for reversible work. The team decides at the recommendation and records the assumption and rollback. Choose --door one-way for money, deletion, external sends, security posture, or the operator's presence or credentials. This requires the operator and does not grant approval. Otherwise give --door-override REASON with a nonblank reason. Choose exactly one." ] ;
+    sh:property [
+        sh:path q:doorOverride ; sh:maxCount 1 ; sh:datatype xsd:string ;
+        sh:pattern "\\S" ;
+        sh:order 10 ; sh:name "doorOverride" ;
+        sh:description "Instead of a door, explain why classification is being overridden." ;
+        sh:message "Not recorded. Give a nonblank --door-override reason." ] ;
+    sh:or (
+        [ sh:property [ sh:path q:door ; sh:maxCount 0 ] ]
+        [ sh:and (
+            [ sh:property [ sh:path q:door ; sh:hasValue "override" ] ]
+            [ sh:property [ sh:path q:doorOverride ; sh:minCount 1 ] ]
+        ) ]
+        [ sh:and (
+            [ sh:property [ sh:path q:door ; sh:in ("two-way" "one-way") ] ]
+            [ sh:property [ sh:path q:doorOverride ; sh:maxCount 0 ] ]
+        ) ]
+    ) ;
+    sh:message "Not recorded. Choose --door two-way for reversible work. The team decides at the recommendation and records the assumption and rollback. Choose --door one-way for money, deletion, external sends, security posture, or the operator's presence or credentials. This requires the operator and does not grant approval. Otherwise give --door-override REASON with a nonblank reason. Choose exactly one." .

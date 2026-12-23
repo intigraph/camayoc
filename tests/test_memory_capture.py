@@ -324,6 +324,7 @@ class LocalPromotionTests(unittest.TestCase):
         seed = "".join(f"<{A}{n}> <http://www.w3.org/2000/01/rdf-schema#label> \"{n}\" .\n"
                        for n in ("repo-goldblum", "hammond"))
         seed += f"<{A}person-stiwi> a <{A}Person> ; <http://www.w3.org/2000/01/rdf-schema#label> \"Stiwi\" .\n"
+        seed += f'<{A}person-robin> a <{A}Person> ; <http://www.w3.org/2000/01/rdf-schema#label> "Robin" .\n'
         cls.post("/knot", {"turtle": seed, "actor": "test"})
         cls.state = tempfile.TemporaryDirectory()
         Path(cls.state.name, "camayoc").mkdir()
@@ -417,6 +418,7 @@ class LocalPromotionTests(unittest.TestCase):
         r = res.data["results"][0]
         self.assertEqual("blocked", r["status"])
         self.assertTrue(any("--about" in p for p in r["problems"]), r["problems"])
+        self.assertTrue(any("--door-override" in p for p in r["problems"]), r["problems"])
         self.assertIn("cy record decision --chose 'keep the work board on seeds' --by person-stiwi --about <about>",
                       r["suggested"])
         facts = self.facts(cap)
@@ -428,7 +430,7 @@ class LocalPromotionTests(unittest.TestCase):
                          "blocked captures wait for --retry-blocked")
 
     def test_chaski_adapter_and_event_receiver(self):
-        out = self.note("DECIDED (about=repo-goldblum, topic=board, by=person-stiwi): seeds is the board", "2026-10-28T11:00:00Z")
+        out = self.note("DECIDED (about=person-robin, topic=board, by=person-robin, door=two-way): use the board", "2026-10-28T11:00:00Z")
         cap = out.data["iri"]
         with mock.patch.dict(os.environ, self.env):
             found = promote.adapter(False, {"now": 1, "discover": True})["items"]

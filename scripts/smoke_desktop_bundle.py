@@ -74,7 +74,7 @@ def smoke(artifact):
                 if attempt == 0:
                     result = request(3, 'tools/call', {'name': 'record_decision', 'arguments': {
                         'by': 'owner', 'about': 'owner', 'topic': 'first-desktop-topic',
-                        'chose': 'Keep desktop decisions locally.'}})
+                        'door': 'two-way', 'chose': 'Keep desktop decisions locally.'}})
                     assert not result.get('isError'), result
                     assert 'queued' not in json.dumps(result).lower(), result
                 result = request(4, 'tools/call', {'name': 'recall_decision', 'arguments': {

@@ -209,7 +209,7 @@ run_gate_probes() {
   gate_arm "an untagged Decision" "sourceKind" '{
   "name": "camayoc-gate-probe-untagged",
   "nodes": [{"name": "camayoc-gate-probe", "type": "Decision",
-             "properties": {"chose": "nothing — this is a gate probe"}}]
+             "properties": {"door": "two-way", "chose": "nothing — this is a gate probe"}}]
 }' "Enable [quipu.shacl] validate_on_write (bootstrap writes this into .bobbin/config.toml for servers it starts; a pre-existing server needs its own config fixed and a restart)."
 
   # A verification that is otherwise well-formed but cannot say what would have

@@ -217,9 +217,9 @@ aegis:assignedTo a rdf:Property ;
 
 aegis:blockedOn a rdf:Property ;
     rdfs:label "blocked on" ;
-    rdfs:comment "What this work item cannot proceed past: another WorkItem (a tracker dependency), or a Blocker condition with a checkable resolution (aegis-c0awwp). Owed to Q7: with aegis:closedAt already modelled, this one edge makes 'blocked on a dependency that already cleared' a read-time join — the measured 14-day-blocked-on-a-cleared-dependency failure. The edge is the stated dependency; whether it still holds is a query, never a stored judgment." .
+    rdfs:comment "What this work item cannot proceed past: another WorkItem (a tracker dependency), or a Blocker condition with a checkable resolution. Owed to Q7: with aegis:closedAt already modelled, this one edge makes 'blocked on a dependency that already cleared' a read-time join — the measured 14-day-blocked-on-a-cleared-dependency failure. The edge is the stated dependency; whether it still holds is a query, never a stored judgment." .
 
-# ---- Checkable blocker conditions (aegis-c0awwp) ----------------------
+# ---- Checkable blocker conditions ----------------------
 # A Blocker that work waits on must be CHECKABLE: its kind, plus exactly one
 # resolution a machine can evaluate. Resolution is evaluated at read or tick
 # time as resolved | unresolved | unknown, and never stored as a verdict.
@@ -242,7 +242,7 @@ aegis:resolvesOn a rdf:Property ;
     rdfs:domain aegis:Blocker ;
     rdfs:range xsd:date .
 
-# ---- Declared review age (aegis-kxjack) ------------------------------
+# ---- Declared review age ------------------------------
 # Stiwi 2026-09-24: "check on this after this time and quipu will emit an
 # event" ("age not agent"). Any entity may declare WHEN it must be re-checked.
 # Whether it is due is evaluated at read or tick time as due | not_due |
@@ -258,8 +258,7 @@ aegis:maxAge a rdf:Property ;
     rdfs:comment "An ISO-8601 duration (PnW, or PnDTnHnM) the entity may go without a fresh check. Anchored on the latest aegis:verifiedAt of a Verification that aegis:verifies it; with no such verification the age is UNKNOWN, never fresh and never due." ;
     rdfs:range xsd:string .
 
-# Idle expiry for tracked work (aegis-qx96wr / aegis-2idcev; Steve 2026-10-07:
-# "use quipu's idea of expiration as part of our beads shape", event-based).
+# Event-based idle expiry for tracked work.
 # Anchored on tracker ACTIVITY, not on a Verification: a tracker Observation is
 # not a check that established a claim, so it must never pose as aegis:verifies.
 
@@ -275,7 +274,7 @@ aegis:workKind a rdf:Property ;
     rdfs:domain aegis:WorkItem ;
     rdfs:range xsd:string .
 
-# Typed probe PARAMETERS (aegis-c0awwp). The graph holds only the parameters;
+# Typed probe PARAMETERS. The graph holds only the parameters;
 # the code that checks them is fixed in camayoc, never a command read from the
 # graph, which would be command injection through the knowledge store.
 
@@ -334,6 +333,16 @@ aegis:decidedBy a rdf:Property ;
 aegis:chose a rdf:Property ;
     rdfs:label "chose" ;
     rdfs:comment "What was chosen. The one property a Decision cannot lack." ;
+    rdfs:range xsd:string .
+
+aegis:door a rdf:Property ;
+    rdfs:label "door" ;
+    rdfs:comment "The author's classification of a Decision as two-way, one-way, or override. It conveys no approval." ;
+    rdfs:range xsd:string .
+
+aegis:doorOverride a rdf:Property ;
+    rdfs:label "doorOverride" ;
+    rdfs:comment "Why the author recorded a Decision without classifying its reversibility." ;
     rdfs:range xsd:string .
 
 aegis:over a rdf:Property ;
@@ -583,7 +592,7 @@ aegis:inRun a rdf:Property ;
 
 aegis:inWorkflowRun a rdf:Property ;
     rdfs:label "in workflow run" ;
-    rdfs:comment "The WorkflowRun a WorkItem was created to carry out: shuttle creates a work item for a step of its run and advances the run when the item closes. The sibling of aegis:inRun (TransitionEvent -> run); reconcile reads the item's aegis:outcome, never its prose (aegis-1i5h1j C2, aegis-w3k75d.4)." ;
+    rdfs:comment "The WorkflowRun a WorkItem was created to carry out: shuttle creates a work item for a step of its run and advances the run when the item closes. The sibling of aegis:inRun (TransitionEvent -> run); reconcile reads the item's aegis:outcome, never its prose." ;
     rdfs:range aegis:WorkflowRun .
 
 aegis:fromState a rdf:Property ;

@@ -332,6 +332,7 @@ ex:item-metrics-doc
 
 ex:decision-rollback
     a aegis:Decision ;
+    aegis:door "two-way" ;
     rdfs:label "roll the guard back rather than patch forward" ;
     aegis:sourceKind "declared" ;
     aegis:chose "rollback to the last verified guard" ;
@@ -341,6 +342,7 @@ ex:decision-rollback
 # Its cost is UNKNOWN and the query must return no row — never 0.
 ex:decision-unmeasured
     a aegis:Decision ;
+    aegis:door "two-way" ;
     rdfs:label "wait for the quipu refusal log rather than poll" ;
     aegis:sourceKind "declared" ;
     aegis:chose "wait for the log" ;

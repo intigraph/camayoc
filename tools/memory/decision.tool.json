@@ -15,6 +15,7 @@
     {"name": "mem_decision_history", "verb": "recall_decision_history", "summary": "Every version of one decision key, newest first, superseded ones included.", "history": true}
   ],
   "example": {
+    "door": "one-way",
     "chose": "Hostnames and crew names may appear in public repos and posts.",
     "by": "person-stiwi",
     "about": "topic-public-launch",

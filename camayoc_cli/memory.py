@@ -182,6 +182,11 @@ def _values(raw) -> list[str]:
 def precheck(entity: dict, args: dict) -> list[str]:
     """Shape rules cy can check with no store: presence, counts, enums, patterns, secrets."""
     out = []
+    if entity["entity"] == "decision":
+        door, reason = args.get("door"), args.get("doorOverride")
+        choice = door if door is not None else reason
+        if (door is not None and reason is not None) or not isinstance(choice, str) or not choice:
+            out.append(next(f["message"] for f in entity["fields"] if f["name"] == "door"))
     for f in entity["fields"]:
         vals = _values(args.get(f["name"]))
         if f["required"] and not vals:
@@ -434,6 +439,8 @@ def record(entity_name: str, args: dict, *, supersede: str | None = None, flags:
 
     # Resolve IRI-valued fields and topics (§2.1). Unknown key parts refuse.
     resolved: dict[str, list[str]] = {}
+    if entity_name == "decision" and args.get("doorOverride"):
+        resolved["door"] = ["override"]
     unknown = []
     try:
         if entity_name == "directive":

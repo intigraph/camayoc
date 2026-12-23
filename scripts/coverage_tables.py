@@ -609,3 +609,10 @@ SLICES["command-recipes"] = {
     3: {"expressible": "Offline tests exercise lookup ambiguity, changed content and receipt mismatches through the adapter and SHACL."},
     4: {"expressible": "The sparql recipe body identifies the stored query or shaped record. Offline tests check dispatch by reach."},
 }
+
+SLICES["decision-doors"] = {
+    1: {"expressible": "Select Decisions by door value two-way or one-way."},
+    2: {"expressible": "Select Decisions with door override and read the doorOverride reason."},
+    3: {"expressible": "A link to a Decision without a door remains visible after a capture. "
+                       "The local store tests exercise the write and read the link back."},
+}

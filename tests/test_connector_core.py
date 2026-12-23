@@ -299,7 +299,7 @@ class IdentityA9(ConnectorCase):
         with patch.object(memory, "record", side_effect=fake_record):
             self.assertFalse(self.call("record_preference", {"topic": "tea", "prefers": "green"})["isError"])
             self.assertFalse(self.call("record_decision", {"by": "Stiwi", "about": "x", "topic": "t",
-                                                           "chose": "a"})["isError"])
+                                                           "door": "two-way", "chose": "a"})["isError"])
         self.assertEqual("Stiwi", seen[0][1]["person"])
         self.assertEqual("Stiwi", seen[1][1]["by"])
         for _, _, kwargs in seen:

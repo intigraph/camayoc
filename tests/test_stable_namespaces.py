@@ -45,8 +45,8 @@ class StableNamespaces(unittest.TestCase):
         manifest = json.loads(self.artifacts['manifest.json'])
         self.assertFalse(manifest['automatic_load'])
         self.assertEqual(set(manifest['retained_legacy']), KEPT)
-        self.assertEqual(manifest['pair_count'], 1254 + 45 + 4 + 37 + 4 + 2)
-        self.assertEqual(manifest['unpublished_pairs'], 49 + 37 + 4 + 2)
+        self.assertEqual(manifest['pair_count'], 1254 + 45 + 4 + 39 + 4 + 2)
+        self.assertEqual(manifest['unpublished_pairs'], 49 + 39 + 4 + 2)
         self.assertFalse(set(manifest['retained_legacy']) & self.mapping.keys())
         self.assertEqual(set(SOURCES), {'core', 'delivery', 'code-entities',
                          'session-transcript', 'usage-breakdown', 'homelab-infra',
@@ -56,7 +56,10 @@ class StableNamespaces(unittest.TestCase):
             for file in files:
                 original += Graph().parse(ROOT/file)
             actual = Graph().parse(data=self.artifacts[f'camayoc/{pack}/ns.ttl'], format='turtle')
-            self.assertTrue(isomorphic(remap_graph(actual, self.inverse), original), pack)
+            nodes = original.all_nodes()
+            inverse = {new: old for new, old in self.inverse.items()
+                       if URIRef(old) in nodes or (None, URIRef(old), None) in original}
+            self.assertTrue(isomorphic(remap_graph(actual, inverse), original), pack)
             self.assertFalse(isomorphic(Graph(), original), pack)
             self.assertEqual(len(set(actual.subjects(RDF.type, SH.NodeShape))),
                              len(set(original.subjects(RDF.type, SH.NodeShape))), pack)
@@ -64,7 +67,7 @@ class StableNamespaces(unittest.TestCase):
 
     def test_every_property_has_a_real_property_equivalence_bridge(self):
         graph = Graph().parse(data=self.artifacts['compatibility/aliases.ttl'], format='turtle')
-        self.assertEqual(len(list(graph.triples((None, OWL.sameAs, None)))), 1254 + 45 + 4 + 37 + 4 + 2)
+        self.assertEqual(len(list(graph.triples((None, OWL.sameAs, None)))), 1254 + 45 + 4 + 39 + 4 + 2)
         for row in self.ledger['pairs']:
             pair = URIRef(row['old']), URIRef(row['new'])
             self.assertIn((pair[0], OWL.sameAs, pair[1]), graph)

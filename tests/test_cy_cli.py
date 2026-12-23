@@ -107,6 +107,27 @@ class OfflineTests(unittest.TestCase):
         self.assertEqual("", out)
         self.assertEqual(0, memory.queue_length(self.env), "a refused record is never queued")
 
+    def test_decision_door_refusals_precede_writes_and_queueing(self):
+        from camayoc_cli import mcp
+        args = example_argv("decision")
+        del args[args.index("--door"):]
+        for flags in ([], ["--door", "maybe"], ["--door", "override"], ["--door-override", ""],
+                      ["--door-override", "  "], ["--door", "two-way", "--door-override", "exception"]):
+            with self.subTest(flags=flags):
+                code, out, err = run_cy(*args, *flags, env=self.env)
+                self.assertEqual((code, out), (2, ""), err)
+                self.assertIn("--door", err)
+                if not flags:
+                    for word in ("two-way", "rollback", "one-way", "operator", "--door-override"):
+                        self.assertIn(word, err)
+        self.assertEqual(0, memory.queue_length(self.env))
+        example = dict(definitions.load()["entities"]["decision"]["example"])
+        del example["door"]
+        for extra in ({}, {"doorOverride": []}, {"door": "one-way", "doorOverride": "why"}):
+            result = mcp.call("record_decision", {**example, **extra, "dry_run": True})
+            self.assertEqual(2, result.code)
+            self.assertIn("--door", result.lines[0])
+
     def test_secret_values_are_refused_without_echo(self):
         token = "ghp_" + SECRET_TAIL
         code, _, err = run_cy("record", "reference", "--subject", "host-vati", "--topic", "pane",
@@ -355,6 +376,7 @@ class LocalStoreTests(unittest.TestCase):
         seed = "".join(f"<{A}{n}> <http://www.w3.org/2000/01/rdf-schema#label> \"{n}\" .\n" for n in (
             "topic-public-launch", "repo-goldblum", "system-seeds-board", "hammond", "sattler", "host-vati"))
         seed += f"<{A}person-stiwi> a <{A}Person> ; <http://www.w3.org/2000/01/rdf-schema#label> \"Stiwi\" .\n"
+        seed += f'<{A}host-example> <http://www.w3.org/2000/01/rdf-schema#label> "Example" .\n'
         seed += f"<{A}person-kai> a <{A}Person> ; <http://www.w3.org/2000/01/rdf-schema#label> \"Kai\" .\n"
         seed += f"<{A}person-robin> a <{A}Person> ; <http://www.w3.org/2000/01/rdf-schema#label> \"Robin\" .\n"
         seed += "".join(f"<{A}tie-{i:02d}> <http://www.w3.org/2000/01/rdf-schema#label> \"tie {i}\" .\n"
@@ -412,7 +434,7 @@ class LocalStoreTests(unittest.TestCase):
         self.assertEqual(2, code, err)
         self.assertIn("new-person-morgan", err)
         self.assertEqual(0, self.cy("topic", "add", "entity-registration")[0])
-        code, _, err = self.cy("record", "decision", "--by", "new-person-morgan",
+        code, _, err = self.cy("record", "decision", "--door", "two-way", "--by", "new-person-morgan",
                                "--about", "repo-goldblum", "--topic", "entity-registration",
                                "--chose", "Registered person can issue a decision.")
         self.assertEqual(0, code, err)
@@ -434,6 +456,7 @@ class LocalStoreTests(unittest.TestCase):
         self.assertNotIn("push-policy", out, "a repo-scoped directive does not bind the crew")
         # Decision history: both versions, newest first, superseded included.
         dec = ["record", "decision", "--by", "person-stiwi", "--about", "repo-goldblum", "--topic", "history-test"]
+        dec.extend(["--door", "two-way"])
         self.cy(*dec, "--chose", "A", now="2026-10-01T00:00:00Z")
         self.cy(*dec, "--chose", "B", now="2026-10-02T00:00:00Z")
         code, out, _ = self.cy("recall", "decision", "--history", "repo-goldblum/history-test", "--json")
@@ -442,7 +465,7 @@ class LocalStoreTests(unittest.TestCase):
         self.assertEqual(["B"], [r["body"] for r in json.loads(out)["rows"]])
 
     def test_a_ruling_by_someone_else_needs_supersede(self):
-        base = ["record", "decision", "--about", "host-vati", "--topic", "pane-read"]
+        base = ["record", "decision", "--door", "two-way", "--about", "host-example", "--topic", "pane-read"]
         code, out, err = self.cy(*base, "--by", "person-stiwi", "--chose", "Read panes over ssh.",
                                  now="2026-10-03T00:00:00Z")
         self.assertEqual(0, code, err)
@@ -464,9 +487,48 @@ class LocalStoreTests(unittest.TestCase):
         self.assertEqual(2, code)
         self.assertIn("an inferred record never overrides a human-declared one", err)
 
+    def test_a_decision_without_a_door_is_asked_for_one_and_not_written(self):
+        chose = "Ask for a door before this lands."
+        argv = ["record", "decision", "--by", "person-robin", "--about", "topic-public-launch",
+                "--topic", "board-access", "--chose", chose]
+        query = f'SELECT ?s WHERE {{ GRAPH ?g {{ ?s <{A}chose> "{chose}" }} }}'
+        from camayoc_cli import quipu
+        # The store refuses this too, with the same words. Watching the client
+        # proves cy asks by itself, whichever server version is behind it.
+        with mock.patch.object(quipu.Client, "_request", autospec=True,
+                               side_effect=quipu.Client._request) as sent:
+            code, out, err = self.cy(*argv, now="2026-10-28T10:30:00Z")
+        self.assertEqual((2, ""), (code, out), err)
+        sent.assert_not_called()
+        for part in ("--door two-way", "--door one-way", "--door-override"):
+            self.assertIn(part, err)
+        self.assertEqual([], self.post("/query", {"query": query, "verbose": True})["rows"])
+        # The same request lands once it is classified, so the query can see a write.
+        code, _, err = self.cy(*argv, "--door", "two-way", now="2026-10-28T10:30:01Z")
+        self.assertEqual(0, code, err)
+        self.assertEqual(1, len(self.post("/query", {"query": query, "verbose": True})["rows"]))
+
+    def test_door_or_override_is_stored_on_the_decision(self):
+        for i, (flag, path, value) in enumerate((
+            ("--door", "door", "one-way"), ("--door", "door", "two-way"),
+            ("--door-override", "doorOverride", "Imported ruling without context"),
+        )):
+            code, out, err = self.cy("record", "decision", "--by", "person-robin",
+                                     "--about", "topic-public-launch", "--topic", "board-access",
+                                     "--chose", "Use the new format.", flag, value, "--json",
+                                     now=f"2026-10-28T10:00:0{i}Z")
+            self.assertEqual(0, code, err)
+            iri = json.loads(out)["iri"]
+            query = f"SELECT ?v WHERE {{ GRAPH ?g {{ <{iri}> <{A}{path}> ?v }} }}"
+            self.assertEqual([{"v": value}], self.post("/query", {"query": query, "verbose": True})["rows"])
+
+            if path == "doorOverride":
+                query = f"SELECT ?v WHERE {{ GRAPH ?g {{ <{iri}> <{A}door> ?v }} }}"
+                self.assertEqual([{"v": "override"}], self.post("/query", {"query": query, "verbose": True})["rows"])
+
     def test_decision_source_kind_follows_who_ruled(self):
         code, out, err = self.cy("record", "decision", "--by", "sattler", "--about", "system-seeds-board",
-                                 "--topic", "board-access", "--chose", "Run sd locally.", "--json")
+                                 "--door", "two-way", "--topic", "board-access", "--chose", "Run sd locally.", "--json")
         self.assertEqual(0, code, err)
         iri = json.loads(out)["iri"]
         rows = self.post("/query", {"query": f"SELECT ?k ?g WHERE {{ GRAPH ?g {{ <{iri}> <{A}sourceKind> ?k }} }}",
