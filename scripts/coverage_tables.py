@@ -616,3 +616,13 @@ SLICES["decision-doors"] = {
     3: {"expressible": "A link to a Decision without a door remains visible after a capture. "
                        "The local store tests exercise the write and read the link back."},
 }
+
+SLICES["agent-memory"] = {
+    1: {"query": "mem_decisions_current"},
+    2: {"query": "mem_decision_history"},
+    3: {"query": "mem_directives_for"},
+    4: {"query": "mem_preferences"},
+    5: {"query": "mem_reference"},
+    6: {"query": "mem_handoff"},
+    7: {"query": "mem_index_since"},
+}

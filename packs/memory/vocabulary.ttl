@@ -1,0 +1,13 @@
+# Terms the generated memory queries use that ontology/agent-memory.ttl does not
+# declare. Recorded as reused, not minted: rdfs:isDefinedBy names where each is
+# declared today, so the coverage check can tell reuse from a typo.
+@prefix aegis: <http://aegis.gastown.local/ontology/> .
+@prefix rdfs:  <http://www.w3.org/2000/01/rdf-schema#> .
+
+# Declared with the domain properties under shapes/aegis/.
+aegis:expiresAt
+    rdfs:isDefinedBy <https://github.com/intigraph/camayoc> .
+
+# The crew-wide scope individual (docs/design/agent-memory-entities.md 2.1).
+aegis:crew
+    rdfs:isDefinedBy <https://github.com/intigraph/camayoc> .

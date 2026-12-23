@@ -1,0 +1,19 @@
+{
+  "name": "memory",
+  "version": "0.1.0",
+  "status": "source-only",
+  "data": [
+    "lemmas.ttl"
+  ],
+  "shapes": [
+    "../../shapes/agent-memory.shapes.ttl"
+  ],
+  "candidate_shapes": [
+    "candidate-shapes.ttl"
+  ],
+  "vocabulary": [
+    "vocabulary.ttl",
+    "../../shapes/lemma.shapes.ttl"
+  ],
+  "competency": "../../competency/agent-memory.md"
+}

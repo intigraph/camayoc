@@ -55,6 +55,7 @@ from urllib.parse import unquote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import forge_provider
 import seed_reads
 import planes  # noqa: E402
 from ingest_work_items import BASE_NS  # noqa: E402
@@ -570,7 +571,6 @@ def latest_observations(post, items: list[str]) -> dict[str, str | None]:
 # tell). Parameters are re-validated here, independent of the SHACL shape, and
 # nothing is ever run through a shell.
 import re
-import subprocess
 
 _PR = re.compile(r"^([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)#([0-9]+)$")
 _TOOL = re.compile(r"^[A-Za-z0-9_.-]+$")
@@ -578,20 +578,24 @@ _VER = re.compile(r"^[0-9]+(\.[0-9]+)*$")
 _REPO = re.compile(r"^([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)@([A-Za-z0-9_./-]+)$")
 
 
-def _run(argv: list[str]) -> str | None:
+_run = forge_provider.run
+
+
+def _forge():
+    """The configured forge, or None (so UNKNOWN) when it is not supported."""
     try:
-        out = subprocess.run(argv, capture_output=True, text=True, timeout=30, check=False)
-    except (OSError, subprocess.TimeoutExpired):
+        return forge_provider.provider()
+    except forge_provider.UnsupportedForge as error:
+        print(f"blocked_by: {error}", file=sys.stderr)
         return None
-    return out.stdout if out.returncode == 0 else None
 
 
 def probe_pr_merged(ref: str):
     m = _PR.match(ref)
     if not m:
         return None
-    out = _run(["gh", "api", f"repos/{m[1]}/{m[2]}/pulls/{m[3]}", "--jq", ".merged"])
-    return None if out is None else out.strip() == "true"
+    forge = _forge()
+    return None if forge is None else forge.pull_request_merged(f"{m[1]}/{m[2]}", m[3])
 
 
 def _version_tuple(text: str):
@@ -614,9 +618,8 @@ def probe_ci_green(ref: str):
     m = _REPO.match(ref)
     if not m:
         return None
-    out = _run(["gh", "run", "list", "-R", f"{m[1]}/{m[2]}", "-b", m[3], "--status", "completed",
-                "-L", "1", "--json", "conclusion", "--jq", ".[0].conclusion"])
-    return None if not out or not out.strip() else out.strip() == "success"
+    forge = _forge()
+    return None if forge is None else forge.branch_ci_green(f"{m[1]}/{m[2]}", m[3])
 
 
 PROBES = {"pr-merged": probe_pr_merged, "release-installed": probe_release_installed,

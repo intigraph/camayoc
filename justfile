@@ -77,6 +77,11 @@ competency-list:
 query-coverage *args:
     @python3 scripts/query_coverage.py {{args}}
 
+# Lemmas: the conditions a competency question depends on (docs/design/lemmas.md).
+# check | report --results R.json --data D.ttl | enforce
+lemma *args:
+    @uv run --frozen --python 3.11 --group review python scripts/lemma.py {{args}}
+
 # Ship the example query library (examples/) in a quipu pendant, import it into a
 # fresh store and ask every case back. Needs quipu + quipu-server
 # on PATH or QUIPU_BIN / QUIPU_SERVER_BIN; exits 3 on a quipu that predates
