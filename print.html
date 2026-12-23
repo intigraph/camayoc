@@ -967,6 +967,7 @@ Each takes <code>--help</code>.</p>
 <tr><td><code>scripts/competency.py "&lt;question&gt;"</code></td><td>is a question covered by the competency suite? (<code>--map</code> asks Jev and returns a stored query)</td></tr>
 <tr><td><code>scripts/competency.py --list</code></td><td>the whole suite, with its watermark</td></tr>
 <tr><td><code>scripts/query_coverage.py</code></td><td>which competency questions have a stored query that answers them</td></tr>
+<tr><td><code>scripts/lemma.py check|report|enforce</code></td><td>which conditions the memory questions depend on, and which answers a validation failure affects</td></tr>
 <tr><td><code>scripts/planes.py status</code></td><td>the quarantine planes, and whether each is labelled</td></tr>
 <tr><td><code>scripts/settled_decisions.py "&lt;proposal&gt;" --declared &lt;file&gt;</code></td><td>does a proposal collide with a decision already made?</td></tr>
 <tr><td><code>scripts/jev.py noul|choice|score ...</code></td><td>ask Jev for one typed decision (needs a TypeSafe key)</td></tr>
@@ -5786,6 +5787,144 @@ argv = ["/path/to/pin-release", "{tag}"]
 <li><a href="https://aws.amazon.com/blogs/opensource/how-open-source-projects-are-using-kani-to-write-better-software-in-rust">How open source projects are using Kani</a>; <a href="https://rustfoundation.org/?p=120341">Rust standard library verification contest</a></li>
 </ul>
 <p>Written in one session from repository docs on the Mac. The local Chaski checkout may be behind its main branch. Verification figures come from abstracts and search summaries, not full papers. No code, configuration or paper was changed by this note.</p>
+<div style="break-before: page; page-break-before: always;"></div><h1 id="design-lemmas-from-question-to-enforcing-shape"><a class="header" href="#design-lemmas-from-question-to-enforcing-shape">Design: lemmas, from question to enforcing shape</a></h1>
+<p><strong>Status: source slice built (2026-12-23) for the memory pack. Its vocabulary
+is shared, so it belongs to Quechua, which has not published it. No lemma is
+accepted, and nothing is loaded into a store.</strong></p>
+<p>A competency question rests on conditions nobody wrote down. "What is the
+current decision about X?" assumes that every decision says what was chosen. If
+one does not, the stored query leaves it out and the answer looks complete.</p>
+<p>A <strong>lemma</strong> is one such condition, written as a sentence. It names the questions
+that depend on it, how strongly, and the shape that checks it. When validation
+fails, the lemma tells you which answers to stop trusting.</p>
+<p>The idea comes from Kurt Cagle's
+<a href="https://ontologist.substack.com/p/competency-questions-lemmas-and-shapes">Competency Questions, Lemmas and Shapes</a>
+and Patrick Audley's
+<a href="https://theholonicweb.substack.com/p/lemmas-lambdas-and-lattices-for-executable">Lemmas, Lambdas and Lattices for Executable Holons</a>.</p>
+<h2 id="the-record"><a class="header" href="#the-record">The record</a></h2>
+<p><code>shapes/lemma.shapes.ttl</code> declares the terms and the shape that admits them.
+<code>iq:</code> is Quechua's stable namespace.</p>
+<div class="table-wrapper"><table><thead><tr><th>property</th><th>count</th><th>meaning</th></tr></thead><tbody>
+<tr><td><code>schema:text</code></td><td>1</td><td>the condition, in one sentence</td></tr>
+<tr><td><code>iq:level</code></td><td>1</td><td><code>MUST</code>, <code>SHOULD</code> or <code>MAY</code></td></tr>
+<tr><td><code>iq:fromQuestion</code></td><td>1 or more</td><td>a <code>schema:Question</code> that depends on it</td></tr>
+<tr><td><code>iq:enforcedBy</code></td><td>any</td><td>the shape, policy or stored query that checks it</td></tr>
+<tr><td><code>iq:onPath</code></td><td>any</td><td>which property's constraints in that shape check it</td></tr>
+<tr><td><code>iq:origin</code></td><td>1</td><td><code>person</code> or <code>model</code>: who drafted it</td></tr>
+<tr><td><code>schema:creativeWorkStatus</code></td><td>1</td><td><code>proposed</code>, <code>accepted</code> or <code>rejected</code></td></tr>
+<tr><td><code>aegis:decidedBy</code></td><td>1 once decided</td><td>the person who accepted or rejected it</td></tr>
+</tbody></table>
+</div>
+<p><code>iq:onPath</code> was not in the source article. It is needed because the memory
+shapes put many constraints in one node shape, and the property shapes inside
+are blank nodes with no name to point at.</p>
+<p>Quechua retired its own <code>status</code> in favour of <code>schema:creativeWorkStatus</code>, so
+the lemma uses that. Whether data meets a lemma is never stored. It changes with
+the data, so the report computes it each time.</p>
+<h3 id="what-quechua-needs-1"><a class="header" href="#what-quechua-needs-1">What Quechua needs</a></h3>
+<p>These terms are not specific to Camayoc. Any repository with competency questions
+and shapes could use them, so Quechua owns them. As of 0.18.1 it has none.</p>
+<p>The Quechua change is the content of <code>shapes/lemma.shapes.ttl</code>: one class
+(<code>iq:Lemma</code>), five properties (<code>iq:level</code>, <code>iq:fromQuestion</code>, <code>iq:enforcedBy</code>,
+<code>iq:onPath</code>, <code>iq:origin</code>) and the admission shape <code>iq:LemmaShape</code>. It has to land
+there first. This repository then deletes that file and uses the published terms.</p>
+<h3 id="alignment-to-the-holon-group"><a class="header" href="#alignment-to-the-holon-group">Alignment to the Holon group</a></h3>
+<p>There is nothing to align to yet. The group's repository (<code>w3c-cg/holon</code> at
+<code>2e58abdb</code>, 2026-11-20) contains no lemma term, and neither article publishes a
+term IRI. The vocabulary links the articles with <code>rdfs:seeAlso</code>. The
+<code>skos:closeMatch</code> links wait for a published namespace.</p>
+<h2 id="does-quipus-gate-honour-severity"><a class="header" href="#does-quipus-gate-honour-severity">Does Quipu's gate honour severity?</a></h2>
+<p>It depends on the write path. Measured on 2026-12-23 with Quipu 0.19.28 (commit
+<code>5bae6129</code>), on a fresh local server for each row. The record broke one
+<code>sh:minCount 1</code> constraint.</p>
+<div class="table-wrapper"><table><thead><tr><th>severity</th><th><code>quipu:onViolation</code></th><th><code>POST /episode</code></th><th><code>POST /knot</code></th></tr></thead><tbody>
+<tr><td>Violation</td><td>not set</td><td>refused</td><td>refused</td></tr>
+<tr><td>Warning</td><td>not set</td><td>written</td><td><strong>refused</strong></td></tr>
+<tr><td>Info</td><td>not set</td><td>written</td><td><strong>refused</strong></td></tr>
+<tr><td>Violation</td><td><code>"emit"</code></td><td>written</td><td>written</td></tr>
+<tr><td>Warning</td><td><code>"emit"</code></td><td>written</td><td>written</td></tr>
+<tr><td>Info</td><td><code>"emit"</code></td><td>written</td><td>written</td></tr>
+</tbody></table>
+</div>
+<p><code>/episode</code> refuses only on a Violation. <code>/knot</code> refuses on any result, because it
+tests <code>conforms</code>, which SHACL defines as false for a result of any severity. The
+refusal then reads "SHACL validation failed: 0 violation(s)".</p>
+<p>Quipu 0.16.1 was stricter: without the annotation, <code>/episode</code> refused Warning
+and Info results too. With it, every row was written there as well.</p>
+<p>So severity alone does not make a shape advisory. A shape for a SHOULD or MAY
+lemma also needs <code>quipu:onViolation "emit"</code>, on the node shape itself.
+<code>lemma.py check</code> refuses an advisory shape without it. It also refuses a MUST
+lemma whose shape has it, because Quipu would write the record anyway.</p>
+<p>Two related behaviours, from the same build:</p>
+<ul>
+<li><code>quipu validate</code> exits 1 on a Warning or Info result. Read its <code>violations</code>
+count, not its exit status.</li>
+<li><code>quipu knot</code> on the command line wrote a record that broke a loaded Violation
+shape. It checked shapes only when given <code>--shapes</code>.</li>
+</ul>
+<p>The <code>/knot</code> difference looks like an oversight in Quipu, and fixing it there
+would remove the need for the annotation. This note changes nothing in Quipu.</p>
+<h2 id="a-model-proposes-a-person-accepts"><a class="header" href="#a-model-proposes-a-person-accepts">A model proposes, a person accepts</a></h2>
+<ul>
+<li>The admission shape refuses an accepted or rejected lemma that does not name
+one <code>aegis:Person</code> or <code>schema:Person</code>. Quipu applies it once it is loaded.</li>
+<li><code>lemma.py check</code> applies the same rule to the source files.</li>
+<li><code>lemma.py enforce</code> prints a candidate shape only when every lemma that names
+it is accepted.</li>
+<li>The report calls a question untrustworthy only when an accepted lemma is
+breached. A breached proposal reads "untrustworthy if accepted".</li>
+</ul>
+<p>This checks who is named, not who did the naming. A model that can write the
+file can also type a person's IRI into it. Review of the change, or a signed
+decision, has to supply that proof.</p>
+<p>Shapes already in <code>shapes/agent-memory.shapes.ttl</code> were reviewed on their own.
+They stay in force whatever the status of the lemmas that describe them.</p>
+<h2 id="the-report"><a class="header" href="#the-report">The report</a></h2>
+<p><code>lemma.py report</code> reads Quipu's JSON validation report and the data it was run
+on. It matches each result to a lemma by record, property and message. The message
+is needed because two lemmas can check different things about one property.</p>
+<div class="table-wrapper"><table><thead><tr><th>lemma verdict</th><th>meaning</th></tr></thead><tbody>
+<tr><td><code>OK</code></td><td>checked against at least one record, no failure</td></tr>
+<tr><td><code>BREACHED</code>, <code>GAP</code>, <code>UNUSED</code></td><td>a MUST, SHOULD or MAY failed</td></tr>
+<tr><td><code>NO DATA</code></td><td>the shape ran and the data held no record for it</td></tr>
+<tr><td><code>NOT CHECKED</code></td><td>the enforcer was not part of this validation</td></tr>
+<tr><td><code>UNENFORCED</code></td><td>nothing enforces it</td></tr>
+</tbody></table>
+</div><div class="table-wrapper"><table><thead><tr><th>question verdict</th><th>meaning</th></tr></thead><tbody>
+<tr><td><code>UNTRUSTWORTHY</code></td><td>an accepted MUST is breached</td></tr>
+<tr><td><code>UNTRUSTWORTHY IF ACCEPTED</code></td><td>a proposed MUST is breached</td></tr>
+<tr><td><code>UNKNOWN</code></td><td>nothing breached, and at least one MUST was not checked</td></tr>
+<tr><td><code>DEGRADED</code></td><td>only a SHOULD has a gap</td></tr>
+<tr><td><code>NO BREACH</code></td><td>every MUST was checked or had no data</td></tr>
+</tbody></table>
+</div>
+<p>Failures no lemma explains are listed at the end. On the test fixture that is a
+missing <code>recordedBy</code>, which no memory question reads.</p>
+<h2 id="what-the-memory-questions-showed"><a class="header" href="#what-the-memory-questions-showed">What the memory questions showed</a></h2>
+<p>The seven stored memory queries had no competency question. They now have one
+each, and the suite stands at 151 questions with 53 stored. Their answers depend
+on 23 lemmas: 21 MUST, one SHOULD and one MAY. Sixteen of the MUST lemmas are
+already enforced. The other five are not:</p>
+<div class="table-wrapper"><table><thead><tr><th>lemma</th><th>why it matters</th></tr></thead><tbody>
+<tr><td>Every memory record has a natural key.</td><td>The shape that requires a key targets only records that have one. A decision without a key passes validation, and the queries for questions 1, 2 and 7 leave it out. The change feed does return a directive without a key.</td></tr>
+<tr><td>An expiry is a single UTC instant.</td><td>The recall queries compare expiry as text, so another offset gives a wrong answer without an error. A candidate shape is ready.</td></tr>
+<tr><td>The instant a record was recorded is in UTC.</td><td>The handoff query and the change feed compare it as text, but its shape only requires an <code>xsd:dateTime</code>. A candidate shape is ready.</td></tr>
+<tr><td>The instant a record was superseded is in UTC.</td><td>The change feed compares it as text, with the same gap. A candidate shape is ready.</td></tr>
+<tr><td>At most one record per natural key is current.</td><td>Two current records both come back as the answer. Core SHACL cannot compare records, and Quipu refuses SHACL-SPARQL, so this needs a stored query.</td></tr>
+</tbody></table>
+</div>
+<p>Until the first is enforced, no memory question can score better than <code>UNKNOWN</code>.</p>
+<h2 id="next"><a class="header" href="#next">Next</a></h2>
+<ol>
+<li>A person reviews the 23 proposed lemmas.</li>
+<li>The terms above land in Quechua, before this pack is released. Its catalog
+tables need one row for the class and one for each new property.</li>
+<li><code>/knot</code> admits Warning and Info results in Quipu, or the difference is
+documented there as intended.</li>
+<li>A shape or query covers the missing natural key and the duplicate current
+record.</li>
+<li>The other slices get lemmas once the memory pack's have been reviewed.</li>
+</ol>
 <div style="break-before: page; page-break-before: always;"></div><h1 id="design-agent-memory-entities"><a class="header" href="#design-agent-memory-entities">Design: agent-memory entities</a></h1>
 <blockquote>
 <p><strong>Contract review pending (2026-10-29):</strong> see the
