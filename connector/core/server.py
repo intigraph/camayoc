@@ -21,8 +21,10 @@ The connector is only a resource server (RFC 9728). It never issues tokens.
   verbatim text and stores it unchanged. It lands declared and unsigned, with no
   card.
 - **A decision is only proposed.** ``record_decision`` lands proposed and
-  unsigned, and becomes a card on the operator's Brief. Only the operator's
-  passkey tap, through Quipu's attest routes, approves it (see ``card.py``).
+  unsigned, and the curator makes it a card on the operator's Brief. Only the
+  operator's passkey tap, through Quipu's attest routes, approves it. This version
+  has no curator handoff, so the tool is unavailable and writes nothing
+  (see ``card.py``).
 - **Refuse, don't queue.** Writes call ``memory.record`` directly, never
   ``memory.record_or_queue``. When Quipu is unreachable the write fails with a
   plain error and nothing enters the offline queue.
@@ -46,10 +48,8 @@ Configuration (environment):
   CONNECTOR_ALLOWED_ORIGINS    comma list of browser Origins to accept
                                default https://claude.ai,https://claude.com
   CONNECTOR_HOST / CONNECTOR_PORT   listen address                       default 127.0.0.1:3070
-  CONNECTOR_CARD_FILE          JSON card configuration (see card.py). Without it
-                               record_decision is refused                          optional
-  CONNECTOR_CARD_TOKEN_FILE    credential that may write only the card request graph
-                               default: the credential cy uses                     optional
+  CONNECTOR_CARD_FILE          JSON card configuration, for decision_status only
+                               (see card.py). It does not enable record_decision    optional
   QUIPU_SERVER, QUIPU_AUTH_TOKEN[_FILE], CAMAYOC_*   as for cy
 """
 from __future__ import annotations
@@ -108,7 +108,6 @@ class Config:
     host: str = "127.0.0.1"
     port: int = 3070
     cards: card.CardConfig | None = None
-    card_token: str | None = None
 
     def __post_init__(self):
         for name in ("resource", "issuer", "introspection_url"):
@@ -144,16 +143,12 @@ class Config:
         secret = None
         if env.get("CONNECTOR_INTROSPECTION_SECRET_FILE"):
             secret = Path(env["CONNECTOR_INTROSPECTION_SECRET_FILE"]).read_text(encoding="utf-8").strip()
-        cards = card_token = None
+        cards = None
         if env.get("CONNECTOR_CARD_FILE"):
             try:
                 cards = card.CardConfig.load(env["CONNECTOR_CARD_FILE"])
             except ValueError as exc:
                 raise ConfigError(str(exc)) from None
-        if env.get("CONNECTOR_CARD_TOKEN_FILE"):
-            card_token = Path(env["CONNECTOR_CARD_TOKEN_FILE"]).read_text(encoding="utf-8").strip()
-            if not card_token:
-                raise ConfigError("the card credential file is empty")
         deny = env.get("CONNECTOR_DENY_GRAPHS")
         origins = env.get("CONNECTOR_ALLOWED_ORIGINS")
         return cls(
@@ -169,7 +164,7 @@ class Config:
             introspection_secret=secret,
             host=env.get("CONNECTOR_HOST", "127.0.0.1"),
             port=int(env.get("CONNECTOR_PORT", "3070")),
-            cards=cards, card_token=card_token,
+            cards=cards,
         )
 
     @property
@@ -304,7 +299,7 @@ def _write_semantics(tool: dict) -> None:
             "The operator's own message, copied word for word. Never a summary or a rewrite.")
     elif tool["name"] == "record_decision":
         tool["description"] = ("Propose a decision for the operator to approve. It is stored as proposed and "
-                               "unsigned and becomes a card on their Brief. It is not a ruling until "
+                               "unsigned, and the curator puts it on their Brief as a card. It is not a ruling until "
                                "decision_status says approved.")
         schema["required"] = [*schema.get("required", []), "decidedIn"]
         schema["properties"]["decidedIn"]["description"] = "The open board item this decides. The card hangs on it."
@@ -355,13 +350,14 @@ def _same_identity(value, operator: str) -> bool:
 
 
 class Connector:
-    def __init__(self, config: Config, introspector=None, client_factory=None):
+    def __init__(self, config: Config, introspector=None, client_factory=None, curator=None):
+        # No setting supplies `curator`: only code can, and today only the tests do.
         self.config = config
         self.introspector = introspector or Introspector(config)
         self.provenance_env = {"QUIPU_AGENT": CONNECTOR_AGENT, "QUIPU_HARNESS": "connector"}
         self.client_factory = client_factory or (lambda: quipu.Client(provenance_env=self.provenance_env))
         self.desk = card.CardDesk(config.cards, lambda: self.client_factory(),
-                                  token=config.card_token) if config.cards else None
+                                  curator=curator) if config.cards else None
 
     # -- writes ---------------------------------------------------------------------
 
@@ -396,9 +392,9 @@ class Connector:
 
     def _propose(self, entity: dict, tool: str, arguments: dict, principal: Principal) -> memory.Outcome:
         """Store the decision as proposed, then ask for the operator's signature with a card."""
-        if self.desk is None:
-            return _refuse("Not recorded: this connector has no decision cards configured, so nobody could "
-                           "approve the decision.")
+        if self.desk is None or self.desk.curator is None:
+            return _refuse("Unavailable: nothing was recorded. This connector has no curator to put the decision "
+                           "on the operator's Brief, so nobody could approve it.")
         if arguments.get("supersede"):
             return _refuse("Not recorded: a proposed decision cannot supersede a record.")
         values = {f["name"]: arguments.get(f["name"]) for f in entity["fields"]}
@@ -412,7 +408,7 @@ class Connector:
             return _refuse(f"Not recorded: {exc}.")
         retry = "Nothing was written. Send it again with decidedIn set to an open board item."
         try:
-            values["decidedIn"], _ = self.desk.item(values.get("decidedIn"))
+            values["decidedIn"], item_revision = self.desk.item(values.get("decidedIn"))
         except card.CardError as exc:
             return _refuse(f"Not recorded: {exc}. {retry}")
         except quipu.QuipuError as exc:
@@ -422,17 +418,19 @@ class Connector:
                                 client=self.client_factory(), env=self.provenance_env,
                                 source=f"camayoc:connector {tool}")
         except quipu.Unreachable as exc:
-            return memory.Outcome(3, [f"Not recorded: Quipu is unreachable ({exc}). Nothing was queued; "
-                                      "try again when it is back."])
+            return memory.Outcome(3, [f"UNKNOWN whether the proposal was stored: Quipu is unreachable ({exc}). "
+                                      "Nothing was queued and there is no card. When Quipu is back, look for the "
+                                      "decision with recall_decision before you send it again."])
         iri = (out.data or {}).get("iri")
         if out.code == 2 or iri is None or arguments.get("dry_run"):
             return out
         try:
-            state = self.desk.publish(iri, self.provenance_env)
+            state = self.desk.hand_over(iri, values["decidedIn"], item_revision)
         except (card.CardError, quipu.QuipuError) as exc:
-            return memory.Outcome(1, [f"Proposed and unsigned: {iri}. Its card is NOT confirmed on the Brief: "
-                                      f"{exc}. Send the same decision again to retry the card."],
-                                  {"iri": iri, "status": "proposed", "signed": False, "card": None})
+            return memory.Outcome(3, [f"Proposed and unsigned: {iri}. UNKNOWN whether its card is on the Brief: "
+                                      f"{exc}. The handoff may still arrive. Call decision_status with this IRI "
+                                      "first. Send the same decision again only if it still shows no card."],
+                                  {"iri": iri, "status": "unknown", "signed": False, "card": None})
         told = {"proposed": "Proposed and unsigned. Its card is on the Brief; it is a ruling only after the "
                             "operator approves it there.",
                 "approved": "Already approved with a verified signature.",

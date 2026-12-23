@@ -29,6 +29,7 @@ from unittest.mock import patch
 import test_connector_core as core
 from camayoc_cli import memory, planes, quipu
 from quipu_bin_guard import QUIPU_MEMORY_SERVER, requires_quipu_memory_server
+from scratch_curator import ScratchCurator, publication
 from test_cy_cli import TEST_SHAPES
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -71,7 +72,7 @@ class RikuyFormat(unittest.TestCase):
                                          action=action, option=option, comment=comment)
             self.assertEqual(RIKUY["proposals"][name], card._dumps(built), name)
 
-    def test_publication_keeps_every_guard_of_rikuys_curator(self):
+    def test_the_scratch_curator_keeps_every_guard_of_rikuys_curator(self):
         request = RIKUY["request"]
         previous = {**request, "revision": 1, "itemRevision": 6}
 
@@ -80,8 +81,8 @@ class RikuyFormat(unittest.TestCase):
             return sorted(re.findall(r"(?:<[^>]*>|\?v) (?:<[^>]*>|\?v) (?:\"(?:[^\"\\]|\\.)*\"(?:\^\^<[^>]*>)?|<[^>]*>|\?v)"
                                      r"|FILTER NOT EXISTS|sameTerm|GRAPH <[^>]*>", text))
 
-        self.assertEqual(clauses(RIKUY["first"]), clauses(card.publication(B, previous, None)))
-        self.assertEqual(clauses(RIKUY["next"]), clauses(card.publication(B, request, previous)))
+        self.assertEqual(clauses(RIKUY["first"]), clauses(publication(B, previous, None)))
+        self.assertEqual(clauses(RIKUY["next"]), clauses(publication(B, request, previous)))
 
     def test_the_request_id_covers_every_field(self):
         before = card.request_id(RIKUY["iri"], RIKUY["fields"])
@@ -94,7 +95,7 @@ class RikuyFormat(unittest.TestCase):
 class Configuration(unittest.TestCase):
     def test_bad_card_files_refuse_to_start(self):
         good = {"boundary": B, "operators": {"Operator": {**WHO, "audience": "x"}}}
-        bad = [{}, {**good, "extra": 1}, {**good, "operators": {}}, {**good, "lifetimeSeconds": 60},
+        bad = [{}, {**good, "extra": 1}, {**good, "operators": {}},
                {**good, "boundary": {**B, "answerGraph": B["requestGraph"]}},
                {**good, "operators": {"Operator": {"signer": "x"}}}]
         env = {"CONNECTOR_RESOURCE": core.RESOURCE, "CONNECTOR_ISSUER": core.ISSUER,
@@ -115,7 +116,7 @@ class WithoutCards(core.ConnectorCase):
     def test_a_decision_is_refused_when_nobody_could_sign_it(self):
         result = self.call("record_decision", DECISION)
         self.assertTrue(result["isError"])
-        self.assertIn("nobody could approve", result["content"][0]["text"])
+        self.assertIn("Unavailable: nothing was recorded", result["content"][0]["text"])
         self.assertEqual([], core.Quipu.calls)
 
     def test_a_directive_without_the_operators_words_is_refused(self):
@@ -141,6 +142,13 @@ class NoSecondSigningPath(unittest.TestCase):
             source = (ROOT / "connector/core" / name).read_text(encoding="utf-8")
             requested |= set(re.findall(r'"(/(?:attest|deck)[^"]*)"', source))
         self.assertEqual({"/attest/receipt"}, requested)
+
+    def test_the_connector_has_no_way_to_publish(self):
+        for name in ("server.py", "card.py"):
+            source = (ROOT / "connector/core" / name).read_text(encoding="utf-8")
+            for word in ("/update", "INSERT", "CARD_TOKEN", "scratch_curator"):
+                self.assertNotIn(word, source, name)
+        self.assertNotIn("urllib", (ROOT / "connector/core/card.py").read_text(encoding="utf-8"))
 
 
 @requires_quipu_memory_server
@@ -236,16 +244,22 @@ class LiveStore(unittest.TestCase):
         self.addCleanup(env.stop)
         for name in ("CAMAYOC_NOW", "CAMAYOC_GRAPH_ROUTES", "CAMAYOC_INSTANCE_BASE"):
             os.environ.pop(name, None)
-        config = front.Config(
-            resource=core.RESOURCE, issuer=core.ISSUER,
-            introspection_url=f"http://127.0.0.1:{self.issuer.server_address[1]}/introspect",
-            subjects={"op-1": "Operator"}, read_graphs=list(core.ALLOWED), port=0,
-            cards=card.CardConfig(B, {"Operator": self.who}))
-        self.front = front.build(config)
-        self.addCleanup(self.front.server_close)
-        self.addCleanup(self.front.shutdown)
-        threading.Thread(target=self.front.serve_forever, daemon=True).start()
-        self.url = f"http://127.0.0.1:{self.front.server_address[1]}"
+        cards = card.CardConfig(B, {"Operator": self.who})
+        self.curator = ScratchCurator(self.base, cards, quipu.Client)
+        self.serve(front.Config(
+            resource=core.RESOURCE, issuer=core.ISSUER, introspection_url=self.introspection(),
+            subjects={"op-1": "Operator"}, read_graphs=list(core.ALLOWED), port=0, cards=cards),
+            curator=self.curator)
+
+    def introspection(self):
+        return f"http://127.0.0.1:{self.issuer.server_address[1]}/introspect"
+
+    def serve(self, config, **kwargs):
+        server = front.build(config, **kwargs)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{server.server_address[1]}"
 
     post = core.ConnectorCase.post
     call = core.ConnectorCase.call
@@ -494,26 +508,87 @@ class LiveStore(unittest.TestCase):
         self.propose()
         self.assertNotEqual(before, self.api("/watermark"))
 
-    def test_a_lost_card_is_reported_and_the_same_call_repairs_it(self):
+    def test_an_ordinary_connector_refuses_before_anything_is_sent(self):
+        """Every setting an operator could have, an old writer credential included, and no curator."""
+        iri = self.propose()["iri"]
+        settings, credential = Path(self.temp.name, "card.json"), Path(self.temp.name, "card-token")
+        settings.write_text(json.dumps({"boundary": B, "operators": {"Operator": self.who}}))
+        credential.write_text("an-old-writer-credential\n")
+        env = {"CONNECTOR_RESOURCE": core.RESOURCE, "CONNECTOR_ISSUER": core.ISSUER,
+               "CONNECTOR_INTROSPECTION_URL": self.introspection(), "CONNECTOR_SUBJECTS": "op-1=Operator",
+               "CONNECTOR_READ_GRAPHS": core.ALLOWED[0], "CONNECTOR_PORT": "0"}
+        stale = {**env, "CONNECTOR_CARD_FILE": str(settings), "CONNECTOR_CARD_TOKEN_FILE": str(credential)}
+        sent, real = [], urllib.request.urlopen
+
+        def record(request, *args, **kwargs):
+            url = request if isinstance(request, str) else request.full_url
+            if url.startswith(self.base):
+                sent.append(url)
+            return real(request, *args, **kwargs)
+
+        for name, environment in (("no card settings", env), ("stale card settings", stale)):
+            for dry_run in (False, True):
+                with self.subTest(name, dry_run=dry_run):
+                    self.serve(front.Config.from_env(environment))
+                    before = self.api("/watermark")
+                    with patch.object(urllib.request, "urlopen", record):
+                        result = self.call("record_decision", {
+                            **DECISION, "chose": "Something new", "about": self.about, "decidedIn": self.item,
+                            "dry_run": dry_run})
+                    self.assertTrue(result["isError"])
+                    self.assertIn("Unavailable: nothing was recorded", result["content"][0]["text"])
+                    self.assertEqual([], sent)
+                    self.assertEqual(before, self.api("/watermark"))
+        self.assertEqual(1, len(self.cards()))
+        # The settings are still good for reading, which also shows that `record` sees requests.
+        with patch.object(urllib.request, "urlopen", record):
+            self.assertEqual("proposed", self.status(iri)["status"])
+        self.assertTrue(sent)
+
+    def test_the_curator_gets_the_decision_its_request_id_and_the_item_revision(self):
+        out = self.propose()
+        fields, _ = self.curator.desk.decision(out["iri"])
+        self.assertEqual([{"decision": out["iri"], "request": card.request_id(out["iri"], fields),
+                           "seed": B["itemPrefix"] + self.item, "itemRevision": 3}], self.curator.handoffs)
+        self.assertEqual((out["card"], 3), (self.cards()[0]["id"], self.cards()[0]["itemRevision"]))
+
+    def test_an_item_that_changes_during_the_handoff_gets_no_card(self):
+        real = memory.record
+
+        def change_item(*args, **kwargs):
+            out = real(*args, **kwargs)
+            self.set_item(4)
+            return out
+
+        with patch.object(memory, "record", change_item):
+            result = self.call("record_decision", {**DECISION, "about": self.about, "decidedIn": self.item})
+        self.assertTrue(result["isError"])
+        self.assertEqual(3, self.curator.handoffs[0]["itemRevision"])
+        self.assertEqual([], self.cards())
+
+    def test_a_lost_handoff_is_unknown_and_asks_for_a_check_first(self):
         args = {**DECISION, "about": self.about, "decidedIn": self.item}
-        with patch.object(card.CardDesk, "_send", side_effect=OSError("lost")):
+        with patch.object(ScratchCurator, "send", side_effect=OSError("lost")):
             result = self.call("record_decision", args)
         self.assertTrue(result["isError"])
-        self.assertIn("NOT confirmed", result["content"][0]["text"])
+        text = result["content"][0]["text"]
+        self.assertIn("UNKNOWN whether its card is on the Brief", text)
+        self.assertLess(text.index("Call decision_status"), text.index("Send the same decision again only if"))
         iri = result["structuredContent"]["iri"]
-        self.assertEqual("proposed", self.status(iri)["status"])
+        self.assertEqual("unknown", result["structuredContent"]["status"])
+        self.assertIsNone(self.status(iri)["card"])
         repaired = self.propose()
         self.assertEqual((iri, True), (repaired["iri"], repaired["published"]))
         self.assertEqual(1, len(self.cards()))
 
     def test_a_lost_reply_after_the_card_landed_is_a_success(self):
-        real = card.CardDesk._send
+        real = ScratchCurator.send
 
-        def lose_reply(desk, update, env):
-            real(desk, update, env)
+        def lose_reply(curator, update):
+            real(curator, update)
             raise TimeoutError()
 
-        with patch.object(card.CardDesk, "_send", lose_reply):
+        with patch.object(ScratchCurator, "send", lose_reply):
             self.assertTrue(self.propose()["published"])
 
     def test_a_moved_item_gets_a_fresh_card(self):

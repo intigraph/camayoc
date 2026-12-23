@@ -40,41 +40,49 @@ a chat app's custom connector. It needs only the standard library and
 | Tool | What is stored | Signature |
 |---|---|---|
 | `record_directive` | The rule, plus the operator's own words, unchanged, in `verbatim`. Declared. | None needed, no card |
-| `record_decision` | A proposal, in the inferred plane, marked `proposed` | A card on the operator's Brief |
+| `record_decision` | Nothing in this version. With a curator: a proposal, marked `proposed` | A card on the operator's Brief |
 | `decision_status` | Nothing. It reads the signed receipt | - |
 
 **Directives.** `verbatim` is required. The server can't tell what the operator
 typed from what the model wrote, so the evidence is that field and the app's
 own approval prompt.
 
-**Decisions.** A decision is only a proposal until the operator approves it:
+**Decisions are unavailable in this version.** Only the curator that owns the
+Brief may publish a card, and there is no supported way yet to hand it a
+decision. So `record_decision` is refused before anything is read or written.
+No setting changes that, and the connector must not get a credential for the
+request graph.
+
+The rest of the flow is built and tested against scratch stores:
 
 1. `record_decision` stores the proposal under a key of its own, so it never
-   replaces an earlier ruling. `recall_decision` shows it as `PROPOSED`.
-2. The connector publishes a standard
+   replaces an earlier ruling. `recall_decision` shows it as `PROPOSED`. The
+   call needs the open board item in `decidedIn`. If that item is missing,
+   closed or can't be verified, the call is refused, nothing is written and the
+   message says how to retry. The connector never creates an item.
+2. The connector hands the curator the proposal's IRI, its request ID and the
+   exact revision of the board item. The request ID is a hash of the stored
+   decision. The curator checks that binding itself and publishes a standard
    [Rikuy request](https://github.com/intigraph/rikuy/blob/main/docs/deck/contract.md)
-   with the full text and the options Approve and Reject. The card is bound to
-   the open board item named in `decidedIn`. If that item is missing, closed or
-   can't be verified, the call is refused, nothing is written and the message
-   says how to retry. The connector never creates an item. Without a card
-   configuration every decision is refused.
-3. The operator taps the card. The card, not the connector, calls Quipu's
+   with the full text and the options Approve and Reject.
+3. The connector reads the card back. It must match the stored decision and
+   that item revision. If it doesn't, the result is `UNKNOWN`, and the message
+   asks for `decision_status` before another try.
+4. The operator taps the card. The card, not the connector, calls Quipu's
    `/attest/challenge` and `/attest/commit` with their passkey.
-4. `decision_status` answers `proposed`, `deferred`, `rejected` or `approved`.
+5. `decision_status` answers `proposed`, `deferred`, `rejected` or `approved`.
 
-The connector never signs and never stores "signed" as a value. For each answer
-it reads `/attest/receipt` and compares the signed content with the one proposal
-this card allows. The request ID is a hash of the stored decision, so a decision
-edited after the tap no longer reads as approved. Evidence that is missing,
-partial or contradictory is an error that says `UNKNOWN`.
-
-If the card can't be confirmed, the result is an error and the decision stays
-proposed. Sending the same decision again retries only the card.
+The connector never signs, never publishes and never stores "signed" as a value.
+For each answer it reads `/attest/receipt` and compares the signed content with
+the one proposal this card allows. A decision edited after the tap has another
+request ID and no longer reads as approved. Evidence that is missing, partial or
+contradictory is an error that says `UNKNOWN`.
 
 ### Card configuration
 
-`CONNECTOR_CARD_FILE` names a JSON file. `boundary` and each operator use the
-exact fields of the Rikuy deployment that shows the cards:
+`CONNECTOR_CARD_FILE` names a JSON file that `decision_status` needs to find cards
+and check signatures. It does not enable `record_decision`. `boundary` and each
+operator use the exact fields of the Rikuy deployment that shows the cards:
 
 ```json
 {
@@ -95,13 +103,9 @@ exact fields of the Rikuy deployment that shows the cards:
       "rpId": "cards.example.org",
       "actor": "<enrolled actor>"
     }
-  },
-  "lifetimeSeconds": 604800
+  }
 }
 ```
-
-`CONNECTOR_CARD_TOKEN_FILE` names a separate credential for the card. Limit it
-to the request graph.
 
 ### W3C Verifiable Credentials
 
@@ -116,6 +120,7 @@ receipt from Quipu's attest routes is the only proof of approval here.
 
 ## Not in this slice
 
+- The curator handoff. Until it exists, `record_decision` stays unavailable.
 - Withdrawing a card. When a newer proposal replaces an unsigned one, both cards
   stay up until they expire. `decision_status` says which one was replaced.
 - Moving an approved decision into the declared plane. Readers that look only

@@ -1,11 +1,19 @@
 """Decision cards: how a proposed decision gets the operator's signature.
 
-The connector never signs. It publishes a proposed decision as a standard Rikuy
-request (https://github.com/intigraph/rikuy, docs/deck/contract.md), which the
-operator's Brief shows as a card. The operator's passkey tap goes from the card
-to Quipu's ``/attest/challenge`` and ``/attest/commit``. This module calls
-neither route. It only reads ``/attest/receipt`` to tell whether a decision is
-signed, and never stores "signed" as a flag that a writer could set.
+The connector neither signs nor publishes. A decision becomes a card only through
+the designated curator, the one publisher of Rikuy requests
+(https://github.com/intigraph/rikuy, docs/deck/contract.md). The connector hands
+the curator three things: the proposed decision, its content-bound request ID and
+the exact revision of the open board item. The curator validates that binding
+itself and publishes under its own custody. Then the connector reads the card back.
+
+There is no curator handoff in this version, and no setting adds one. So an
+ordinary connector refuses every decision before it writes anything.
+
+The operator's passkey tap goes from the card to Quipu's ``/attest/challenge`` and
+``/attest/commit``. This module calls neither route. It only reads
+``/attest/receipt`` to tell whether a decision is signed, and never stores
+"signed" as a flag that a writer could set.
 
 What ties a signature to a decision: the request ID is a hash of the decision's
 IRI and every stored field. The signed proposal names that request ID, so a
@@ -15,10 +23,10 @@ Configuration is one JSON file (``CONNECTOR_CARD_FILE``)::
 
   {"boundary": {"requestGraph", "answerGraph", "itemGraph", "itemPrefix",
                 "revisionPredicate", "statusPredicate", "openStatus"},
-   "operators": {"<operator identity>": {"signer", "audience", "origin", "rpId", "actor"}},
-   "lifetimeSeconds": 604800}
+   "operators": {"<operator identity>": {"signer", "audience", "origin", "rpId", "actor"}}}
 
-``boundary`` and each operator have the exact fields of the Rikuy deployment that
+It is only for reading: which graphs hold cards and answers, and whose signature
+counts. ``boundary`` and each operator have the exact fields of the Rikuy deployment that
 serves the cards.
 """
 from __future__ import annotations
@@ -27,9 +35,6 @@ import hashlib
 import json
 import re
 import time
-import urllib.error
-import urllib.parse
-import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -45,10 +50,6 @@ MAX_TITLE = 4096
 MAX_MANIFEST = 16384
 MAX_INT = 2 ** 53 - 1
 MAX_ANSWERS = 20
-#: Republish a card this long before its deadline: Quipu's signing challenge
-#: lives up to five minutes and must end before the card does.
-MARGIN_SECONDS = 900
-LIFETIME_SECONDS = 7 * 86400
 BOUNDARY = ("requestGraph", "answerGraph", "itemGraph", "itemPrefix",
             "revisionPredicate", "statusPredicate", "openStatus")
 OPERATOR = ("signer", "audience", "origin", "rpId", "actor")
@@ -85,7 +86,6 @@ def _int(value) -> bool:
 class CardConfig:
     boundary: dict
     operators: dict
-    lifetime: int = LIFETIME_SECONDS
 
     def __post_init__(self):
         b = self.boundary
@@ -101,8 +101,6 @@ class CardConfig:
             if not isinstance(who, dict) or set(who) != set(OPERATOR) or \
                     any(not isinstance(v, str) or not v for v in who.values()):
                 raise ValueError(f"each card operator needs exactly: {', '.join(OPERATOR)}")
-        if not _int(self.lifetime) or self.lifetime <= MARGIN_SECONDS:
-            raise ValueError(f"lifetimeSeconds must be over {MARGIN_SECONDS}")
 
     @classmethod
     def load(cls, path) -> "CardConfig":
@@ -110,10 +108,9 @@ class CardConfig:
             data = json.loads(Path(path).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             raise ValueError("the card configuration file is missing or not JSON") from None
-        if not isinstance(data, dict) or not {"boundary", "operators"} <= set(data) <= \
-                {"boundary", "operators", "lifetimeSeconds"}:
-            raise ValueError("the card configuration needs boundary and operators, and may set lifetimeSeconds")
-        return cls(data["boundary"], data["operators"], data.get("lifetimeSeconds", LIFETIME_SECONDS))
+        if not isinstance(data, dict) or set(data) != {"boundary", "operators"}:
+            raise ValueError("the card configuration needs exactly boundary and operators")
+        return cls(data["boundary"], data["operators"])
 
 
 # ---- the request and the answer it admits -------------------------------------------
@@ -178,49 +175,17 @@ def answer_proposal(request: dict, boundary: dict, signer: str, *, operation_id:
         expect(boundary["answerGraph"], op, RDF_TYPE, None)]}
 
 
-def publication(boundary: dict, request: dict, previous: dict | None) -> str:
-    """One conditional update, the same guards as Rikuy's curator ``publicationPlan``.
-
-    It writes only the request graph, and only when the item is still open at the
-    revision the card shows and the request is still at the revision we read.
-    """
-    def term(iri):
-        return memory.iri_ref(iri)
-
-    def number(n):
-        return f'"{n}"^^<{XSD_INTEGER}>'
-
-    def only(s, p, o, var):
-        return (f"{term(s)} {term(p)} {o} . FILTER NOT EXISTS {{ {term(s)} {term(p)} ?{var} . "
-                f"FILTER (!sameTerm(?{var}, {o})) }}")
-
-    graph, head = term(boundary["requestGraph"]), NS + "currentRevision"
-    manifest = NS + "requestManifest"
-    removed = f"{term(previous['id'])} {term(head)} {number(previous['revision'])} ." if previous else ""
-    if previous:
-        guard = (f"GRAPH {graph} {{ {only(request['id'], head, number(previous['revision']), 'otherHead')} "
-                 f"{only(revision_iri(previous), manifest, _dumps(_dumps(previous)), 'otherManifest')} }}")
-    else:
-        guard = f"FILTER NOT EXISTS {{ GRAPH {graph} {{ {term(request['id'])} {term(head)} ?head . }} }}"
-    status = only(request["seed"], boundary["statusPredicate"], term(boundary["openStatus"]), "otherStatus")
-    revision = only(request["seed"], boundary["revisionPredicate"], number(request["itemRevision"]), "otherRevision")
-    return f"""DELETE {{ GRAPH {graph} {{ {removed} }} }}
-INSERT {{ GRAPH {graph} {{ {term(request['id'])} {term(head)} {number(request['revision'])} .
-  {term(revision_iri(request))} {term(manifest)} {_dumps(_dumps(request))} . }} }}
-WHERE {{
-  GRAPH {term(boundary['itemGraph'])} {{ {revision} {status} }}
-  {guard}
-  FILTER NOT EXISTS {{ GRAPH {graph} {{ {term(revision_iri(request))} ?occupiedPredicate ?occupiedValue . }} }}
-}}"""
-
-
 # ---- the desk -----------------------------------------------------------------------
 
 class CardDesk:
-    """Publishes cards for proposed decisions and reads whether they were signed."""
+    """Hands proposed decisions to the curator and reads whether they were signed.
 
-    def __init__(self, config: CardConfig, client_factory, *, token: str | None = None, clock=time.time):
-        self.config, self.client_factory, self.token, self.clock = config, client_factory, token, clock
+    ``curator`` takes one handoff: ``{"decision", "request", "seed", "itemRevision"}``.
+    Its return value is not evidence. Only the card in the request graph is.
+    """
+
+    def __init__(self, config: CardConfig, client_factory, *, curator=None, clock=time.time):
+        self.config, self.client_factory, self.curator, self.clock = config, client_factory, curator, clock
 
     # -- reads ------------------------------------------------------------------------
 
@@ -359,47 +324,29 @@ class CardDesk:
         out = self._settled(request, who) if request else {"status": "proposed", "signed": False}
         return {"iri": iri, **out, "card": request["id"] if request else None, "superseded": replaced}
 
-    # -- the one write ----------------------------------------------------------------
+    # -- the handoff ------------------------------------------------------------------
 
-    def _send(self, update: str, env) -> None:
-        body = urllib.parse.urlencode({"update": update, "actor": memory.agent_name(env),
-                                       "source": "camayoc:connector decision card"}).encode()
-        headers = {"Content-Type": "application/x-www-form-urlencoded", "X-Quipu-Client": "camayoc-cy",
-                   **quipu.provenance_headers(env)}
-        token = self.token or quipu.token()
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
-        req = urllib.request.Request(quipu.server() + "/update", data=body, headers=headers, method="POST")
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            resp.read()
-
-    def publish(self, iri: str, env=None) -> dict:
-        """Put the decision on the Brief. Safe to repeat: an open card is left alone."""
+    def hand_over(self, iri: str, seed: str, item_revision: int) -> dict:
+        """Ask the curator for a card, then accept only the card that is really there."""
         fields, _ = self.decision(iri)
         who = self.operator(fields["by"][0])
-        seed, item_revision = self.item(fields["decidedIn"][0])
         if seed != fields["decidedIn"][0]:
             raise Unknown("the stored decision names its board item differently")
-        previous, now = self._head(iri, fields), int(self.clock())
-        if previous:
-            state = self._settled(previous, who)
-            if state["status"] in ("approved", "rejected"):
-                return {**state, "card": previous["id"], "published": False}
-            if state["status"] == "proposed" and previous["itemRevision"] == item_revision and \
-                    previous["expiresAt"] > now + MARGIN_SECONDS:
-                return {**state, "card": previous["id"], "published": False}
-        request = build_request(iri, fields, revision=previous["revision"] + 1 if previous else 1,
-                                item_revision=item_revision, expires_at=now + self.config.lifetime)
-        if len(request["title"].encode()) > MAX_TITLE or len(_dumps(request).encode()) > MAX_MANIFEST:
-            raise CardError("the decision is too long to show in full on a card")
-        # One send, no retry. The read-back decides, whatever the reply said.
+        previous = self._head(iri, fields)
+        state = self._settled(previous, who) if previous else {"status": "proposed", "signed": False}
+        if state["status"] in ("approved", "rejected"):
+            return {**state, "card": previous["id"], "published": False}
         try:
-            self._send(publication(self.config.boundary, request, previous), env)
-        except (OSError, ValueError):
+            self.curator({"decision": iri, "request": request_id(iri, fields), "seed": seed,
+                          "itemRevision": item_revision})
+        except Exception:  # The request may have arrived. Whatever went wrong, only the read below counts.
             pass
-        if self._head(iri, fields) != request:
-            raise Unknown("the card was not confirmed on the Brief")
-        return {"status": "proposed", "signed": False, "card": request["id"], "published": True}
+        card = self._head(iri, fields)
+        fresh = card is not None and card != previous
+        if card is None or card["itemRevision"] != item_revision or card["expiresAt"] <= int(self.clock()) \
+                or (state["status"] == "deferred" and not fresh):
+            raise Unknown("no card for this decision and item revision was found after the handoff")
+        return {"status": "proposed", "signed": False, "card": card["id"], "published": fresh}
 
 
 def check_text(arguments: dict) -> str | None:
