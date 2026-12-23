@@ -37,6 +37,7 @@
 - [Jev: typed decisions](design/jev-typed-decisions.md)
 - [Packs and one front door](design/packs.md)
 - [Commands in the graph](design/commands-in-the-graph.md)
+- [Python as a command body](design/python-command-bodies.md)
 - [Agent-memory entities](design/agent-memory-entities.md)
 - [Agent-memory contract review and stages](design/agent-memory-contract-review.md)
 - [The camayoc / yupana thesis boundary](design/thesis-boundary.md)
