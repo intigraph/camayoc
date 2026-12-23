@@ -45,15 +45,25 @@ class AptDispatch(unittest.TestCase):
         )
         self.assertEqual(result.stderr.count("called"), int(bool(token)))
         self.assertNotIn("test-only", result.stdout + result.stderr)
-        return result.returncode
+        return result
 
-    def test_requires_acknowledgement(self):
-        self.assertEqual(self.dispatch(), 0)
-        self.assertNotEqual(self.dispatch(token=""), 0)
-        self.assertNotEqual(self.dispatch(rc=28), 0)
+    def test_unset_token_warns_and_passes(self):
+        result = self.dispatch(token="")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("::warning::APT_DISPATCH_TOKEN is unset.", result.stdout)
+        self.assertNotIn("::error::", result.stdout)
+        self.assertNotIn("Notified", result.stdout)
+
+    def test_set_token_requires_acknowledgement(self):
+        result = self.dispatch()
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("Notified scbrown/apt", result.stdout)
+        self.assertNotEqual(self.dispatch(rc=28).returncode, 0)
         for status in ("200", "302", "403", "500"):
             with self.subTest(status=status):
-                self.assertNotEqual(self.dispatch(status), 0)
+                result = self.dispatch(status)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"::error::scbrown/apt dispatch returned HTTP {status}", result.stdout)
 
 
 if __name__ == "__main__":
