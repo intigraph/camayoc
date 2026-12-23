@@ -201,7 +201,7 @@ class InitStoreTests(unittest.TestCase):
                 code, out, err = run_cy('topic', 'add', 'test-topic', env=env)
                 self.assertEqual(0, code, out + err)
                 code, out, err = run_cy('record', 'decision', '--by', 'person-test', '--about', 'agent-test',
-                    '--topic', 'test-topic', '--chose', 'Use working memory.', env=env)
+                    '--door', 'two-way', '--topic', 'test-topic', '--chose', 'Use working memory.', env=env)
                 self.assertEqual(0, code, out + err)
                 self.assertNotIn('queued', out)
                 code, out, err = run_cy('recall', 'decision', '--topic', 'test-topic', env=env)
