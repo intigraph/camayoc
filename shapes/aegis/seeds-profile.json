@@ -1,21 +1,21 @@
 {
-  "repository": "scbrown/seeds",
-  "commit": "8d5d10b9acde55cf1709d972297b07b9c78ccc4a",
+  "repository": "intigraph/seeds",
+  "commit": "fab5d0c2a3ac391d2a79c84fe48b653af2fe59df",
   "profiles": [
     {
       "path": "shapes/seeds.shapes.ttl",
-      "role": "full-profile",
-      "sha256": "41f6a57991e75db097a111bd44aee25a0f27eadcca112d02edea4b51a1b2adcd"
+      "role": "full-profile"
     },
     {
       "path": "shapes/quipu-gate.shapes.ttl",
-      "role": "server-admission",
-      "sha256": "8804820a3fd5b8d59e81e0c875eeb4805b016e7e751229554bf428152a8dda1d"
+      "role": "server-admission"
     }
   ],
   "canonical_type": "https://schema.org/Action",
   "calendar_type": "http://www.w3.org/2002/12/cal/ical#Vtodo",
   "calendar_relation": "http://www.w3.org/2004/02/skos/core#exactMatch",
   "vendored": false,
-  "automatic_load": false
+  "automatic_load": false,
+  "raw_url_template": "https://raw.githubusercontent.com/{repository}/{commit}/{path}",
+  "git_url_template": "https://github.com/{repository}.git"
 }

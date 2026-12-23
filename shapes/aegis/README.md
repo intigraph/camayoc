@@ -28,7 +28,7 @@ authority. This is source equivalence, not a
 claim that the new public targets already validate the production graph.
 
 Work items use **Seeds**, whose authoritative source is referenced by exact
-commit/path/hash in `seeds-profile.json`, not copied into this repository.
+commit and blob paths in `seeds-profile.json`, not copied into this repository.
 `schema:Action` is canonical. An iCalendar `Vtodo` is a separate node linked by
 `skos:exactMatch`; it is not an identical IRI. Historical Bead/WorkItem names are
 deprecated compatibility vocabulary. Camayoc's core WorkItem gate is retired;
@@ -54,11 +54,47 @@ part of this source change.
 ## Existing CI entrypoint
 
 The existing just test job executes profile-source and domain-pack controls.
-The profile helper resolves the Seeds-owned bytes at the manifest's immutable
-commit and checks their SHA256 before use. CI uses that public read path; local
-checks may supply CAMAYOC_SEEDS_SOURCE with the same checked bytes. Missing,
-changed or unavailable source fails instead of selecting another version.
-No workflow change or additional credential is required.
+The profile helper requires Git. It fetches the exact Seeds commit into a
+temporary bare repository with object verification enabled. It computes
+SHA256 from each pinned blob and compares the separately supplied bytes
+before bootstrap contacts the server and again before profile submission.
+Only the full profile is submitted. The manifest supplies both provider URLs.
+
+For offline use, set `CAMAYOC_SEEDS_SOURCE` to a Seeds checkout containing
+both files and the pinned Git objects. For an exported directory, also set
+`CAMAYOC_SEEDS_GIT` to a local repository containing the commit. No local
+branch or working tree determines the expected bytes. Missing or changed
+source fails closed. Run `python scripts/seed_profile.py --check` to verify
+without installing anything.
+
+## Offline haul receipts
+
+With the review dependencies installed, put `scripts` on the Python path
+and call `seed_haul_receipt.receipt(graph, haul_id)` with an RDFLib graph
+from one complete Seeds board snapshot. Run the offline examples with
+`python -m unittest discover -s tests -p 'test_seed_haul_receipt.py'`.
+
+- The haul supplies its identifier, closed status, `seeds:haulState`,
+  `seeds:haulJob`, `seeds:haulStartedAt`, `schema:endTime` and the
+  handoff's `seeds:haulReason`. A completed haul has no reason.
+- Each `seeds:inHaul` link contributes one member. The matching
+  `seeds:haulSlot` tuple gives its one-based position, even when the
+  member has historical slots. The reader joins `seeds:haulActuals`
+  outcomes by identifier and returns them in slot order.
+- `remaining_ids` derives from every outcome other than `done`. It says
+  nothing about current member status, ownership or later work. The
+  snapshot cannot prove its own completeness or authenticate a job.
+  Optional token counts, elapsed seconds, PR URLs and forced-handoff
+  details are outside this projection. Missing measurements are unknown.
+
+Seeds owns write validation and permits omitted actuals. This reader raises
+`ValueError` when the evidence cannot establish a receipt, including absent
+actuals, ambiguous slots, mismatched membership or unfinished outcomes on a
+claimed completion. It never writes a second record. The full profile checks
+RDF fields. The smaller server admission gate stays separate and cannot
+prove receipt completeness. Only explicit bootstrap installs the full
+profile. Revert the source change to restore the previous pin and reader
+behavior. No store rollback is involved in an offline check.
 
 ## Build a lossless compatibility candidate
 

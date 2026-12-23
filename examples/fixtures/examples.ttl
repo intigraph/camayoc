@@ -1,4 +1,4 @@
-# Synthetic Seeds Action fixture; profile owned by scbrown/seeds.
+# Synthetic Seeds Action fixture; profile owned by intigraph/seeds.
 @prefix bobbin: <http://aegis.gastown.local/ontology/> .
 @prefix ex: <http://camayoc.test/examples/> .
 @prefix quechua: <https://scbrown.github.io/quechua/ns#> .
