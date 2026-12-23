@@ -399,3 +399,41 @@ No monetary columns are returned in v1. Any future priced extension must cite
 `catalogue_version` from the versioned price catalogue and preserve token facts
 and pricing assumptions separately. This contract stores neither totals nor a
 status judgment; both are computed at read time.
+
+### Per-item query performance
+
+Keep the exact attribution triple first in both branches. The main branch
+reads the selected records' properties together and groups by record and
+session. The breakdown shape permits at most one value per field. Guard each
+`MAX` with a count because Quipu can return zero for an empty aggregate.
+The coverage branch follows each anchor into its session, then groups by
+session and candidate request before checking attribution, type and time.
+A session with A anchors and R requests produces A × R pairs before grouping.
+Long shared sessions can therefore still be expensive.
+
+Offline wall times below include starting `quipu read` 0.19.28. The synthetic
+observed graph replicated the first request in the spend fixture with fresh
+record IRIs, 100 requests per complete session and 2,000 sessions. The large
+item occupied 50 sessions. The small item shared the next session with 80
+requests for another item. All other sessions had separate items. ROOT had
+no usage facts. Both time bounds were empty.
+
+| Query variant | 20 requests | 5,000 requests |
+| --- | ---: | ---: |
+| Previous template | stopped at 30.06 s | — |
+| Remove same-session coverage branch | 3.28 s | — |
+| Also remove source completeness checks | 3.30 s | — |
+| Also remove optional property and time block | 4.79 s | — |
+| Previous main branch with attribution first | 0.013 s | 7.83 s |
+| Revised template with coverage | 0.029 s | 2.24 s |
+
+With attribution first, counting the large item's records and sessions took
+0.084 s. Adding the seven optional fields and time logic took the count to
+6.68 s. Grouping the session candidates alone took 1.31 s. Times are individual
+local measurements and vary with load.
+
+RDFLib returned identical rows before and after for the multi-harness fixture,
+an unassigned request, an absent item, a missing token field and a lower time
+bound. Quipu 0.19.28 also agreed with its previous rows, but in that engine
+`BIND(EXISTS ...)` returned an unbound value even for a complete source.
+Both versions reported that fixture as partial there.
