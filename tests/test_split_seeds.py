@@ -214,7 +214,7 @@ class Readers(unittest.TestCase):
         from io import BytesIO
         from types import SimpleNamespace
         import sync_work_items as sync
-        import planes
+        planes = sync.planes
 
         state = self.path.with_suffix('.sqlite3')
         args = SimpleNamespace(state=state, initial_tx=7, actor='fixture', publish_status=False)
@@ -232,6 +232,7 @@ class Readers(unittest.TestCase):
             self.assertEqual(sync.native_main(args), 2)
             send.assert_not_called()
             requests = [call.args[0] for call in get.call_args_list]
+            self.assertTrue(requests, state.with_suffix('.receipt.json').read_text())
             self.assertTrue(requests[0].full_url.startswith(OWNER['endpoint']+'/changes?'))
             for request in requests:
                 self.assertTrue(request.full_url.startswith(OWNER['endpoint']+'/'))
