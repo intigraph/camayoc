@@ -1,7 +1,8 @@
-# Private local memory for Claude
+# Private local memory for Claude and Codex
 
-Camayoc gives Claude Desktop or Claude Code a private Quipu database for decisions
-and directives. Starting `cy mcp` creates the store, loads its vocabulary, shapes
+Camayoc gives Claude Desktop, Claude Code and Codex CLI a private Quipu database
+for decisions and directives.
+Starting `cy mcp` creates the store, loads its vocabulary, shapes
 and recall queries, and checks that incomplete decisions are refused. No separate
 `cy init`, account, phone authentication or hosted connector is needed.
 
@@ -99,16 +100,35 @@ See [Claude Code's MCP reference](https://code.claude.com/docs/en/mcp).
 Run one client per store at a time; give Desktop and Code different directories
 if both must stay connected concurrently.
 
+## Connect Codex CLI
+
+With `cy` and `quipu-server` on PATH and `QUIPU_SERVER` unset, run
+
+```sh
+codex mcp add camayoc -- cy mcp
+```
+
+Start a new Codex session and try the example below. The command registers a
+local stdio server. A public read-only connector URL cannot store your decisions.
+Use a separate store per concurrent client by adding
+`--data-dir /absolute/path` after `cy mcp`.
+
+On Linux with Codex app-server 0.177.3 and Camayoc 0.1.20, closing the app server
+left the local Quipu process and lock behind. If reconnecting fails, check
+[store ownership](#storage-and-configuration) before retrying. Never remove a
+lock while its server is running.
+
 ## Record and read back
 
-Ask Claude to call `record_decision` with these arguments:
+Ask your client to call `record_decision` with these arguments:
 
 ```json
 {
   "chose": "Keep negotiation notes in my private local store.",
   "by": "https://w3id.org/intigraph/local/person",
   "about": "https://w3id.org/intigraph/local/assistant",
-  "topic": "negotiation-notes"
+  "topic": "negotiation-notes",
+  "door": "two-way"
 }
 ```
 
