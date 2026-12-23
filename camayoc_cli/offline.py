@@ -20,6 +20,14 @@ class QueueError(ValueError):
     pass
 
 
+class RecordTooLarge(QueueError):
+    pass
+
+
+class QueueFull(QueueError):
+    pass
+
+
 def queue_path(env=None):
     env = os.environ if env is None else env
     root = Path(env.get('XDG_STATE_HOME') or Path.home() / '.local/state')
@@ -89,11 +97,11 @@ def enqueue(call, env=None, *, path=None):
     path = queue_path(env) if path is None else Path(path)
     raw = (json.dumps(call, sort_keys=True) + '\n').encode()
     if len(raw) > MAX_RECORD_BYTES:
-        raise QueueError('record exceeds local buffer capacity')
+        raise RecordTooLarge('record exceeds local buffer capacity')
     with locked(path):
         rows = _read(path)
         if path.exists() and path.stat().st_size + len(raw) > MAX_BYTES:
-            raise QueueError('local buffer is full')
+            raise QueueFull('local buffer is full')
         fd = _open(path, os.O_CREAT | os.O_WRONLY | os.O_APPEND)
         with os.fdopen(fd, 'wb') as stream:
             if os.name != 'nt':
