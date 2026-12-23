@@ -741,6 +741,17 @@ def run_candidate(event, raw, occurred_at, *, actor, repos, mapping, mapping_sha
         return None
 
 
+_DELIVERY_UUID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", re.IGNORECASE)
+MAX_REQUEUE_IDS = 500
+
+
+def _validate_requeue_ids(ids):
+    if (not 1 <= len(ids) <= MAX_REQUEUE_IDS
+            or any(not isinstance(i, str) or not _DELIVERY_UUID.fullmatch(i) for i in ids)
+            or len({i.lower() for i in ids}) != len(ids)):
+        raise ValueError(f"--ids requires 1..{MAX_REQUEUE_IDS} distinct delivery UUIDs")
+
+
 class Spool:
     """The one durable queue every transport feeds. Thread-safe by a lock."""
 
@@ -1037,41 +1048,57 @@ class Spool:
             self.conn.execute("UPDATE deliveries SET attempts=?, next_at=?, reason=? WHERE id=?",
                               (attempts + 1, next_at, reason[:500], delivery))
 
-    def requeue(self, reason_like: str, limit: int, *, apply: bool = False) -> dict:
-        """Preview or release one oldest-first batch of matching quarantines.
-
-        BEGIN IMMEDIATE serializes selection and update with other connections;
-        the spool lock also protects a shared connection from drain threads.
-        Receipt timestamps describe the selected batch; an empty batch uses null.
-        """
+    def requeue(self, reason_like: str, limit: int | None = None, *,
+                ids: list[str] | None = None, apply: bool = False) -> dict:
+        """Preview or release one exact set or oldest-first batch of quarantines."""
         if not reason_like.strip():
             raise ValueError("--reason-like must not be empty or whitespace")
-        if not 1 <= limit <= 5000:
-            raise ValueError("--limit must be between 1 and 5000")
+        if (ids is None) == (limit is None):
+            raise ValueError("provide exactly one of --limit or --ids")
         where = "state='quarantined' AND instr(reason, ?) > 0"
+        params = (reason_like,)
+        if ids is not None:
+            ids = list(ids)
+            _validate_requeue_ids(ids)
+            where += " AND id IN (" + ",".join("?" for _ in ids) + ")"
+            params = (reason_like, *ids)
+        elif not 1 <= limit <= 5000:
+            raise ValueError("--limit must be between 1 and 5000")
+
+        # Serialize the entire check and release against both shared and peer connections.
         with self.lock:
             self.conn.execute("BEGIN IMMEDIATE" if apply else "BEGIN")
             try:
-                matched = self.conn.execute(
-                    "SELECT COUNT(*) FROM deliveries WHERE " + where, (reason_like,)).fetchone()[0]
-                rows = self.conn.execute(
-                    "SELECT id, received_at FROM deliveries WHERE " + where +
-                    " ORDER BY received_at, id LIMIT ?", (reason_like, limit)).fetchall()
+                if ids is not None:
+                    rows = self.conn.execute("SELECT id FROM deliveries WHERE " + where, params).fetchall()
+                    if len(rows) != len(ids) or {row[0] for row in rows} != set(ids):
+                        raise ValueError("requested deliveries do not all match")
+                    matched = len(rows)
+                else:
+                    matched = self.conn.execute(
+                        "SELECT COUNT(*) FROM deliveries WHERE " + where, params).fetchone()[0]
+                    rows = self.conn.execute(
+                        "SELECT id, received_at FROM deliveries WHERE " + where +
+                        " ORDER BY received_at, id LIMIT ?", (*params, limit)).fetchall()
+                moved = 0
                 if apply:
-                    # There is no reason-history table; retain the original reason
-                    # until the drain records its next outcome.
-                    self.conn.executemany(
-                        "UPDATE deliveries SET state='pending', attempts=0, next_at=0 WHERE id=?",
-                        [(row[0],) for row in rows])
-                moved = len(rows) if apply else 0
+                    # Retain the reason until the drain records its next outcome.
+                    moved = self.conn.executemany(
+                        "UPDATE deliveries SET state='pending', attempts=0, next_at=0 "
+                        "WHERE id=? AND state='quarantined' AND instr(reason, ?) > 0",
+                        [(row[0], reason_like) for row in rows]).rowcount
+                    if moved != len(rows):
+                        raise ValueError("incomplete requeue")
                 result = dict(matched=matched, selected=len(rows), moved=moved,
-                              remaining_matched=matched - moved,
-                              oldest=rows[0][1] if rows else None,
-                              newest=rows[-1][1] if rows else None)
+                              remaining_matched=matched - moved)
+                if ids is None:
+                    result.update(oldest=rows[0][1] if rows else None,
+                                  newest=rows[-1][1] if rows else None)
                 self.conn.execute("COMMIT")
                 return result
             except BaseException:
-                self.conn.execute("ROLLBACK")
+                if self.conn.in_transaction:
+                    self.conn.execute("ROLLBACK")
                 raise
 
     def counts(self) -> dict:
@@ -2400,7 +2427,16 @@ def _replay(directory: Path, *, actor: str, writer, spool: Spool) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    argv = sys.argv[1:] if argv is None else argv
+
+    class Parser(argparse.ArgumentParser):
+        def error(self, message):
+            # argparse can echo unrecognized arguments, including private selectors.
+            if argv[:1] == ["requeue"] and any(arg.split("=", 1)[0] == "--ids" for arg in argv):
+                message = "invalid requeue arguments"
+            super().error(message)
+
+    ap = Parser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     m = sub.add_parser("map", help="one payload -> /episode body")
     m.add_argument("event")
@@ -2469,7 +2505,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="preview or release matching quarantines in bounded batches")
     rq.add_argument("--spool", required=True)
     rq.add_argument("--reason-like", required=True, help="literal, case-sensitive reason substring")
-    rq.add_argument("--limit", type=int, required=True, help="oldest deliveries to select (1..5000)")
+    selection = rq.add_mutually_exclusive_group(required=True)
+    selection.add_argument("--ids", nargs="+", action="extend", metavar="UUID",
+                           help=f"exact delivery UUIDs (1..{MAX_REQUEUE_IDS})")
+    selection.add_argument("--limit", type=int, help="oldest deliveries to select (1..5000)")
     rq.add_argument("--spool-group-shared", action="store_true")
     mode = rq.add_mutually_exclusive_group()
     mode.add_argument("--apply", action="store_true", help="write the selected batch (default: preview)")
@@ -2478,13 +2517,21 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "requeue":
         if not args.reason_like.strip():
             ap.error("--reason-like must not be empty or whitespace")
-        if not 1 <= args.limit <= 5000:
+        if args.limit is not None and not 1 <= args.limit <= 5000:
             ap.error("--limit must be between 1 and 5000")
-        spool = Spool(args.spool, group_shared=args.spool_group_shared, read_only=not args.apply)
         try:
-            print(json.dumps(spool.requeue(args.reason_like, args.limit, apply=args.apply), sort_keys=True))
-        finally:
-            spool.conn.close()
+            if args.ids is not None:
+                _validate_requeue_ids(args.ids)
+            spool = Spool(args.spool, group_shared=args.spool_group_shared, read_only=not args.apply)
+            try:
+                receipt = spool.requeue(args.reason_like, args.limit, ids=args.ids, apply=args.apply)
+            finally:
+                spool.conn.close()
+        except (ValueError, sqlite3.Error, OSError):
+            if args.ids is None:
+                raise
+            ap.exit(1, "exact requeue refused\n")
+        print(json.dumps(receipt, sort_keys=True))
         return 0
     if hasattr(args, "batch_limit") and not 1 <= args.batch_limit <= MAX_PENDING:
         ap.error(f"--batch-limit must be between 1 and {MAX_PENDING}")
