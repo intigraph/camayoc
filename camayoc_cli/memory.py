@@ -17,7 +17,7 @@ from difflib import SequenceMatcher
 from dataclasses import dataclass, field
 
 from . import definitions, planes, quipu
-from .offline import queue_path, queue_length, enqueue
+from .offline import QueueError, QueueFull, RecordTooLarge, queue_path, queue_length, enqueue
 from .secret_rules import refusals as secret_refusals
 
 CREW = "crew"
@@ -619,17 +619,26 @@ def record_or_queue(entity_name: str, args: dict, *, supersede: str | None = Non
     problems.extend(secret_refusals({"supersede": supersede}) if supersede else [])
     if problems:
         return Outcome(2, problems + [example_line(entity)])
+    unreadable = 'Record not saved. The offline queue is unreadable. Please inspect it before retrying.'
     count = queue_length(env)
     if count is None:
-        return Outcome(3, ['Not recorded: offline queue is unreadable; inspect it before retrying.'])
+        return Outcome(3, [unreadable])
     if not count:
         try:
             return record(entity_name, args, supersede=supersede, flags=flags, env=env)
         except quipu.Unreachable:
             pass
     context = _queued_context(env)
-    n = enqueue({"entity": entity_name, "args": args, "supersede": supersede,
-                 "flags": flags or {}, "context": context}, env)
+    try:
+        n = enqueue({"entity": entity_name, "args": args, "supersede": supersede,
+                     "flags": flags or {}, "context": context}, env)
+    except RecordTooLarge:
+        return Outcome(3, ['Record not saved. It is too large for the offline queue. Please shorten it and retry.'])
+    except QueueFull:
+        return Outcome(3, ['Record not saved. The offline queue is full. Run `cy flush` once Quipu is back, then retry.'])
+    except QueueError:
+        # The queue can become unreadable between the length check and the locked append.
+        return Outcome(3, [unreadable])
     return Outcome(0, [f"queued {n}; run `cy flush` once quipu is back"],
                    {"status": "queued", "queued": n})
 
