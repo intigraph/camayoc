@@ -432,8 +432,9 @@ def build(shapes: dict[str, dict], sidecars: dict[str, dict]) -> tuple[dict, dic
         by_name = {f["name"]: f for f in fields}
         if entity == "decision":
             # The override flag supplies both the stored door and its reason.
-            by_name["door"]["required"] = False
-            by_name["door"]["enum"].remove("override")
+            door = by_name["door"]
+            door["required"] = False
+            door["enum"] = [value for value in door["enum"] if value != "override"]
         recalls = []
         for r in car.get("recall", []):
             template, params = recall_template(car, by_name, r)
