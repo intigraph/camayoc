@@ -92,6 +92,37 @@ class OfflineBufferTests(unittest.TestCase):
                 self.enqueue('new')
             self.assertEqual(raw, path.read_bytes())
 
+    def test_record_refuses_unreadable_queue_without_contacting_store(self):
+        self.enqueue('first')
+        path = memory.queue_path(self.env)
+        before = path.read_bytes() + b'{partial'
+        path.write_bytes(before)
+        with mock.patch.object(memory, 'record') as record:
+            out = memory.record_or_queue('handoff', {'agent': 'second', 'next': ['step']}, env=self.env)
+        record.assert_not_called()
+        self.assertEqual(3, out.code)
+        self.assertEqual(before, path.read_bytes())
+        self.assertIn('not saved', out.lines[0])
+        self.assertIn('unreadable', out.lines[0])
+        self.assertIn('inspect', out.lines[0])
+
+    def test_record_cli_reports_capacity_refusals_without_appending(self):
+        self.enqueue('first')
+        path = memory.queue_path(self.env)
+        before = path.read_bytes()
+        for bound, reason, action in (
+            ('MAX_BYTES', 'full', 'cy flush'),
+            ('MAX_RECORD_BYTES', 'too large', 'shorten'),
+        ):
+            with self.subTest(bound=bound), mock.patch.object(offline, bound, len(before)), \
+                 contextlib.redirect_stderr(io.StringIO()) as err:
+                code = cli.main(['record', 'handoff', '--agent', 'second', '--next', 'next step'])
+                self.assertEqual(3, code)
+                self.assertEqual(before, path.read_bytes())
+                self.assertIn('not saved', err.getvalue())
+                self.assertIn(reason, err.getvalue())
+                self.assertIn(action, err.getvalue())
+
     def test_symlink_queue_is_unknown_and_target_unchanged(self):
         path = memory.queue_path(self.env)
         path.parent.mkdir(parents=True)
