@@ -48,6 +48,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import seed_reads
 import planes  # noqa: E402
 from blocked_by import A, CLIENT, _local, item_iri, pattern, select  # noqa: E402
 
@@ -114,7 +115,7 @@ TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
 
 def _memory_rows(post, query):
     """Inferred memory metadata only; never widen the shared blocker reader."""
-    result = post("/query", {"query": query, "graph": planes.plane_for("inferred")})
+    result = seed_reads.select(post, query, planes.plane_for("inferred"))
     if not isinstance(result.get("rows"), list) or result.get("truncated"):
         raise ValueError("inferred memory query unproven")
     return result["rows"]

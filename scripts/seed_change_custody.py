@@ -10,6 +10,7 @@ import re
 import sqlite3
 from urllib.parse import unquote
 import seed_work_items as nw
+import seed_reads
 
 MAX_TRANSACTIONS=4
 MAX_RECORDS=4096
@@ -117,6 +118,7 @@ class Journal:
         # let a journal be reopened against a different deployment-selected peer,
         # which then verified the old pending items there and deleted them.
         if not isinstance(server,str) or not server.strip():raise CustodyUnknown('custody needs the receiving server identity')
+        self.route = seed_reads.owner(board.graph)
         self.board=board
         self.db=sqlite3.connect(path,isolation_level=None)
         self.db.execute('PRAGMA synchronous=FULL')
@@ -138,10 +140,23 @@ class Journal:
             if not row:
                 if initial_tx is None:raise CustodyUnknown('new custody needs an explicitly reviewed initial cursor')
                 self.db.execute('INSERT INTO authority VALUES(?,?,?,?)',(board.graph,board.prefix,integer(initial_tx),server))
+                if self.route:
+                    self._create_stream_source(seed_reads.identity(self.route))
+                    self.db.execute('CREATE TABLE split_owner(graph TEXT NOT NULL)')
+                    self.db.execute('INSERT INTO split_owner VALUES(?)', (board.graph,))
             elif len(row)!=1 or row[0][:2]!=(board.graph,board.prefix) or row[0][3]!=server:
                 raise CustodyUnknown('custody authority mismatch; no migration or reset')
             elif initial_tx is not None and integer(initial_tx)!=row[0][2]:
                 raise CustodyUnknown('existing cursor cannot be reset')
+            # Never reinterpret an older local cursor, even if it happens
+            # to have the same number as an owner checkpoint.
+            split = self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='split_owner'").fetchone()
+            if bool(split) != bool(self.route):
+                raise CustodyUnknown('different feed authority requires separate custody')
+            if self.route:
+                if self.db.execute('SELECT graph FROM split_owner').fetchall() != [(board.graph,)]:
+                    raise CustodyUnknown('split board mismatch')
+                self.verify_stream_source(seed_reads.identity(self.route))
             retired_schema=('CREATE TABLE IF NOT EXISTS retired_effect ('
                             'slot INTEGER PRIMARY KEY CHECK(slot>=1),id TEXT UNIQUE NOT NULL,'
                             'body TEXT NOT NULL,tx INTEGER NOT NULL,effect_tx INTEGER NOT NULL,'
@@ -195,14 +210,19 @@ class Journal:
             if exists:
                 self.verify_stream_source(identity)
             else:
-                self.db.execute('CREATE TABLE stream_source(store_id TEXT NOT NULL,log_epoch TEXT NOT NULL)')
-                self.db.execute('INSERT INTO stream_source VALUES(?,?)',(identity['store_id'],identity['log_epoch']))
+                self._create_stream_source(identity)
             self.db.execute('COMMIT')
         except Exception:self.db.execute('ROLLBACK');raise
+
+    def _create_stream_source(self, identity):
+        self.db.execute('CREATE TABLE stream_source(store_id TEXT NOT NULL,log_epoch TEXT NOT NULL)')
+        self.db.execute('INSERT INTO stream_source VALUES(?,?)',(identity['store_id'],identity['log_epoch']))
 
     def retain(self,page):
         self.db.execute('BEGIN IMMEDIATE')
         try:
+            if self.route:
+                seed_reads.verify_page(page, self.route, self.cursor)
             end,items=candidates(page,self.board,self.cursor)
             for item,tx in items.items():
                 self.db.execute('INSERT INTO pending(id,tx) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET tx=MAX(tx,excluded.tx)',(item,tx))

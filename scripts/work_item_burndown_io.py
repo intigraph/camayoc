@@ -9,6 +9,7 @@ import time
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+import seed_reads
 import planes
 import seed_work_items as n
 import work_item_burndown as b
@@ -34,6 +35,11 @@ class Transport:
     def __call__(self, path, body=None, *, method='POST'):
         # Resolve before HTTP; a missing credential is not an unauthenticated
         # production probe. It never enters argv, logs, or error text.
+        route = seed_reads.owner() if path.startswith('/changes?') else None
+        if route:
+            req = seed_reads.feed_request(route, self.server, path,
+                {'X-Quipu-Client': self.client, **planes.provenance_headers(self.client)})
+            return self._send(req, path, method)
         endpoint, reference = planes.quipu_auth.routing_module().destination(self.server, path, body)
         token = (planes.quipu_auth.routing_module().credential(reference)
                  if reference else planes.auth_token())
@@ -43,6 +49,9 @@ class Transport:
                    'Authorization': 'Bearer '+token, **planes.provenance_headers(self.client)}
         data = None if method == 'GET' else json.dumps(body).encode()
         req = Request(endpoint+path, data=data, headers=headers, method=method)
+        return self._send(req, path, method)
+
+    def _send(self, req, path, method):
         started = time.monotonic()
         try:
             with self.opener(req, timeout=4) as response:
@@ -105,6 +114,8 @@ def readback(post, journal):
     expected = json.loads(pending[1])
     query = b.readback_query(journal.scope, expected)
     response = post('/query', dict(query=query))
+    if journal.scope.route:
+        seed_reads.checked(response)
     rows = response.get('rows') if isinstance(response, dict) else None
     if not isinstance(rows, list) or response.get('truncated', False) is not False or len(rows) != len(expected) or response.get('count') != len(rows):
         raise b.Unknown('effect readback coverage differs')
@@ -137,7 +148,12 @@ def send_once(post, journal, body):
 def enroll(post, journal, *, cursor, observed_at):
     # Caller must first register+label the explicit operational window using
     # windows.ensure_window, and supply a reviewed committed source tx.
-    response = post('/query', dict(query=opening_query(journal.scope), tx=b.integer(cursor)))
+    pin = b.integer(cursor)
+    if journal.scope.route:
+        pin = dict(seed_reads.identity(journal.scope.route), local_tx=pin)
+    response = post('/query', dict(query=opening_query(journal.scope), tx=pin))
+    if journal.scope.route:
+        seed_reads.checked(response)
     records = opening_records(journal.scope, response)
     body = journal.enroll(cursor, records, observed_at)
     send_once(post, journal, body)

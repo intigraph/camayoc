@@ -11,6 +11,7 @@ import sqlite3
 import sys
 import time
 
+import seed_reads
 import planes
 import seed_change_custody as custody
 import seed_change_stream
@@ -52,7 +53,11 @@ def inputs(args):
         raw = file.read(4097)
     if len(raw) > 4096:
         raise custody.CustodyUnknown('stream identity exceeds budget')
-    return reader, json.loads(raw)
+    identity = json.loads(raw)
+    route = seed_reads.owner(reader.board.graph)
+    if route and identity != seed_reads.identity(route):
+        raise custody.CustodyUnknown('stream identity differs from configured owner')
+    return reader, identity
 
 
 def bind(args):
@@ -88,7 +93,7 @@ def run(args):
                         raise custody.CustodyUnknown('prior receipt clock unproved')
             headers = {'X-Quipu-Client': 'camayoc-ingress',
                        **planes.provenance_headers('camayoc-ingress')}
-            token = planes.auth_token()
+            token = None if journal.route else planes.auth_token()
             if token:
                 headers['Authorization'] = 'Bearer ' + token
             get = sync.server_get(planes.SERVER)
@@ -100,7 +105,8 @@ def run(args):
                 server_start = process_start()
             except Exception:
                 server_start = None  # Unproved: nothing is carried.
-            carried = carried_verification(previous, server_start, time.time())
+            # Receiving process uptime cannot attest to a separate owner.
+            carried = not journal.route and carried_verification(previous, server_start, time.time())
             stream = seed_change_stream.Subscription(planes.SERVER, reader.board.graph,
                                                     journal.cursor, identity, headers,
                                                     carried=carried)

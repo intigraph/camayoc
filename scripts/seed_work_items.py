@@ -8,6 +8,7 @@ sibling can supply a moved record. No tracker process or local fallback is used.
 from __future__ import annotations
 
 import datetime as dt
+import seed_reads
 import json
 import re
 from dataclasses import dataclass
@@ -192,6 +193,8 @@ class Reader:
                  f'FILTER NOT EXISTS {{ GRAPH <{self.board.graph}> {{ <{subject}> ?p ?o }} }} '
                  f'FILTER NOT EXISTS {{ GRAPH <{self.board.archive_graph}> {{ <{subject}> ?ap ?ao }} }} }}')
         response = self.post('/query', {'query': query})
+        if seed_reads.owner():
+            seed_reads.complete(response)
         if (not isinstance(response, dict) or response.get('truncated', False) is not False
                 or response.get('result') is not True):
             raise NativeUnknown('operations-log move control unproved')
@@ -229,6 +232,8 @@ class Reader:
             # may arrive as quechua:blockedOn or shapes:blockedOn. Request
             # full IRIs so namespace aliases cannot change native authority.
             response = self.post('/query', {'query':query, 'verbose':True})
+            if seed_reads.owner():
+                seed_reads.checked(response)
             if not isinstance(response, dict) or response.get('truncated') is not False:
                 raise NativeUnknown('native read is partial')
             rows = response.get('rows')
@@ -263,6 +268,8 @@ class Reader:
         query = (f'ASK {{ GRAPH <{self.board.archive_graph}> {{ <{subject}> ?p ?o }} '
                  f'FILTER NOT EXISTS {{ GRAPH <{self.board.graph}> {{ <{subject}> ?q ?v }} }} }}')
         response = self.post('/query', {'query': query})
+        if seed_reads.owner():
+            seed_reads.complete(response)
         return (isinstance(response, dict) and response.get('truncated', False) is False
                 and response.get('result') is True)
 

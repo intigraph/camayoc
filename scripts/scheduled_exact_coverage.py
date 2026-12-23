@@ -24,7 +24,7 @@ import urllib.parse
 import exact_work_item_coverage as adapter
 
 FILES = ('scheduled_exact_coverage.py', 'exact_work_item_coverage.py',
-         'backfill_work_items.py', 'planes.py', 'quipu_auth.py', 'seed_work_items.py')
+         'backfill_work_items.py', 'planes.py', 'quipu_auth.py', 'seed_work_items.py', 'seed_reads.py')
 PLAN_KEYS = {'format', 'items', 'control', 'board_graph', 'server', 'source_sha256', 'tag', 'valid_from', 'valid_until'}
 MAX_RECEIPT = 1024 * 1024
 

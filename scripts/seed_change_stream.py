@@ -14,6 +14,7 @@ import urllib.parse
 import urllib.request
 
 import change_frames
+import seed_reads
 import seed_change_custody as custody
 
 
@@ -43,12 +44,17 @@ def admitted_page(page, identity):
 
 
 class Subscription:
+    route = None
+
     def __init__(self, server, graph, cursor, identity, headers, *, carried=False):
         if (not isinstance(identity, dict) or set(identity) != {'store_id', 'log_epoch'}
                 or any(not isinstance(v, str) or not v for v in identity.values())):
             raise custody.CustodyUnknown('explicit verified stream identity required')
         if type(cursor) is not int or not 0 <= cursor <= change_frames.MAX_CURSOR:
             raise custody.CustodyUnknown('existing durable cursor required')
+        self.route = seed_reads.owner(graph)
+        if self.route and identity != seed_reads.identity(self.route):
+            raise custody.CustodyUnknown('wrong subscription owner')
         self.server, self.graph, self.cursor = server, graph, cursor
         self.identity, self.headers = dict(identity), dict(headers)
         self.pending = queue.Queue(maxsize=1)
@@ -59,7 +65,7 @@ class Subscription:
         # A planned restart against the same, still-running server process that
         # last confirmed this identity: holds only until the first frame or
         # the first error, whichever comes first, and never comes back.
-        self.carried = carried is True
+        self.carried = carried is True and not self.route
         self.errors = 0
         self.thread = threading.Thread(target=self._read, daemon=True)
         self.thread.start()
@@ -69,7 +75,7 @@ class Subscription:
         while not self.stop.is_set():
             try:
                 query = urllib.parse.urlencode({'since': self.cursor, 'graph': self.graph})
-                req = urllib.request.Request(self.server + '/changes/stream?' + query,
+                req = seed_reads.feed_request(self.route, self.server, '/changes/stream?' + query,
                     headers={**self.headers, 'Accept': 'text/event-stream',
                              'Last-Event-ID': str(self.cursor)})
                 with urllib.request.urlopen(req, timeout=45) as response:
@@ -79,6 +85,8 @@ class Subscription:
                     for stream_id, raw in change_frames.frames(response, max_transaction_bytes=custody.FEED_MAX_BYTES):
                         try:
                             page = admitted_page(raw, self.identity)
+                            if self.route:
+                                seed_reads.verify_page(page, self.route, self.cursor)
                             self.observed = True
                             if (type(stream_id) is not int or stream_id <= self.cursor
                                     or page.get('next_tx') != stream_id):
@@ -125,10 +133,8 @@ class Subscription:
     def _probe(self, cursor):
         query = urllib.parse.urlencode(dict(since=cursor, graph=self.graph, limit=1,
                                             capture='old_and_new_values'))
-        request = urllib.request.Request(self.server + '/changes?' + query)
-        for name, value in self.headers.items():
-            request.add_unredirected_header(name, value)
         try:
+            request = seed_reads.feed_request(self.route, self.server, '/changes?' + query, self.headers)
             with urllib.request.urlopen(request, timeout=10) as response:
                 if (response.status != 200 or response.geturl() != request.full_url
                         or response.headers.get_content_type() != 'application/json'):
@@ -137,12 +143,14 @@ class Subscription:
             if len(raw) > custody.FEED_MAX_BYTES:
                 return
             page = admitted_page(json.loads(raw), self.identity)
+            if self.route:
+                seed_reads.verify_page(page, self.route, cursor)
             if (page['records'] == [] and page.get('truncated', False) is False
                     and custody.integer(page.get('since')) == cursor
                     and custody.integer(page.get('next_tx')) == cursor
                     and cursor <= custody.integer(page.get('watermark_tx')) <= change_frames.MAX_CURSOR):
                 self.proof_cursor = cursor
-        except (OSError, http.client.HTTPException, ValueError, RecursionError):
+        except (OSError, http.client.HTTPException, ValueError, RuntimeError):
             # The stream can still prove itself with a transaction.
             return
 

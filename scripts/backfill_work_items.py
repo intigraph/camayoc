@@ -42,6 +42,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import seed_reads
 import planes  # noqa: E402
 from ingest_work_items import BASE_NS, WorkItemError, episode_for, work_kind  # noqa: E402
 
@@ -71,10 +72,12 @@ PAGE = 5000
 
 def paged(post, query: str, scope: dict, name: str, graph) -> list[dict]:
     """Every row of `query`, in ORDER BY pages, refusing any truncated page."""
+    if scope != ({"graph": graph} if graph else {}):
+        raise ValueError("coverage graph and scope differ")
     rows: list[dict] = []
     var = query.split()[1]  # the first projected variable, a stable sort key
     for offset in range(0, 10_000_000, PAGE):
-        result = post("/query", {"query": f"{query} ORDER BY {var} LIMIT {PAGE} OFFSET {offset}", **scope})
+        result = seed_reads.select(post, f"{query} ORDER BY {var} LIMIT {PAGE} OFFSET {offset}", graph)
         if not isinstance(result.get("rows"), list) or result.get("truncated"):
             raise ValueError(f"{name} query unproven in {graph or 'default'} (truncated or malformed)")
         rows += result["rows"]
@@ -170,6 +173,13 @@ def covered(post, board_graphs=DEFAULT_BOARD_GRAPHS) -> set[str]:
 COVERAGE_MAX_AGE = 300.0
 
 
+def cache_scope(board_graphs):
+    route = seed_reads.owner()
+    if route:
+        return dict(boards=sorted(board_graphs), graph=route['graph'], source=seed_reads.identity(route))
+    return sorted(board_graphs)
+
+
 def shared_covered(post, board_graphs, cache: Path | None, max_age: float,
                    now=time.time, refresh: bool = False) -> tuple[set[str], str, float]:
     """(coverage, source, scanned_at): the cached set if fresh for this scope, else a scan.
@@ -177,7 +187,7 @@ def shared_covered(post, board_graphs, cache: Path | None, max_age: float,
     `scanned_at` is when the underlying FULL scan ran, which is what the max age
     bounds. A cache reused or extended by confirmation keeps that time.
     """
-    scope = sorted(board_graphs)
+    scope = cache_scope(board_graphs)
     if cache is not None and max_age > 0 and not refresh:
         try:
             data = json.loads(cache.read_text())
@@ -200,7 +210,7 @@ def remember_coverage(cache: Path | None, board_graphs, ids: set[str], max_age: 
         return
     # Per-process temp name: two stores refreshing at once must not share one.
     tmp = cache.with_name(f"{cache.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps({"at": scanned_at, "scope": sorted(board_graphs), "ids": sorted(ids)}))
+    tmp.write_text(json.dumps({"at": scanned_at, "scope": cache_scope(board_graphs), "ids": sorted(ids)}))
     tmp.replace(cache)
 
 
@@ -216,13 +226,11 @@ def confirmed(post, ids, board_graphs, chunk: int = 200) -> set[str]:
     found: set[str] = set()
     wanted = sorted(set(ids))
     for graph in graphs(board_graphs):
-        scope = {"graph": graph} if graph else {}
         for start in range(0, len(wanted), chunk):
             batch = wanted[start:start + chunk]
             values = ", ".join(json.dumps(i) for i in batch)
             for query in IDENTIFIER_QUERIES:
-                result = post("/query", {"query": f"{query[:-2]} . FILTER(?id IN ({values})) }}",
-                                         **scope})
+                result = seed_reads.select(post, f"{query[:-2]} . FILTER(?id IN ({values})) }}", graph)
                 if not isinstance(result.get("rows"), list) or result.get("truncated"):
                     raise ValueError(f"confirmation query unproven in {graph or 'default'}")
                 found |= {r["id"].strip('"') for r in result["rows"]}

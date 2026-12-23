@@ -23,6 +23,7 @@ import time
 import urllib.request
 
 import backfill_work_items as legacy
+import seed_reads
 import planes
 import quipu_auth
 import seed_work_items as native
@@ -87,6 +88,8 @@ class Transport:
         if (parsed.scheme not in ('http', 'https') or not parsed.hostname or
                 parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path):
             raise Unknown('invalid server origin')
+        if seed_reads.owner() and not credential:
+            raise Unknown('central reader credential required')
         self.credential = credential
         self.validity = validity
         self.clock = clock
@@ -158,22 +161,22 @@ def receipt(post, items, board_graph, control, *, clock=time.monotonic):
         allowed_queries = set(legacy.WORKITEM_QUERIES + legacy.IDENTIFIER_QUERIES)
         values = ' VALUES ?w { ' + ' '.join('<' + s + '>' for s in sorted(subjects)) + ' } '
 
+        suffix = ' ORDER BY ?w LIMIT 5000 OFFSET 0'
+        allowed = [(seed_reads.select_body(base + suffix, graph), graph, base)
+                   for base in allowed_queries for graph in scope]
+
         def bounded(route, body):
             if route != '/query' or len(calls) >= MAX_REQUESTS or clock() - start >= DEADLINE:
                 raise Unknown('read budget exceeded')
-            graph = body.get('graph')
-            if graph not in scope or set(body) - {'query', 'graph'}:
-                raise Unknown('unexpected graph or request fields')
-            query = body['query']
-            suffix = ' ORDER BY ?w LIMIT 5000 OFFSET 0'
-            if not query.endswith(suffix) or query[:-len(suffix)] not in allowed_queries:
+            matches = [(g, q) for expected, g, q in allowed if expected == body]
+            if len(matches) != 1:
                 raise Unknown('unexpected or paginated coverage query')
-            base = query[:-len(suffix)]
+            graph, base = matches[0]
             scoped = base.replace('{', '{' + values, 1) + ' ORDER BY ?w LIMIT 5'
             entry = {'graph': graph, 'operation': 'identifier' if '?id' in base else 'type'}
             calls.append(entry)
             at = clock()
-            result = post(route, dict(body, query=scoped))
+            result = post(route, seed_reads.select_body(scoped, graph))
             entry['response_bytes'] = getattr(post, 'last_response_bytes', None)
             elapsed = clock() - at
             entry['seconds'] = elapsed
@@ -472,6 +475,12 @@ def snapshot_phase(plan, manifest_sha, root, phase, *, request_factory=None,
                 except (ValueError, UnicodeError):
                     data = None
                     checks['json_parse'] = False
+                if seed_reads.owner():
+                    try:
+                        seed_reads.checked(data)
+                        checks['complete_result'] = True
+                    except ValueError:
+                        checks['complete_result'] = False
                 checks['json_object'] = isinstance(data, dict)
                 checks['truncated_false'] = isinstance(data, dict) and data.get('truncated') is False
                 checks['rows_list'] = isinstance(data, dict) and isinstance(data.get('rows'), list)
