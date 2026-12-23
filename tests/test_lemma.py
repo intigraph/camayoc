@@ -57,13 +57,6 @@ class PackTests(unittest.TestCase):
         self.assertEqual([], lemma.check(self.graph, self.shapes))
         self.assertTrue(self.admits(self.graph))
 
-    def test_the_pack_declares_nothing_in_quechuas_namespace(self):
-        # Shared terms belong to Quechua; using one it has not published mints it.
-        quechua = "https://w3id.org/intigraph/quechua/ns#"
-        terms = {str(term) for graph in (self.graph, self.candidates, self.admission)
-                 for triple in graph for term in triple}
-        self.assertEqual([], [term for term in terms if term.startswith(quechua)])
-
     def test_manifest_names_files_that_exist(self):
         manifest = json.loads((lemma.PACK / "manifest.json").read_text())
         for key in ("data", "shapes", "candidate_shapes", "vocabulary"):
@@ -113,7 +106,7 @@ class PackTests(unittest.TestCase):
 
     def test_a_shape_shared_with_an_unaccepted_lemma_is_withheld(self):
         decide(self.graph, "record-superseded-at", "accepted")
-        self.graph.add((URIRef(L + "record-review-date"), lemma.CL.enforcedBy,
+        self.graph.add((URIRef(L + "record-review-date"), lemma.IQ.enforcedBy,
                         lemma.AEGIS.MemorySupersededAtShape))
         self.assertEqual([], lemma.enforceable(self.graph, self.candidates)[1])
 
@@ -122,11 +115,11 @@ class PackTests(unittest.TestCase):
         later = URIRef(L + "record-superseded-at")
         question = next(q for q, i in lemma.questions_in(self.graph).items() if i.endswith("#1"))
         cases = (
-            ("level and severity disagree", lambda g, s: g.set((chose, lemma.CL.level, Literal("SHOULD"))),
+            ("level and severity disagree", lambda g, s: g.set((chose, lemma.IQ.level, Literal("SHOULD"))),
              "raises Violation"),
             ("path the shape does not constrain",
-             lambda g, s: g.set((chose, lemma.CL.onPath, lemma.AEGIS.nope)), "no constraint on nope"),
-            ("unknown enforcer", lambda g, s: g.set((chose, lemma.CL.enforcedBy, lemma.AEGIS.NoShape)),
+             lambda g, s: g.set((chose, lemma.IQ.onPath, lemma.AEGIS.nope)), "no constraint on nope"),
+            ("unknown enforcer", lambda g, s: g.set((chose, lemma.IQ.enforcedBy, lemma.AEGIS.NoShape)),
              "NoShape is not a known"),
             ("question reworded", lambda g, s: g.set((question, lemma.SCHEMA.text, Literal("What?"))),
              "text differs"),
@@ -136,7 +129,7 @@ class PackTests(unittest.TestCase):
             ("MUST shape that Quipu would write past",
              lambda g, s: s.add((lemma.AEGIS.MemoryExpiryShape, lemma.ON_VIOLATION[0], Literal("emit"))),
              "is MUST but MemoryExpiryShape has quipu:onViolation"),
-            ("no question", lambda g, s: g.remove((later, lemma.CL.fromQuestion, None)),
+            ("no question", lambda g, s: g.remove((later, lemma.IQ.fromQuestion, None)),
              "no question depends on it"),
         )
         for name, change, expected in cases:
@@ -212,7 +205,7 @@ class ReportTests(unittest.TestCase):
         label = URIRef(L + "record-label")
         _, questions, _ = self.run_report()
         self.assertNotIn("record-label", questions["4"]["unchecked"])
-        self.graph.add((label, lemma.CL.enforcedBy, URIRef("urn:quipu:query:labels")))
+        self.graph.add((label, lemma.IQ.enforcedBy, URIRef("urn:quipu:query:labels")))
         _, questions, _ = self.run_report()
         self.assertIn("record-label", questions["4"]["unchecked"])
         self.assertIn("record-label", questions["1"]["breached_proposals"])

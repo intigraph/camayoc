@@ -17,7 +17,7 @@ This pack is source only. Nothing here is loaded into a store.
 
 A person edits the lemma in `lemmas.ttl`: set `schema:creativeWorkStatus` to
 `"accepted"` or `"rejected"`, and add `aegis:decidedBy` with their own IRI. The
-same file must type that IRI as `aegis:Person`. Leave `cl:origin` as it is.
+same file must type that IRI as `aegis:Person`. Leave `iq:origin` as it is.
 
 ```sh
 just lemma check      # refuses an acceptance that names no person

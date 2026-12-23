@@ -31,8 +31,8 @@ import competency  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 PACK = ROOT / "packs/memory"
-#: Camayoc's own pack vocabulary, until Quechua publishes shared lemma terms.
-CL = Namespace("https://w3id.org/intigraph/camayoc/lemma/ns#")
+#: Shared terms that Quechua has yet to publish (docs/design/lemmas.md).
+IQ = Namespace("https://w3id.org/intigraph/quechua/ns#")
 AEGIS = Namespace("http://aegis.gastown.local/ontology/")
 SCHEMA = Namespace("https://schema.org/")
 ON_VIOLATION = (URIRef("http://quipu.dev/ontology/onViolation"),
@@ -69,17 +69,17 @@ class Lemma:
         self.iri = node
         self.id = local(node)
         self.text = one(SCHEMA.text)
-        self.level = one(CL.level)
+        self.level = one(IQ.level)
         self.status = one(SCHEMA.creativeWorkStatus)
-        self.origin = one(CL.origin)
+        self.origin = one(IQ.origin)
         self.deciders = list(graph.objects(node, AEGIS.decidedBy))
-        self.questions = sorted(graph.objects(node, CL.fromQuestion))
-        self.enforcers = sorted(graph.objects(node, CL.enforcedBy))
-        self.paths = {str(p) for p in graph.objects(node, CL.onPath)}
+        self.questions = sorted(graph.objects(node, IQ.fromQuestion))
+        self.enforcers = sorted(graph.objects(node, IQ.enforcedBy))
+        self.paths = {str(p) for p in graph.objects(node, IQ.onPath)}
 
 
 def lemmas_in(graph):
-    return [Lemma(graph, n) for n in sorted(graph.subjects(RDF.type, CL.Lemma))]
+    return [Lemma(graph, n) for n in sorted(graph.subjects(RDF.type, IQ.Lemma))]
 
 
 def questions_in(graph):

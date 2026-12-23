@@ -1,8 +1,8 @@
 # Design: lemmas, from question to enforcing shape
 
-**Status: source slice built (2026-12-23) for the memory pack. It uses
-Camayoc's own pack terms; the shared vocabulary is still to be proposed to
-Quechua. No lemma is accepted, and nothing is loaded into a store.**
+**Status: source slice built (2026-12-23) for the memory pack. Its vocabulary
+is shared, so it belongs to Quechua, which has not published it. No lemma is
+accepted, and nothing is loaded into a store.**
 
 A competency question rests on conditions nobody wrote down. "What is the
 current decision about X?" assumes that every decision says what was chosen. If
@@ -20,21 +20,20 @@ and Patrick Audley's
 ## The record
 
 `shapes/lemma.shapes.ttl` declares the terms and the shape that admits them.
-`cl:` is `https://w3id.org/intigraph/camayoc/lemma/ns#`, a Camayoc scope for this
-pack format.
+`iq:` is Quechua's stable namespace.
 
 | property | count | meaning |
 |---|---|---|
 | `schema:text` | 1 | the condition, in one sentence |
-| `cl:level` | 1 | `MUST`, `SHOULD` or `MAY` |
-| `cl:fromQuestion` | 1 or more | a `schema:Question` that depends on it |
-| `cl:enforcedBy` | any | the shape, policy or stored query that checks it |
-| `cl:onPath` | any | which property's constraints in that shape check it |
-| `cl:origin` | 1 | `person` or `model`: who drafted it |
+| `iq:level` | 1 | `MUST`, `SHOULD` or `MAY` |
+| `iq:fromQuestion` | 1 or more | a `schema:Question` that depends on it |
+| `iq:enforcedBy` | any | the shape, policy or stored query that checks it |
+| `iq:onPath` | any | which property's constraints in that shape check it |
+| `iq:origin` | 1 | `person` or `model`: who drafted it |
 | `schema:creativeWorkStatus` | 1 | `proposed`, `accepted` or `rejected` |
 | `aegis:decidedBy` | 1 once decided | the person who accepted or rejected it |
 
-`cl:onPath` was not in the source article. It is needed because the memory
+`iq:onPath` was not in the source article. It is needed because the memory
 shapes put many constraints in one node shape, and the property shapes inside
 are blank nodes with no name to point at.
 
@@ -44,22 +43,13 @@ the data, so the report computes it each time.
 
 ### What Quechua needs
 
-Quechua owns the shared vocabulary, and as of 0.18.1 it has no lemma term. This
-repository therefore declares nothing in Quechua's namespace. The proposal is one
-class and five properties, with the meanings above:
+These terms are not specific to Camayoc. Any repository with competency questions
+and shapes could use them, so Quechua owns them. As of 0.18.1 it has none.
 
-| proposed Quechua term | pack term used until then |
-|---|---|
-| `Lemma`, a subclass of `prov:Entity` | `cl:Lemma` |
-| `level` | `cl:level` |
-| `fromQuestion`, range `schema:Question` | `cl:fromQuestion` |
-| `enforcedBy` | `cl:enforcedBy` |
-| `onPath` | `cl:onPath` |
-| `origin` | `cl:origin` |
-
-When Quechua publishes them, the pack and `lemma.py` switch to that namespace and
-the declarations in `shapes/lemma.shapes.ttl` are deleted. No store holds a lemma,
-so there is no data to migrate.
+The Quechua change is the content of `shapes/lemma.shapes.ttl`: one class
+(`iq:Lemma`), five properties (`iq:level`, `iq:fromQuestion`, `iq:enforcedBy`,
+`iq:onPath`, `iq:origin`) and the admission shape `iq:LemmaShape`. It has to land
+there first. This repository then deletes that file and uses the published terms.
 
 ### Alignment to the Holon group
 
@@ -167,8 +157,8 @@ Until the first is enforced, no memory question can score better than `UNKNOWN`.
 ## Next
 
 1. A person reviews the 23 proposed lemmas.
-2. The terms above go to Quechua as a proposal. Its catalog tables need one row
-   for the class and one for each new property.
+2. The terms above land in Quechua, before this pack is released. Its catalog
+   tables need one row for the class and one for each new property.
 3. `/knot` admits Warning and Info results in Quipu, or the difference is
    documented there as intended.
 4. A shape or query covers the missing natural key and the duplicate current

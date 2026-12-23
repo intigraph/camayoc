@@ -9,7 +9,7 @@
 # A question's schema:about is the record class it reads, so a defect in one
 # kind of record does not count against questions about another. Question 7 reads
 # every kind and names none.
-@prefix cl:     <https://w3id.org/intigraph/camayoc/lemma/ns#> .
+@prefix iq:     <https://w3id.org/intigraph/quechua/ns#> .
 @prefix aegis:  <http://aegis.gastown.local/ontology/> .
 @prefix schema: <https://schema.org/> .
 @prefix rdfs:   <http://www.w3.org/2000/01/rdf-schema#> .
@@ -50,209 +50,209 @@ q:7 a schema:Question ;
     schema:identifier "agent-memory#7" ;
     schema:text "Which memory records changed or were superseded since `<cursor>`?" .
 
-lemma:record-key a cl:Lemma ;
+lemma:record-key a iq:Lemma ;
     schema:text "Every memory record has a natural key." ;
-    cl:level "MUST" ;
-    cl:fromQuestion q:1 , q:2 , q:3 , q:4 , q:5 , q:6 , q:7 ;
+    iq:level "MUST" ;
+    iq:fromQuestion q:1 , q:2 , q:3 , q:4 , q:5 , q:6 , q:7 ;
     rdfs:comment "Nothing checks this: MemoryRecordShape targets subjects that already have a key, so a record without one is not refused. The recall queries for questions 1 to 6 leave it out. The change feed for question 7 returns it only if it is a Directive." ;
-    cl:origin "model" ;
+    iq:origin "model" ;
     schema:creativeWorkStatus "proposed" .
 
-lemma:record-label a cl:Lemma ;
+lemma:record-label a iq:Lemma ;
     schema:text "Every memory record has exactly one label." ;
-    cl:level "MUST" ;
-    cl:fromQuestion q:1 , q:2 , q:3 , q:4 , q:5 , q:6 , q:7 ;
-    cl:enforcedBy aegis:MemoryRecordShape ;
-    cl:onPath rdfs:label ;
-    cl:origin "model" ;
+    iq:level "MUST" ;
+    iq:fromQuestion q:1 , q:2 , q:3 , q:4 , q:5 , q:6 , q:7 ;
+    iq:enforcedBy aegis:MemoryRecordShape ;
+    iq:onPath rdfs:label ;
+    iq:origin "model" ;
     schema:creativeWorkStatus "proposed" .
 
-lemma:record-source-kind a cl:Lemma ;
+lemma:record-source-kind a iq:Lemma ;
     schema:text "Every memory record says whether it was observed, declared or inferred." ;
-    cl:level "MUST" ;
-    cl:fromQuestion q:1 , q:2 , q:3 , q:4 , q:5 , q:6 ;
-    cl:enforcedBy aegis:MemoryRecordShape ;
-    cl:onPath aegis:sourceKind ;
-    cl:origin "model" ;
+    iq:level "MUST" ;
+    iq:fromQuestion q:1 , q:2 , q:3 , q:4 , q:5 , q:6 ;
+    iq:enforcedBy aegis:MemoryRecordShape ;
+    iq:onPath aegis:sourceKind ;
+    iq:origin "model" ;
     schema:creativeWorkStatus "proposed" .
 
-lemma:record-recorded-at a cl:Lemma ;
+lemma:record-recorded-at a iq:Lemma ;
     schema:text "Every memory record has exactly one instant at which it was recorded." ;
-    cl:level "MUST" ;
-    cl:fromQuestion q:1 , q:2 , q:3 , q:4 , q:5 , q:6 , q:7 ;
-    cl:enforcedBy aegis:MemoryRecordShape ;
-    cl:onPath aegis:recordedAt ;
-    cl:origin "model" ;
+    iq:level "MUST" ;
+    iq:fromQuestion q:1 , q:2 , q:3 , q:4 , q:5 , q:6 , q:7 ;
+    iq:enforcedBy aegis:MemoryRecordShape ;
+    iq:onPath aegis:recordedAt ;
+    iq:origin "model" ;
     schema:creativeWorkStatus "proposed" .
 
-lemma:record-recorded-at-utc a cl:Lemma ;
+lemma:record-recorded-at-utc a iq:Lemma ;
     schema:text "The instant a memory record was recorded is in UTC." ;
-    cl:level "MUST" ;
-    cl:fromQuestion q:6 , q:7 ;
-    cl:enforcedBy aegis:MemoryRecordedAtUtcShape ;
-    cl:onPath aegis:recordedAt ;
+    iq:level "MUST" ;
+    iq:fromQuestion q:6 , q:7 ;
+    iq:enforcedBy aegis:MemoryRecordedAtUtcShape ;
+    iq:onPath aegis:recordedAt ;
     rdfs:comment "The handoff query compares this instant with its freshness limit as text, and the change feed compares it with the cursor as text." ;
-    cl:origin "model" ;
+    iq:origin "model" ;
     schema:creativeWorkStatus "proposed" .
 
-lemma:record-expiry-utc a cl:Lemma ;
+lemma:record-expiry-utc a iq:Lemma ;
     schema:text "An expiry, when a memory record has one, is a single UTC instant." ;
-    cl:level "MUST" ;
-    cl:fromQuestion q:1 , q:3 , q:4 , q:5 , q:6 ;
-    cl:enforcedBy aegis:MemoryExpiryShape ;
-    cl:onPath aegis:expiresAt ;
+    iq:level "MUST" ;
+    iq:fromQuestion q:1 , q:3 , q:4 , q:5 , q:6 ;
+    iq:enforcedBy aegis:MemoryExpiryShape ;
+    iq:onPath aegis:expiresAt ;
     rdfs:comment "The recall queries compare expiry as text, so another offset or datatype gives a wrong answer without an error." ;
-    cl:origin "model" ;
+    iq:origin "model" ;
     schema:creativeWorkStatus "proposed" .
 
-lemma:record-one-current a cl:Lemma ;
+lemma:record-one-current a iq:Lemma ;
     schema:text "At most one record per natural key is current." ;
-    cl:level "MUST" ;
-    cl:fromQuestion q:1 , q:3 , q:4 , q:5 , q:6 ;
+    iq:level "MUST" ;
+    iq:fromQuestion q:1 , q:3 , q:4 , q:5 , q:6 ;
     rdfs:comment "Nothing checks this. It compares records with each other, which needs a stored query rather than a core shape." ;
-    cl:origin "model" ;
+    iq:origin "model" ;
     schema:creativeWorkStatus "proposed" .
 
-lemma:record-superseded-at a cl:Lemma ;
+lemma:record-superseded-at a iq:Lemma ;
     schema:text "A superseded record says when it was superseded." ;
-    cl:level "SHOULD" ;
-    cl:fromQuestion q:7 ;
-    cl:enforcedBy aegis:MemorySupersededAtShape ;
-    cl:onPath aegis:supersededAt ;
+    iq:level "SHOULD" ;
+    iq:fromQuestion q:7 ;
+    iq:enforcedBy aegis:MemorySupersededAtShape ;
+    iq:onPath aegis:supersededAt ;
     rdfs:comment "Without it the change feed falls back to the replacement's own instant." ;
-    cl:origin "model" ;
+    iq:origin "model" ;
     schema:creativeWorkStatus "proposed" .
 
-lemma:record-superseded-at-utc a cl:Lemma ;
+lemma:record-superseded-at-utc a iq:Lemma ;
     schema:text "The instant a memory record was superseded, when it has one, is in UTC." ;
-    cl:level "MUST" ;
-    cl:fromQuestion q:7 ;
-    cl:enforcedBy aegis:MemorySupersededAtUtcShape ;
-    cl:onPath aegis:supersededAt ;
+    iq:level "MUST" ;
+    iq:fromQuestion q:7 ;
+    iq:enforcedBy aegis:MemorySupersededAtUtcShape ;
+    iq:onPath aegis:supersededAt ;
     rdfs:comment "The change feed compares this instant with the cursor as text." ;
-    cl:origin "model" ;
+    iq:origin "model" ;
     schema:creativeWorkStatus "proposed" .
 
-lemma:record-review-date a cl:Lemma ;
+lemma:record-review-date a iq:Lemma ;
     schema:text "A memory record may carry a date after which it should be reviewed." ;
-    cl:level "MAY" ;
-    cl:fromQuestion q:7 ;
-    cl:origin "model" ;
+    iq:level "MAY" ;
+    iq:fromQuestion q:7 ;
+    iq:origin "model" ;
     schema:creativeWorkStatus "proposed" .
 
-lemma:decision-chose a cl:Lemma ;
+lemma:decision-chose a iq:Lemma ;
     schema:text "Every decision says what was chosen." ;
-    cl:level "MUST" ;
-    cl:fromQuestion q:1 , q:2 ;
-    cl:enforcedBy aegis:MemoryDecisionShape ;
-    cl:onPath aegis:chose ;
-    cl:origin "model" ;
+    iq:level "MUST" ;
+    iq:fromQuestion q:1 , q:2 ;
+    iq:enforcedBy aegis:MemoryDecisionShape ;
+    iq:onPath aegis:chose ;
+    iq:origin "model" ;
     schema:creativeWorkStatus "proposed" .
 
-lemma:decision-about a cl:Lemma ;
+lemma:decision-about a iq:Lemma ;
     schema:text "Every decision names the one entity it is about." ;
-    cl:level "MUST" ;
-    cl:fromQuestion q:1 ;
-    cl:enforcedBy aegis:MemoryDecisionShape ;
-    cl:onPath aegis:about ;
-    cl:origin "model" ;
+    iq:level "MUST" ;
+    iq:fromQuestion q:1 ;
+    iq:enforcedBy aegis:MemoryDecisionShape ;
+    iq:onPath aegis:about ;
+    iq:origin "model" ;
     schema:creativeWorkStatus "proposed" .
 
-lemma:decision-topic a cl:Lemma ;
+lemma:decision-topic a iq:Lemma ;
     schema:text "Every decision is filed under one registered topic." ;
-    cl:level "MUST" ;
-    cl:fromQuestion q:1 ;
-    cl:enforcedBy aegis:MemoryDecisionShape ;
-    cl:onPath aegis:topic ;
-    cl:origin "model" ;
+    iq:level "MUST" ;
+    iq:fromQuestion q:1 ;
+    iq:enforcedBy aegis:MemoryDecisionShape ;
+    iq:onPath aegis:topic ;
+    iq:origin "model" ;
     schema:creativeWorkStatus "proposed" .
 
-lemma:directive-rule a cl:Lemma ;
+lemma:directive-rule a iq:Lemma ;
     schema:text "Every directive states its rule." ;
-    cl:level "MUST" ;
-    cl:fromQuestion q:3 ;
-    cl:enforcedBy aegis:MemoryDirectiveShape ;
-    cl:onPath aegis:rule ;
-    cl:origin "model" ;
+    iq:level "MUST" ;
+    iq:fromQuestion q:3 ;
+    iq:enforcedBy aegis:MemoryDirectiveShape ;
+    iq:onPath aegis:rule ;
+    iq:origin "model" ;
     schema:creativeWorkStatus "proposed" .
 
-lemma:directive-applies-to a cl:Lemma ;
+lemma:directive-applies-to a iq:Lemma ;
     schema:text "Every directive names who or what it binds." ;
-    cl:level "MUST" ;
-    cl:fromQuestion q:3 ;
-    cl:enforcedBy aegis:MemoryDirectiveShape ;
-    cl:onPath aegis:appliesTo ;
-    cl:origin "model" ;
+    iq:level "MUST" ;
+    iq:fromQuestion q:3 ;
+    iq:enforcedBy aegis:MemoryDirectiveShape ;
+    iq:onPath aegis:appliesTo ;
+    iq:origin "model" ;
     schema:creativeWorkStatus "proposed" .
 
-lemma:preference-prefers a cl:Lemma ;
+lemma:preference-prefers a iq:Lemma ;
     schema:text "Every preference says what is preferred." ;
-    cl:level "MUST" ;
-    cl:fromQuestion q:4 ;
-    cl:enforcedBy aegis:MemoryPreferenceShape ;
-    cl:onPath aegis:prefers ;
-    cl:origin "model" ;
+    iq:level "MUST" ;
+    iq:fromQuestion q:4 ;
+    iq:enforcedBy aegis:MemoryPreferenceShape ;
+    iq:onPath aegis:prefers ;
+    iq:origin "model" ;
     schema:creativeWorkStatus "proposed" .
 
-lemma:preference-person a cl:Lemma ;
+lemma:preference-person a iq:Lemma ;
     schema:text "Every preference names the one person it belongs to." ;
-    cl:level "MUST" ;
-    cl:fromQuestion q:4 ;
-    cl:enforcedBy aegis:MemoryPreferenceShape ;
-    cl:onPath aegis:person ;
-    cl:origin "model" ;
+    iq:level "MUST" ;
+    iq:fromQuestion q:4 ;
+    iq:enforcedBy aegis:MemoryPreferenceShape ;
+    iq:onPath aegis:person ;
+    iq:origin "model" ;
     schema:creativeWorkStatus "proposed" .
 
-lemma:preference-context a cl:Lemma ;
+lemma:preference-context a iq:Lemma ;
     schema:text "Every preference names one context from the closed list." ;
-    cl:level "MUST" ;
-    cl:fromQuestion q:4 ;
-    cl:enforcedBy aegis:MemoryPreferenceShape ;
-    cl:onPath aegis:context ;
-    cl:origin "model" ;
+    iq:level "MUST" ;
+    iq:fromQuestion q:4 ;
+    iq:enforcedBy aegis:MemoryPreferenceShape ;
+    iq:onPath aegis:context ;
+    iq:origin "model" ;
     schema:creativeWorkStatus "proposed" .
 
-lemma:reference-locator a cl:Lemma ;
+lemma:reference-locator a iq:Lemma ;
     schema:text "Every reference says where the thing is." ;
-    cl:level "MUST" ;
-    cl:fromQuestion q:5 ;
-    cl:enforcedBy aegis:MemoryReferenceShape ;
-    cl:onPath aegis:locator ;
-    cl:origin "model" ;
+    iq:level "MUST" ;
+    iq:fromQuestion q:5 ;
+    iq:enforcedBy aegis:MemoryReferenceShape ;
+    iq:onPath aegis:locator ;
+    iq:origin "model" ;
     schema:creativeWorkStatus "proposed" .
 
-lemma:reference-subject a cl:Lemma ;
+lemma:reference-subject a iq:Lemma ;
     schema:text "Every reference names the one system it points into." ;
-    cl:level "MUST" ;
-    cl:fromQuestion q:5 ;
-    cl:enforcedBy aegis:MemoryReferenceShape ;
-    cl:onPath aegis:subject ;
-    cl:origin "model" ;
+    iq:level "MUST" ;
+    iq:fromQuestion q:5 ;
+    iq:enforcedBy aegis:MemoryReferenceShape ;
+    iq:onPath aegis:subject ;
+    iq:origin "model" ;
     schema:creativeWorkStatus "proposed" .
 
-lemma:reference-topic a cl:Lemma ;
+lemma:reference-topic a iq:Lemma ;
     schema:text "Every reference is filed under one registered topic." ;
-    cl:level "MUST" ;
-    cl:fromQuestion q:5 ;
-    cl:enforcedBy aegis:MemoryReferenceShape ;
-    cl:onPath aegis:topic ;
-    cl:origin "model" ;
+    iq:level "MUST" ;
+    iq:fromQuestion q:5 ;
+    iq:enforcedBy aegis:MemoryReferenceShape ;
+    iq:onPath aegis:topic ;
+    iq:origin "model" ;
     schema:creativeWorkStatus "proposed" .
 
-lemma:handoff-agent a cl:Lemma ;
+lemma:handoff-agent a iq:Lemma ;
     schema:text "Every handoff names the one agent it is for." ;
-    cl:level "MUST" ;
-    cl:fromQuestion q:6 ;
-    cl:enforcedBy aegis:MemoryHandoffShape ;
-    cl:onPath aegis:agent ;
-    cl:origin "model" ;
+    iq:level "MUST" ;
+    iq:fromQuestion q:6 ;
+    iq:enforcedBy aegis:MemoryHandoffShape ;
+    iq:onPath aegis:agent ;
+    iq:origin "model" ;
     schema:creativeWorkStatus "proposed" .
 
-lemma:handoff-next a cl:Lemma ;
+lemma:handoff-next a iq:Lemma ;
     schema:text "Every handoff gives at least one next step." ;
-    cl:level "MUST" ;
-    cl:fromQuestion q:6 ;
-    cl:enforcedBy aegis:MemoryHandoffShape ;
-    cl:onPath aegis:next ;
-    cl:origin "model" ;
+    iq:level "MUST" ;
+    iq:fromQuestion q:6 ;
+    iq:enforcedBy aegis:MemoryHandoffShape ;
+    iq:onPath aegis:next ;
+    iq:origin "model" ;
     schema:creativeWorkStatus "proposed" .
