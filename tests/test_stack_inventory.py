@@ -1,0 +1,417 @@
+"""Stack inventory: the shapes, the requirement producer and stack_install_gap.
+
+The query runs on rdflib and, where a `quipu` CLI is present, on Quipu's own
+engine over the same facts, and both must give the same rows. Every reason has
+a seeded positive, and a current pair is the control that must not appear.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "tests"))
+
+import forge_provider  # noqa: E402
+import stack_requirements as sr  # noqa: E402
+from quipu_bin_guard import (  # noqa: E402
+    QUIPU, QUIPU_GITHUB_SERVER, requires_quipu, requires_quipu_github_server)
+from rdflib_guard import HAVE_RDFLIB, requires_rdflib  # noqa: E402
+
+if HAVE_RDFLIB:
+    import rdflib
+try:
+    import pyshacl
+except ImportError:  # pragma: no cover
+    pyshacl = None
+
+SHAPES = ROOT / "shapes/stack-inventory.shapes.ttl"
+QUERY = ROOT / "queries/stack_install_gap.json"
+INVENTORY = "urn:example:graph:stack"
+NS = "https://example.org/stack/"
+AEGIS = "http://aegis.gastown.local/ontology/"
+HEADER = """@prefix aegis: <http://aegis.gastown.local/ontology/> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
+@prefix qp: <https://w3id.org/intigraph/quipu/ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+"""
+SINCE = "2026-12-23T00:00:00Z"
+FRESH, STALE = "2026-12-23T06:00:00Z", "2026-12-20T06:00:00Z"
+REQUIRED = "2026-12-10T00:00:00Z"
+
+
+def record(member="tool", released="1.10.0", pin=None, roles=("workstation",), at=REQUIRED):
+    release = {"version": released, "at": at, "url": f"https://example.org/{member}/{released}"}
+    pinned = {"version": pin, "at": at, "commit": "c" * 40, "file": "pins.toml"} if pin else None
+    return sr.requirement(member, {"program": member, "roles": list(roles)}, release, pinned,
+                          "2026-01-01T00:00:00Z", "https://example.org/installer")
+
+
+def requirements(*records):
+    return sr.turtle(list(records), NS)
+
+
+def roles(**hosts):
+    return "".join(f'<{NS}host/{h}> aegis:stackRole "{r}" .\n' for h, r in hosts.items())
+
+
+def reports(host, *seen, member="tool"):
+    """Fluent observations as Quipu's native writer stores them.
+
+    Each report is (tx, as_of, [(version or None, path), ...]).
+    """
+    pair = f"{NS}installation/{host}/{member}"
+    out = [f"""<{pair}> a aegis:StackInstallation ; rdfs:label "{member} on {host}" ;
+    aegis:installHost <{NS}host/{host}> ; aegis:installMember <{NS}member/{member}> .
+<{pair}/fluent> a qp:Fluent ; qp:slotSubject <{pair}> ; qp:slotPredicate aegis:installState ;
+    qp:inGraph <{INVENTORY}> ; qp:propertyShape aegis:StackInstallStateFluent ; qp:currentValuePolicy "latest" .
+"""]
+    for tx, as_of, copies in seen:
+        state = f"{NS}state/{hashlib.sha256(repr((host, member, copies)).encode()).hexdigest()[:16]}"
+        out.append(f'<{state}> a aegis:InstallState ; rdfs:label "state" ; aegis:copiesFound {len(copies)} .\n')
+        for n, (version, path) in enumerate(copies, 1):
+            out.append(f'<{state}> aegis:installedCopy <{state}/{n}> .\n<{state}/{n}> a aegis:InstalledCopy ; '
+                       f'aegis:installedPath "{path}" ; aegis:pathOrder {n} .\n')
+            if version is not None:
+                out.append(f'<{state}/{n}> aegis:installedVersion "{version}" .\n')
+        out.append(f"""<{pair}/seen/{tx}> a qp:FluentObservation ; qp:forFluent <{pair}/fluent> ; qp:originTx {tx} ;
+    qp:writer <urn:example:reporter> ; qp:asOf "{as_of}"^^xsd:dateTime ;
+    qp:recordedOn "{as_of}"^^xsd:dateTime ; qp:observationValue <{state}> .
+""")
+    return "".join(out)
+
+
+BIN = "/usr/local/bin/tool"
+FIXTURE = HEADER + requirements(record(pin="1.9.0", released="1.10.0")) + roles(
+    current="workstation", behind="workstation", ahead="workstation", missing="workstation",
+    twice="workstation", silent="workstation", stale="workstation", unread="workstation",
+    dev="workstation", history="workstation", bystander="other") + "".join([
+        reports("current", (1, FRESH, [("1.9.0", BIN)])),
+        # 1.10.0 > 1.9.0 and 1.8.12 < 1.9.0 hold as numbers, not as text.
+        reports("behind", (2, FRESH, [("1.8.12", BIN)])),
+        reports("ahead", (3, FRESH, [("1.10.0", BIN)])),
+        reports("missing", (4, FRESH, [])),
+        reports("twice", (5, FRESH, [("1.9.0", BIN), ("1.2.0", "/opt/bin/tool")])),
+        reports("stale", (6, STALE, [("1.9.0", BIN)])),
+        reports("unread", (7, FRESH, [(None, BIN)])),
+        reports("dev", (8, FRESH, [("main-a9fbca5", BIN)])),
+        # An upgrade, reported with a lagging clock: source order decides.
+        reports("history", (9, "2026-12-23T05:00:00Z", [("1.8.0", BIN)]),
+                (10, "2026-12-23T04:00:00Z", [("1.9.0", BIN)])),
+    ])
+
+
+def rendered(since=SINCE):
+    template = json.loads(QUERY.read_text())["template"]
+    return template.replace("{inventory}", INVENTORY).replace("{reported_since}", since)
+
+
+def zulu(value):
+    """Both paths go through rdflib, which respells a zone; compare instants."""
+    return str(value).replace("+00:00", "Z")
+
+
+def by_rdflib(turtle, since=SINCE):
+    logging.getLogger("rdflib.term").setLevel(logging.CRITICAL)  # the malformed-instant case
+    dataset = rdflib.Dataset()
+    dataset.graph(rdflib.URIRef("urn:quipu:graph:root"))
+    dataset.graph(rdflib.URIRef(INVENTORY)).parse(data=turtle, format="turtle")
+    with patch("rdflib.plugins.sparql.SPARQL_LOAD_GRAPHS", False):
+        result = dataset.query(rendered(since))
+        rows = [{str(n): v for n, v in zip(result.vars, row) if v is not None} for row in result]
+    return [{n: zulu(v) for n, v in row.items()} for row in rows]
+
+
+def by_quipu(turtle, since=SINCE):
+    """Quipu refuses fluent records from anything but its native writer, so the
+    engine check moves the fluent terms to a stand-in namespace on both sides."""
+    turtle, query = (text.replace("https://w3id.org/intigraph/quipu/ns#", "urn:example:fluent:")
+                     for text in (turtle, rendered(since)))
+    data = rdflib.Graph().parse(data=turtle, format="turtle").serialize(format="nt").encode()
+    with tempfile.TemporaryDirectory() as tmp:
+        facts, db = Path(tmp) / "facts.nt", str(Path(tmp) / "t.db")
+        facts.write_bytes(data)
+        count = sum(1 for line in data.splitlines() if line.strip())
+        subprocess.run([str(QUIPU), "ingest", str(facts), "--graph", INVENTORY, "--timestamp", FRESH,
+                        "--declare-count", str(count), "--declare-sha256", hashlib.sha256(data).hexdigest(),
+                        "--format", "nt", "--db", db], check=True, capture_output=True, text=True)
+        out = subprocess.run([str(QUIPU), "read", query, "--db", db],
+                             check=True, capture_output=True, text=True).stdout.splitlines()
+    names = out[0].split("\t")
+    rows = [dict(zip(names, line.split("\t"))) for line in out[2:] if "\t" in line]
+    # The CLI prints a term as "text"^^<type>, a bare IRI, or (unbound).
+    return [{n: re.sub(r'^"(.*)"(\^\^\S+)?$', r"\1", zulu(v)) for n, v in row.items() if v != "(unbound)"}
+            for row in rows]
+
+
+def keyed(rows):
+    return {(r["host"].rsplit("/", 1)[-1], r["reason"]): r for r in rows}
+
+
+@requires_rdflib
+class Gap(unittest.TestCase):
+    run_query = staticmethod(by_rdflib)
+
+    @classmethod
+    def setUpClass(cls):
+        cls.rows = keyed(cls.run_query(FIXTURE))
+
+    def test_each_reason_and_only_those(self):
+        self.assertEqual({k: r["status"] for k, r in self.rows.items()}, {
+            ("behind", "behind"): "gap", ("ahead", "ahead"): "gap", ("missing", "missing"): "gap",
+            ("twice", "duplicate"): "gap", ("silent", "not_reported"): "unknown",
+            ("stale", "not_reported"): "unknown", ("unread", "version_unknown"): "unknown",
+            ("dev", "version_unknown"): "unknown"})
+
+    def test_a_row_says_what_where_and_who(self):
+        row = self.rows["behind", "behind"]
+        self.assertEqual((row["installed"], row["path"], row["required"], row["released"], row["reporter"]),
+                         ("1.8.12", BIN, "1.9.0", "1.10.0", "urn:example:reporter"))
+        self.assertEqual(row["member"], NS + "member/tool")
+        self.assertEqual(self.rows["twice", "duplicate"]["path"], "/opt/bin/tool")
+
+    def test_stale_report_keeps_its_last_known_state(self):
+        row = self.rows["stale", "not_reported"]
+        self.assertEqual((row["installed"], row["reportedAt"], row["since"]), ("1.9.0", STALE, STALE))
+        self.assertNotIn("since", self.rows["silent", "not_reported"])
+
+    def test_since_is_when_both_sides_of_the_gap_held(self):
+        # Installed state seen after the requirement began, and before it.
+        self.assertEqual(self.rows["behind", "behind"]["since"], FRESH)
+        early = HEADER + requirements(record()) + roles(box="workstation") + reports(
+            "box", (1, "2026-12-01T00:00:00Z", [("1.9.0", BIN)]), (2, FRESH, [("1.9.0", BIN)]))
+        self.assertEqual(keyed(self.run_query(early))["box", "behind"]["since"], REQUIRED)
+
+    def test_newest_requirement_is_in_force_and_no_pin_means_the_release(self):
+        two = HEADER + requirements(record(released="1.9.0"), record(released="1.10.0", at="2026-12-11T00:00:00Z"))
+        rows = keyed(self.run_query(two + roles(box="workstation") + reports("box", (1, FRESH, [("1.9.0", BIN)]))))
+        self.assertEqual({k: r["required"] for k, r in rows.items()}, {("box", "behind"): "1.10.0"})
+
+    def test_nothing_to_compare_is_a_row_not_an_empty_answer(self):
+        for facts in (requirements(record()), roles(box="workstation"),
+                      requirements(record()) + roles(box="other")):
+            rows = self.run_query(HEADER + facts)
+            self.assertEqual([(r["status"], r["reason"]) for r in rows], [("unknown", "nothing_to_compare")])
+
+    def test_all_current_is_empty(self):
+        self.assertEqual(self.run_query(HEADER + requirements(record()) + roles(box="workstation")
+                                        + reports("box", (1, FRESH, [("1.10.0", BIN)]))), [])
+
+    def test_a_malformed_interval_never_reads_as_current(self):
+        facts = HEADER + requirements(record()) + roles(box="workstation") + reports(
+            "box", (1, FRESH, [("1.10.0", BIN)]))
+        self.assertEqual([r["reason"] for r in self.run_query(facts, "yesterday")], ["not_reported"])
+
+
+@requires_quipu
+@requires_rdflib
+class GapOnQuipu(Gap):
+    run_query = staticmethod(by_quipu)
+
+
+@requires_quipu_github_server
+class NativeFluent(unittest.TestCase):
+    """The declared fluent against Quipu's own writer, and the stored query after it."""
+
+    TOKEN, WRITER = "test-token-" + "0" * 32, "https://example.org/reporter/box"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            self.url = f"http://127.0.0.1:{probe.getsockname()[1]}"
+        (root / "crew.json").write_text(json.dumps({"version": 1, "credentials": [{
+            "credential_id": "reporter", "principal": self.WRITER, "audience": "quipu",
+            "token_sha256": hashlib.sha256(self.TOKEN.encode()).hexdigest()}]}))
+        (root / ".bobbin").mkdir()
+        (root / ".bobbin/config.toml").write_text(
+            f'[quipu.server]\nauth_token = "operator-{"1" * 32}"\ncrew_credentials_file = "{root}/crew.json"\n')
+        log = (root / "server.log").open("wb")
+        self.addCleanup(log.close)
+        server = subprocess.Popen([str(QUIPU_GITHUB_SERVER), "--db", str(root / "t.db"), "--bind", self.url[7:]],
+                                  cwd=root, stdout=log, stderr=log)
+        self.addCleanup(server.wait)
+        self.addCleanup(server.kill)
+        for _ in range(300):
+            try:
+                urllib.request.urlopen(self.url + "/health", timeout=1).close()
+                break
+            except OSError:
+                time.sleep(0.1)
+        else:
+            self.fail((root / "server.log").read_text()[-2000:])
+
+    def post(self, route, body):
+        request = urllib.request.Request(self.url + route, json.dumps(body).encode(), {
+            "Content-Type": "application/json", "Authorization": f"Bearer {self.TOKEN}"})
+        try:
+            with urllib.request.urlopen(request, timeout=20) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as error:
+            raise AssertionError(f"{route}: HTTP {error.code} {error.read().decode()[:600]}") from None
+
+    def test_observations_drive_the_gap(self):
+        self.post("/graph/create", {"graph": INVENTORY})
+        for name, path in (("quipu-fluents-v1", ROOT / "tests/fixtures/quipu-fluents-v1.ttl"),
+                           ("camayoc-stack-inventory", SHAPES)):
+            self.post("/shapes", {"action": "load", "name": name, "turtle": path.read_text()})
+        # Everything but the fluent records is an ordinary governed write.
+        pair = f"{NS}installation/box/tool"
+        facts = HEADER + requirements(record(pin="1.9.0")) + roles(box="workstation") + f"""
+<{NS}host/box> rdfs:label "box" .
+<{pair}> a aegis:StackInstallation ; rdfs:label "tool on box" ;
+    aegis:installHost <{NS}host/box> ; aegis:installMember <{NS}member/tool> .
+""" + "".join(f"""<{NS}state/{v}> a aegis:InstallState ; rdfs:label "tool {v}" ; aegis:copiesFound 1 ;
+    aegis:installedCopy <{NS}state/{v}/1> .
+<{NS}state/{v}/1> a aegis:InstalledCopy ; aegis:installedVersion "{v}" ;
+    aegis:installedPath "{BIN}" ; aegis:pathOrder 1 .
+""" for v in ("1.8.0", "1.9.0"))
+        self.post("/knot", {"turtle": facts, "graph": INVENTORY, "actor": "test", "source": "test"})
+        self.post("/queries", json.loads(QUERY.read_text()))
+
+        def gap():
+            answer = self.post("/ask", {"name": "stack_install_gap",
+                                        "params": {"inventory": INVENTORY, "reported_since": SINCE}})
+            return [(r["reason"], r.get("installed"), r.get("reporter")) for r in answer["rows"]]
+
+        def report(n, version):
+            return self.post("/fluent/observations", {
+                "graph": INVENTORY, "fluent": f"{pair}/fluent", "event": f"{pair}/seen/{n}", "subject": pair,
+                "predicate": AEGIS + "installState", "property_shape": AEGIS + "StackInstallStateFluent",
+                "as_of": FRESH, "value": {"Term": f"<{NS}state/{version}>"}})
+
+        self.assertEqual(gap(), [("not_reported", None, None)])
+        report(1, "1.8.0")
+        self.assertEqual(gap(), [("behind", "1.8.0", self.WRITER)])
+        report(2, "1.9.0")
+        self.assertEqual(gap(), [])
+
+
+@requires_rdflib
+@unittest.skipUnless(pyshacl, "pyshacl not installed")
+class Shapes(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.shapes = rdflib.Graph().parse(SHAPES)
+
+    def conforms(self, turtle):
+        data = rdflib.Graph().parse(data=turtle, format="turtle")
+        return pyshacl.validate(data, shacl_graph=self.shapes)[0]
+
+    def test_fixture_conforms(self):
+        self.assertTrue(self.conforms(FIXTURE))
+
+    def test_each_break_is_refused(self):
+        required = HEADER + requirements(record(pin="1.9.0"))
+        reported = HEADER + requirements(record()) + reports("box", (1, FRESH, [("1.9.0", BIN)]))
+        empty = HEADER + requirements(record()) + reports("box", (1, FRESH, []))
+        cases = {
+            "tag instead of version": (required, 'releasedVersion "1.10.0"', 'releasedVersion "v1.10.0"'),
+            "loose pin": (required, 'reviewedPin "1.9.0"', 'reviewedPin "latest"'),
+            "no role": (required, 'aegis:requiredOnRole "workstation" ;', ""),
+            "naive instant": (required, f'requiredFrom "{REQUIRED}"', 'requiredFrom "2026-12-10T00:00:00"'),
+            "inferred": (required, 'sourceKind "observed"', 'sourceKind "inferred"'),
+            "no source": (required, "prov:wasDerivedFrom", "rdfs:seeAlso"),
+            "copy without a path": (reported, f'aegis:installedPath "{BIN}" ;', ""),
+            "copies found but none listed": (empty, "copiesFound 0", "copiesFound 2"),
+            "copy listed but none found": (reported, "copiesFound 1", "copiesFound 0"),
+            "no count": (empty, "; aegis:copiesFound 0", ""),
+            "pair without a host": (reported, f"aegis:installHost <{NS}host/box> ;", ""),
+        }
+        for name, (good, old, new) in cases.items():
+            with self.subTest(name):
+                self.assertTrue(self.conforms(good))
+                self.assertIn(old, good)
+                self.assertFalse(self.conforms(good.replace(old, new)))
+
+    def test_no_rdfs_domain(self):
+        self.assertFalse(list(self.shapes.triples((None, rdflib.RDFS.domain, None))))
+
+
+class FakeForge(forge_provider.Forge):
+    def __init__(self, **releases):
+        self.releases = releases
+
+    def latest_release(self, repo):
+        tag = self.releases.get(repo.split("/")[1])
+        return tag and {"tag": tag, "published_at": "2026-12-15T10:00:00+02:00", "url": f"https://example.org/{tag}"}
+
+    def repository_url(self, repo):
+        return f"https://example.org/{repo}"
+
+
+class Producer(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo = Path(tmp.name)
+        self.git("init", "-q", "-b", "main")
+        self.pins(1, tool="1.8.0", other="0.1.0")
+        self.pins(2, tool="1.9.0", other="0.1.0")
+        self.set_by = self.git("rev-parse", "HEAD").strip()
+        self.pins(3, tool="1.9.0", other="0.2.0")  # moves the file, not this pin
+        self.members = {"pin_repository": "example/installer", "reviewed_at": "2026-12-01T00:00:00Z", "members": {
+            "tool": {"program": "tool", "repo": "example/tool", "tag": "tool-v{version}", "roles": ["workstation"],
+                     "pin": {"file": "pins.toml", "table": "tool"}}}}
+
+    def git(self, *args, date="2026-12-01T00:00:00+00:00"):
+        env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(self.repo), "GIT_CONFIG_NOSYSTEM": "1",
+               "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.org", "GIT_COMMITTER_NAME": "t",
+               "GIT_COMMITTER_EMAIL": "t@example.org", "GIT_AUTHOR_DATE": date, "GIT_COMMITTER_DATE": date}
+        return subprocess.run(["git", "-C", str(self.repo), *args], env=env, check=True,
+                              capture_output=True, text=True).stdout
+
+    def pins(self, day, **versions):
+        (self.repo / "pins.toml").write_text("".join(f'[{k}]\nversion = "{v}"\n' for k, v in versions.items()))
+        self.git("add", ".")
+        self.git("commit", "-qm", "pins", date=f"2026-12-0{day}T00:00:00+00:00")
+
+    def collect(self, **releases):
+        return sr.collect(self.members, self.repo, "main", FakeForge(**releases))
+
+    def test_pin_is_dated_by_the_commit_that_set_it(self):
+        [got] = self.collect(tool="tool-v1.10.0")
+        self.assertEqual((got["pin"], got["released"], got["required_from"], got["sourced_at"]),
+                         ("1.9.0", "1.10.0", "2026-12-02T00:00:00Z", "2026-12-15T08:00:00Z"))
+        self.assertIn(f"https://example.org/example/installer/blob/{self.set_by}/pins.toml", got["sources"])
+
+    def test_same_sources_give_the_same_bytes(self):
+        first = sr.turtle(self.collect(tool="tool-v1.10.0"), NS)
+        self.assertEqual(first, sr.turtle(self.collect(tool="tool-v1.10.0"), NS))
+        self.assertNotEqual(first, sr.turtle(self.collect(tool="tool-v1.11.0"), NS))
+
+    def test_unreadable_sources_refuse(self):
+        for releases in ({}, {"tool": "v1.10.0"}, {"tool": "tool-v1.10.0-rc1"}):
+            with self.subTest(releases=releases), self.assertRaises(sr.SourceError):
+                self.collect(**releases)
+        self.members["members"]["tool"]["pin"]["table"] = "absent"
+        with self.assertRaises(sr.SourceError):
+            self.collect(tool="tool-v1.10.0")
+
+    def test_the_reviewed_map_types_no_version(self):
+        reviewed = json.loads(sr.MEMBERS.read_text())
+        self.assertIsNone(re.search(r"[0-9]+\.[0-9]+", json.dumps(reviewed["members"])))
+        for name, member in reviewed["members"].items():
+            with self.subTest(name):
+                self.assertIn("{version}", member["tag"])
+                self.assertTrue(member["program"] and member["roles"])
+
+
+if __name__ == "__main__":
+    unittest.main()

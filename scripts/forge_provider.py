@@ -9,6 +9,7 @@ Each read returns None when the forge gave no usable answer.
 """
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 
@@ -36,6 +37,13 @@ class Forge:
         """Did the branch's latest completed CI run succeed?"""
         raise NotImplementedError
 
+    def latest_release(self, repo: str) -> dict | None:
+        """The newest stable release as {tag, published_at, url}."""
+        raise NotImplementedError
+
+    def repository_url(self, repo: str) -> str:
+        raise NotImplementedError
+
 
 class GitHub(Forge):
     """Reads through the gh CLI, which holds the credential."""
@@ -48,6 +56,17 @@ class GitHub(Forge):
         out = run(["gh", "run", "list", "-R", repo, "-b", branch, "--status", "completed",
                    "-L", "1", "--json", "conclusion", "--jq", ".[0].conclusion"])
         return None if not out or not out.strip() else out.strip() == "success"
+
+    def latest_release(self, repo):
+        out = run(["gh", "release", "view", "-R", repo, "--json", "tagName,publishedAt,url"])
+        try:
+            data = json.loads(out or "")
+            return {"tag": data["tagName"], "published_at": data["publishedAt"], "url": data["url"]}
+        except (ValueError, KeyError, TypeError):
+            return None
+
+    def repository_url(self, repo):
+        return f"https://github.com/{repo}"
 
 
 # None marks a forge that is known but not implemented yet.

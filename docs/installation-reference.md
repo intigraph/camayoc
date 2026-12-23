@@ -271,6 +271,8 @@ JSON request with `now` and either `discover: true`, `route: [fact changes]`, or
 `scripts/forge_provider.py`. `CAMAYOC_FORGE` selects it and defaults to
 `github`, the only one implemented. Any other value makes those blockers
 UNKNOWN, with the reason on stderr, and queries no forge.
+`scripts/stack_requirements.py` reads releases through the same provider and
+refuses to run with an unsupported one.
 
 Routing follows changed observations to their WorkItems, then reverse blocker
 edges to dependent work. Review routing follows verification links, including

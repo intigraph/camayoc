@@ -1,0 +1,21 @@
+{
+  "_comment": "Reviewed map of stack members: the program a reporter looks for, the repository whose latest release counts, where the installer pins it, and the host roles that need it. No version appears here; scripts/stack_requirements.py reads versions from the pins and the releases. Set reviewed_at when you change a member's roles, because it orders the new requirement after the old one. A member without a pin is required at its latest release.",
+  "version": 1,
+  "reviewed_at": "2026-12-23T00:00:00Z",
+  "pin_repository": "intigraph/tambo",
+  "members": {
+    "bobbin": {"program": "bobbin", "repo": "intigraph/bobbin", "tag": "v{version}", "pin": {"file": "builtins/pins.toml", "table": "bobbin"}, "roles": ["agent-workstation"]},
+    "camayoc": {"program": "cy", "repo": "intigraph/camayoc", "tag": "v{version}", "pin": {"file": "builtins/pins.toml", "table": "camayoc"}, "roles": ["agent-workstation"]},
+    "chaski": {"program": "chaski", "repo": "intigraph/chaski", "tag": "v{version}", "pin": {"file": "members/chaski.toml"}, "roles": ["agent-workstation"]},
+    "desire-path": {"program": "dp", "repo": "intigraph/desire-path", "tag": "v{version}", "pin": {"file": "builtins/pins.toml", "table": "desire-path"}, "roles": ["agent-workstation"]},
+    "quipu": {"program": "quipu", "repo": "intigraph/quipu", "tag": "quipu-ai-v{version}", "pin": {"file": "builtins/pins.toml", "table": "quipu"}, "roles": ["agent-workstation"]},
+    "quipu-server": {"program": "quipu-server", "repo": "intigraph/quipu", "tag": "quipu-ai-v{version}", "roles": ["graph-server"]},
+    "rikuy": {"program": "rikuy", "repo": "intigraph/rikuy", "tag": "rikuy-v{version}", "roles": ["brief-server"]},
+    "seeds": {"program": "sd", "repo": "intigraph/seeds", "tag": "seeds-ai-v{version}", "pin": {"file": "members/seeds.toml"}, "roles": ["agent-workstation"]},
+    "shantytown": {"program": "st", "repo": "intigraph/shantytown", "tag": "v{version}", "roles": ["agent-workstation"]},
+    "shanty": {"program": "shanty", "repo": "intigraph/shanty", "tag": "v{version}", "roles": ["agent-workstation"]},
+    "shuttle": {"program": "shuttle", "repo": "intigraph/shuttle", "tag": "v{version}", "pin": {"file": "members/shuttle.toml"}, "roles": ["agent-workstation"]},
+    "tambo": {"program": "tambo", "repo": "intigraph/tambo", "tag": "v{version}", "roles": ["agent-workstation"]},
+    "yupana": {"program": "yupana", "repo": "intigraph/yupana", "tag": "v{version}", "pin": {"file": "builtins/pins.toml", "table": "yupana"}, "roles": ["agent-workstation"]}
+  }
+}
