@@ -13,6 +13,7 @@ import time
 from dataclasses import dataclass
 import urllib.request
 import seed_change_custody as custody
+import seed_reads
 import seed_metadata_projection as projection
 import seed_work_items as native
 
@@ -113,6 +114,10 @@ def prove_absent(post,item):
     an exact, untruncated `false` from both (true, missing, truncated, a
     non-object or an error) is not proof of absence and returns False.
     """
+    if seed_reads.owner():
+        # A finite board roster cannot prove global absence. The caller
+        # can still establish non-application in its exact target graph.
+        return False
     subject=projection.A+item
     projection.safe_iri(subject)
     for query in (f'ASK {{ GRAPH ?g {{ <{subject}> ?p ?o }} }}',f'ASK {{ <{subject}> ?p ?o }}'):

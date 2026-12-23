@@ -268,6 +268,10 @@ def _charge(path: str) -> None:
 def _post(path: str, body: dict, *, client: str, form: bool = False,
           response_limit: int | None = None, write_id: str | None = None,
           operation: str | None = None) -> dict:
+    split_read = path == '/query' and 'CAMAYOC_SEEDS_OWNER' in os.environ
+    if split_read:
+        if 'graph' in body or ('tx' in body and not isinstance(body['tx'], dict)):
+            raise PlaneError('split query requires explicit dataset and qualified history')
     if write_id is not None:
         import re
         if path != '/knot' or not isinstance(write_id, str) or not re.fullmatch('[0-9a-f]{64}', write_id):
@@ -299,6 +303,8 @@ def _post(path: str, body: dict, *, client: str, form: bool = False,
             token = auth_token()
         except PlaneError:
             token = None  # Public reads stay available with a broken write credential.
+        if split_read and not token:
+            raise PlaneError('split query requires central read authority')
         if token:
             req.add_header("Authorization", f"Bearer {token}")
     _charge(path)
@@ -308,7 +314,11 @@ def _post(path: str, body: dict, *, client: str, form: bool = False,
             raw = r.read() if response_limit is None else r.read(response_limit + 1)
             if response_limit is not None and len(raw) > response_limit:
                 raise PlaneError("Response exceeds explicit byte budget")
-            return json.loads(raw or b"{}")
+            result = json.loads(raw or b"{}")
+            if split_read:
+                import seed_reads
+                seed_reads.complete(result)
+            return result
     except urllib.error.HTTPError as e:
         if e.code == 401 and is_write:
             e.close()

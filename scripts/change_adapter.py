@@ -60,6 +60,7 @@ import time
 import traceback
 
 import blocked_by as bb
+import seed_reads
 import planes
 import seed_work_items as native
 
@@ -474,7 +475,7 @@ def _page(post, sources, after, limit):
     for tag, branches, graphs in sources:
         query = _keyset_query(branches, after, limit)
         for graph in graphs:
-            result = post("/query", {"query": query, **({"graph": graph} if graph else {})})
+            result = seed_reads.select(post, query, graph)
             rows = result.get("rows")
             if not isinstance(rows, list) or result.get("truncated"):
                 raise ValueError(f"discovery page unproven in {graph or 'default'}")

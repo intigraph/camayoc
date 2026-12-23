@@ -7,7 +7,7 @@ not repeated snapshots. An uncertain effect freezes custody until read-back.
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import json
 from pathlib import Path
@@ -17,6 +17,7 @@ from urllib.parse import quote, unquote
 
 import seed_work_items as native
 import windows
+import seed_reads
 
 A = 'http://aegis.gastown.local/ontology/'
 S = native.SCHEMA
@@ -57,8 +58,10 @@ class Scope:
     owner: str
     priority: int
     month: str
+    route: dict | None = field(init=False, repr=False, compare=False)
 
     def __post_init__(self):
+        object.__setattr__(self, 'route', seed_reads.owner(self.board.graph))
         if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,63}', self.owner):
             raise Unknown('one explicit owner required')
         if type(self.priority) is not int or not 0 <= self.priority <= 4:
@@ -69,6 +72,8 @@ class Scope:
     @property
     def key(self):
         value = [self.server, self.board.graph, self.board.prefix, self.owner, self.priority]
+        if self.route:
+            value.append(seed_reads.identity(self.route))
         return hashlib.sha256(json.dumps(value).encode()).hexdigest()[:32]
 
     @property
@@ -297,6 +302,8 @@ class Journal:
 
     def consume(self, page, *, observed_at):
         observed_at = time(observed_at)
+        if self.scope.route:
+            seed_reads.verify_page(page, self.scope.route, self.cursor)
         end, events = transitions(self.scope, page, self.cursor)
         states = {k: json.loads(v) for k, v in self.db.execute('SELECT subject,state FROM items')}
         updates, observations = {}, []

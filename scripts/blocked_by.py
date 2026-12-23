@@ -55,6 +55,7 @@ from urllib.parse import unquote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import seed_reads
 import planes  # noqa: E402
 from ingest_work_items import BASE_NS  # noqa: E402
 
@@ -165,7 +166,10 @@ class BatchReads:
         if endpoint != "/query" or self.parts(body) is None:
             # Native authority queries and executable ASK conditions retain
             # their own protocol; only the adapter's single patterns coalesce.
-            result = self.post(endpoint, body)
+            if endpoint == "/query" and "graph" in body:
+                result = seed_reads.select(self.post, body["query"], body["graph"])
+            else:
+                result = self.post(endpoint, body)
             self.cache[key] = result
             return result
         self.pending[key] = body
@@ -235,12 +239,12 @@ class BatchReads:
             key = self.key("/query", body)
             if key not in self.cache:
                 if self.parts(body) is None:
-                    return select(self.__call__, query)
+                    return select(self.__call__, query, cached=True)
                 self._enqueue(key, body)
                 missing = True
         if missing:
             raise _PendingRead()
-        return select(self.__call__, query)
+        return select(self.__call__, query, cached=True)
 
     def flush(self):
         grouped = {}
@@ -252,7 +256,7 @@ class BatchReads:
             for request in requests:
                 count = len(self.parts(request[1])[1])
                 if count > self.MAX_BRANCHES:
-                    result = self.post("/query", request[1])
+                    result = seed_reads.select(self.post, request[1]["query"], graph)
                     self._check(result)
                     self.cache[request[0]] = result
                     continue
@@ -279,9 +283,8 @@ class BatchReads:
             columns.extend(mapping[v] for v in selected)
             for triple in triples:
                 branches.append(self._variable.sub(lambda m: mapping.get(m[0], m[0]), triple))
-        body = {"query": f"SELECT {' '.join(columns)} WHERE {{ {union(branches)} }}",
-                **({"graph": graph} if graph else {})}
-        result = self.post("/query", body)
+        query = f"SELECT {' '.join(columns)} WHERE {{ {union(branches)} }}"
+        result = seed_reads.select(self.post, query, graph)
         self._check(result)
         for (key, _), mapping in zip(batch, maps):
             rows, seen = [], set()
@@ -356,7 +359,7 @@ def _local(term: str) -> str:
     return _iri(term)[len(A):] if _iri(term).startswith(A) else term
 
 
-def select(post, query: str) -> list[dict]:
+def select(post, query: str, *, cached=False) -> list[dict]:
     """Rows from every graph a record can live in, de-duplicated."""
     if isinstance(post, BatchReads):
         return post.select(query)
@@ -364,7 +367,11 @@ def select(post, query: str) -> list[dict]:
         return post.post.select(query)
     seen, rows = set(), []
     for graph in graphs():
-        result = post("/query", {"query": query, **({"graph": graph} if graph else {})})
+        # Batching uses the original per-graph keys internally.
+        if cached:
+            result = post("/query", {"query": query, **({"graph": graph} if graph else {})})
+        else:
+            result = seed_reads.select(post, query, graph)
         if not isinstance(result.get("rows"), list) or result.get("truncated"):
             raise ValueError(f"query unproven in {graph or 'default'}: {query[:80]}")
         for row in result["rows"]:

@@ -14,6 +14,7 @@ from pathlib import Path
 import sqlite3
 import sys
 import time
+import seed_reads
 import planes
 import seed_change_custody as custody
 import seed_work_items as native
@@ -27,7 +28,7 @@ def discover(post, board, after):
     query = (f'SELECT ?id WHERE {{ GRAPH <{board.graph}> {{ '
              f'?s a <{native.SCHEMA}Action> ; <{native.SCHEMA}identifier> ?id . '
              f'FILTER(STR(?id) > {json.dumps(after)}) }} }} ORDER BY ?id LIMIT {PAGE+1}')
-    body = post('/query', {'query': query})
+    body = seed_reads.select(post, query)
     if (not isinstance(body, dict) or body.get('truncated') is not False
             or not isinstance(body.get('rows'), list)
             or len(body['rows']) > PAGE+1

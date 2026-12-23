@@ -8,6 +8,7 @@ import re
 from collections import defaultdict
 from datetime import datetime
 
+import seed_reads
 import planes
 
 MAX_ITEMS = 25
@@ -92,8 +93,8 @@ def candidates(response, words):
 def read(question, board, records, post, identifiers):
     words = terms(question)
     board, records = iri(board), iri(records)
-    control = post("/query", {"query": f"SELECT ?item FROM <{board}> WHERE {{ "
-                   f"?item a <{S}Action> }} LIMIT 1"})
+    control = seed_reads.select(post, f"SELECT ?item FROM <{board}> WHERE {{ "
+                                f"?item a <{S}Action> }} LIMIT 1")
     if not isinstance(control, dict) or not isinstance(control.get("rows"), list) or not control["rows"]:
         raise ValueError("native board visibility control unproven")
     if (not isinstance(identifiers, list) or not 1 <= len(identifiers) <= MAX_ITEMS
@@ -103,8 +104,7 @@ def read(question, board, records, post, identifiers):
         raise ValueError("one to25 distinct exact candidate identifiers required")
     raw = []
     for identifier in identifiers:
-        response = post("/ask", {"name": "camayoc_planned_actions",
-                                 "params": {"board": board, "identifier": identifier}})
+        response = seed_reads.named(post, "camayoc_planned_actions", board=board, identifier=identifier)
         if not isinstance(response, dict):
             raise ValueError("invalid native response")
         rows = response.get("rows")
@@ -120,7 +120,7 @@ def read(question, board, records, post, identifiers):
     query = (f"SELECT DISTINCT ?id ?about FROM <{records}> WHERE {{ "
              f"VALUES ?id {{ {identifiers} }} ?legacy <{A}identifier> ?id ; "
              f"<{A}about> ?about . }} LIMIT 101")
-    enrichment = post("/query", {"query": query})
+    enrichment = seed_reads.select(post, query)
     if not isinstance(enrichment, dict):
         raise ValueError("invalid topic enrichment response")
     links = enrichment.get("rows")

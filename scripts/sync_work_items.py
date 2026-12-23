@@ -18,6 +18,7 @@ import time
 
 import camayoc_metrics
 from ingest_work_items import BASE_NS, _entity_name, episode_for
+import seed_reads
 import planes
 
 INTERVAL = 60
@@ -177,8 +178,8 @@ def http_status(exc):
 def readback(body, post):
     """A control plus exact direct assertions, always scoped to observed records."""
     graph = body['graph']
-    control = post('/query', {'graph': graph, 'query':
-        f'SELECT ?s WHERE {{ ?s a ?t . FILTER(?t = <{BASE_NS}WorkItem>) }} LIMIT 1'})
+    control = seed_reads.select(post,
+        f'SELECT ?s WHERE {{ ?s a ?t . FILTER(?t = <{BASE_NS}WorkItem>) }} LIMIT 1', graph)
     if not isinstance(control.get('rows'), list) or not control['rows']:
         raise ValueError('WorkItem control unproven')
     item, observation = body['nodes']
@@ -189,7 +190,7 @@ def readback(body, post):
              f'<{BASE_NS}observes> <{BASE_NS}{observation["name"]}> . '
              f'<{BASE_NS}{observation["name"]}> a ?o ; <{BASE_NS}observedValue> {value} . '
              f'FILTER(?t = <{BASE_NS}WorkItem> && ?o = <{BASE_NS}Observation>) }}')
-    found = post('/query', {'graph': graph, 'query': query})
+    found = seed_reads.select(post, query, graph)
     if not isinstance(found.get('rows'), list) or found.get('truncated'):
         raise ValueError('WorkItem readback unproven')
     return bool(found['rows'])
@@ -590,7 +591,7 @@ def native_main(args):
                 return planes._post(endpoint,body,client='camayoc-ingress',operation='reconcile',**kwargs)
             def changes(**params):
                 # /changes is GET, with an explicit graph and whole-tx cursor.
-                request=urllib.request.Request(planes.SERVER+'/changes?'+urllib.parse.urlencode(params),
+                request=seed_reads.feed_request(journal.route, planes.SERVER, '/changes?'+urllib.parse.urlencode(params),
                     headers={'X-Quipu-Client':'camayoc-ingress',**planes.provenance_headers('camayoc-ingress')})
                 with urllib.request.urlopen(request,timeout=15) as response:
                     payload=response.read(custody.FEED_MAX_BYTES+1)
@@ -599,7 +600,7 @@ def native_main(args):
             def cursor_time(tx):
                 # The exact cursor transaction's timestamp (aegis-etv cursor age).
                 # Exact id or refuse: a neighbour's time would misstate the lag.
-                request=urllib.request.Request(planes.SERVER+'/transactions?'+urllib.parse.urlencode({'since':tx-1,'limit':1}),
+                request=seed_reads.feed_request(journal.route, planes.SERVER, '/transactions?'+urllib.parse.urlencode({'since':tx-1,'limit':1}),
                     headers={'X-Quipu-Client':'camayoc-ingress',**planes.provenance_headers('camayoc-ingress')})
                 with urllib.request.urlopen(request,timeout=10) as response:
                     payload=json.loads(response.read(64*1024))
