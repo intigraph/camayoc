@@ -34,7 +34,7 @@ class MemoryNaming(unittest.TestCase):
         existing = [r for r in self.ledger['pairs'] if r['old'] not in self.ledger['agent_memory']]
         with self.assertRaisesRegex(ValueError, 'collides'):
             agent_memory_ledger(ROOT, self.ledger['pairs'])
-        self.assertEqual(len(agent_memory_ledger(ROOT, existing)), 37)
+        self.assertEqual(len(agent_memory_ledger(ROOT, existing)), 39)
 
     def test_vocabulary_bridges_properties_and_directives_without_domains(self):
         g = self.proposal('01-ontology.json')
