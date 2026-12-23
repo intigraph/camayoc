@@ -487,6 +487,27 @@ class LocalStoreTests(unittest.TestCase):
         self.assertEqual(2, code)
         self.assertIn("an inferred record never overrides a human-declared one", err)
 
+    def test_a_decision_without_a_door_is_asked_for_one_and_not_written(self):
+        chose = "Ask for a door before this lands."
+        argv = ["record", "decision", "--by", "person-robin", "--about", "topic-public-launch",
+                "--topic", "board-access", "--chose", chose]
+        query = f'SELECT ?s WHERE {{ GRAPH ?g {{ ?s <{A}chose> "{chose}" }} }}'
+        from camayoc_cli import quipu
+        # The store refuses this too, with the same words. Watching the client
+        # proves cy asks by itself, whichever server version is behind it.
+        with mock.patch.object(quipu.Client, "_request", autospec=True,
+                               side_effect=quipu.Client._request) as sent:
+            code, out, err = self.cy(*argv, now="2026-10-28T10:30:00Z")
+        self.assertEqual((2, ""), (code, out), err)
+        sent.assert_not_called()
+        for part in ("--door two-way", "--door one-way", "--door-override"):
+            self.assertIn(part, err)
+        self.assertEqual([], self.post("/query", {"query": query, "verbose": True})["rows"])
+        # The same request lands once it is classified, so the query can see a write.
+        code, _, err = self.cy(*argv, "--door", "two-way", now="2026-10-28T10:30:01Z")
+        self.assertEqual(0, code, err)
+        self.assertEqual(1, len(self.post("/query", {"query": query, "verbose": True})["rows"]))
+
     def test_door_or_override_is_stored_on_the_decision(self):
         for i, (flag, path, value) in enumerate((
             ("--door", "door", "one-way"), ("--door", "door", "two-way"),
