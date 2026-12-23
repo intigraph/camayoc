@@ -1,0 +1,52 @@
+{
+    "conforms": false,
+    "violations": 4,
+    "warnings": 1,
+    "results": [
+        {
+            "severity": "Violation",
+            "focus_node": "https://example.org/d3",
+            "component": "http://www.w3.org/ns/shacl#PatternConstraintComponent",
+            "path": "http://aegis.gastown.local/ontology/expiresAt",
+            "value": "2026-12-31T00:00:00+05:00",
+            "source_shape": "_:bd19f3bb2eb074251e567608e41d8d8b",
+            "message": "A memory record's expiry is one UTC xsd:dateTime ending in Z."
+        },
+        {
+            "severity": "Violation",
+            "focus_node": "https://example.org/r2",
+            "component": "http://www.w3.org/ns/shacl#MinCountConstraintComponent",
+            "path": "http://aegis.gastown.local/ontology/recordedBy",
+            "value": null,
+            "source_shape": "_:d7c68cfccc22a01a926840de1ce1e83",
+            "message": "Not recorded: the record does not say which agent wrote it; set SHANTY_AGENT."
+        },
+        {
+            "severity": "Violation",
+            "focus_node": "https://example.org/d3",
+            "component": "http://www.w3.org/ns/shacl#MinCountConstraintComponent",
+            "path": "http://www.w3.org/2000/01/rdf-schema#label",
+            "value": null,
+            "source_shape": "_:cd4655f01a7814d46dee7cd2f1a50ff4",
+            "message": "Not recorded: the record has no label (camayoc tool bug; report it)."
+        },
+        {
+            "severity": "Warning",
+            "focus_node": "https://example.org/r1",
+            "component": "http://www.w3.org/ns/shacl#MinCountConstraintComponent",
+            "path": "http://aegis.gastown.local/ontology/supersededAt",
+            "value": null,
+            "source_shape": "_:b531100a253d9f11b37943097cad8175",
+            "message": "A superseded memory record should say when it was superseded."
+        },
+        {
+            "severity": "Violation",
+            "focus_node": "https://example.org/d2",
+            "component": "http://www.w3.org/ns/shacl#MinCountConstraintComponent",
+            "path": "http://aegis.gastown.local/ontology/chose",
+            "value": null,
+            "source_shape": "_:cef8c1b6ac3d7826f8417e88b334b166",
+            "message": "Not recorded: a decision needs what was chosen (--chose)."
+        }
+    ]
+}

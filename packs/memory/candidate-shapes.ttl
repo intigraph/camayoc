@@ -1,0 +1,26 @@
+# Shapes that enforce lemmas nothing enforced before. CANDIDATES: do not load
+# this file. `scripts/lemma.py enforce` prints only the shapes whose lemma a
+# person has accepted.
+#
+# A SHOULD or MAY shape carries quipu:onViolation "emit" on its node shape.
+# Severity alone does not make it advisory: Quipu's /knot refuses a write on a
+# Warning or Info result, although /episode admits it (docs/design/lemmas.md).
+@prefix aegis: <http://aegis.gastown.local/ontology/> .
+@prefix quipu: <http://quipu.dev/ontology/> .
+@prefix sh:    <http://www.w3.org/ns/shacl#> .
+@prefix xsd:   <http://www.w3.org/2001/XMLSchema#> .
+
+aegis:MemoryExpiryShape a sh:NodeShape ;
+    sh:targetSubjectsOf aegis:naturalKey ;
+    sh:property [
+        sh:path aegis:expiresAt ; sh:maxCount 1 ; sh:datatype xsd:dateTime ; sh:pattern "Z$" ;
+        sh:severity sh:Violation ;
+        sh:message "A memory record's expiry is one UTC xsd:dateTime ending in Z." ] .
+
+aegis:MemorySupersededAtShape a sh:NodeShape ;
+    sh:targetSubjectsOf aegis:supersededBy ;
+    quipu:onViolation "emit" ;
+    sh:property [
+        sh:path aegis:supersededAt ; sh:minCount 1 ;
+        sh:severity sh:Warning ;
+        sh:message "A superseded memory record should say when it was superseded." ] .

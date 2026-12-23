@@ -99,7 +99,14 @@ def ontology_terms() -> dict[str, set[str]]:
     query. Neither is right. The reuse block in ontology/core.ttl is.
     """
     # The loaded feedback shape set includes its own vocabulary declarations.
-    text = ONTOLOGY.read_text() + "\n" + (ROOT / "shapes/desire-path.shapes.ttl").read_text()
+    # The memory vocabulary is generated separately from core, and its pack
+    # records the terms its queries reuse.
+    text = "\n".join(path.read_text() for path in (
+        ONTOLOGY,
+        ROOT / "shapes/desire-path.shapes.ttl",
+        ROOT / "ontology/agent-memory.ttl",
+        ROOT / "packs/memory/vocabulary.ttl",
+    ))
     terms: dict[str, set[str]] = {p: set() for p in GROUNDED_PREFIXES}
     for prefix in GROUNDED_PREFIXES:
         declared = re.findall(

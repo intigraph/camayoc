@@ -1,0 +1,34 @@
+# Synthetic memory records with planted defects:
+#   d1 sound    d2 says nothing was chosen    d3 has no label and an odd expiry
+#   r1 sound but superseded without an instant    r2 has no recording agent
+@prefix aegis: <http://aegis.gastown.local/ontology/> .
+@prefix ex:    <https://example.org/> .
+@prefix rdfs:  <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd:   <http://www.w3.org/2001/XMLSchema#> .
+
+ex:d1 a aegis:Decision ;
+    aegis:naturalKey ex:k1 ; rdfs:label "Export as JSON" ; aegis:sourceKind "declared" ;
+    aegis:recordedAt "2026-12-01T00:00:00Z"^^xsd:dateTime ; aegis:recordedBy "editor" ;
+    aegis:contentHash "sha256:0000000000000000000000000000000000000000000000000000000000000001" ;
+    aegis:door "two-way" ; aegis:chose "JSON" ; aegis:decidedBy ex:ana ; aegis:about ex:guide ; aegis:topic ex:export .
+ex:d2 a aegis:Decision ;
+    aegis:naturalKey ex:k2 ; rdfs:label "Pick a glossary format" ; aegis:sourceKind "declared" ;
+    aegis:recordedAt "2026-12-01T00:00:00Z"^^xsd:dateTime ; aegis:recordedBy "editor" ;
+    aegis:contentHash "sha256:0000000000000000000000000000000000000000000000000000000000000002" ;
+    aegis:door "two-way" ; aegis:decidedBy ex:ana ; aegis:about ex:guide ; aegis:topic ex:glossary .
+ex:d3 a aegis:Decision ;
+    aegis:naturalKey ex:k3 ; aegis:sourceKind "declared" ;
+    aegis:recordedAt "2026-12-01T00:00:00Z"^^xsd:dateTime ; aegis:recordedBy "editor" ;
+    aegis:contentHash "sha256:0000000000000000000000000000000000000000000000000000000000000003" ;
+    aegis:expiresAt "2026-12-31T00:00:00+05:00"^^xsd:dateTime ;
+    aegis:door "two-way" ; aegis:chose "Weekly" ; aegis:decidedBy ex:ana ; aegis:about ex:guide ; aegis:topic ex:cadence .
+ex:r1 a aegis:Reference ;
+    aegis:naturalKey ex:k4 ; rdfs:label "Preview route" ; aegis:sourceKind "observed" ;
+    aegis:recordedAt "2026-12-01T00:00:00Z"^^xsd:dateTime ; aegis:recordedBy "editor" ;
+    aegis:contentHash "sha256:0000000000000000000000000000000000000000000000000000000000000004" ;
+    aegis:subject ex:guide ; aegis:topic ex:preview ; aegis:locator "/old" ; aegis:supersededBy ex:r2 .
+ex:r2 a aegis:Reference ;
+    aegis:naturalKey ex:k4 ; rdfs:label "Preview route" ; aegis:sourceKind "observed" ;
+    aegis:recordedAt "2026-12-02T00:00:00Z"^^xsd:dateTime ; aegis:supersedes ex:r1 ;
+    aegis:contentHash "sha256:0000000000000000000000000000000000000000000000000000000000000005" ;
+    aegis:subject ex:guide ; aegis:topic ex:preview ; aegis:locator "/preview" .

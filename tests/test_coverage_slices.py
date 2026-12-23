@@ -190,11 +190,12 @@ class SuiteTotalTests(unittest.TestCase):
         # Infrastructure adds four unwritten questions and one admission gap.
         # Discussion participation adds one profile/query activation gap.
         # Desire Path adds two stored questions on cross-host feedback.
-        self.assertEqual(17, figures["slices"])
+        self.assertEqual(18, figures["slices"])
         # Finished workflow-run metadata adds one expressible, unwritten query.
         # Branch identity and label membership add two profile and query gaps.
-        self.assertEqual(144, figures["total"])
-        self.assertEqual(46, figures["covered"])
+        # Agent memory adds seven questions, all answered by generated queries.
+        self.assertEqual(151, figures["total"])
+        self.assertEqual(53, figures["covered"])
         # Brief adds four offline command questions, without installed receipt queries.
         # Recipes add four offline questions without installed queries.
         self.assertEqual(48, figures["unwritten"])
