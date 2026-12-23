@@ -8,6 +8,7 @@
 @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
 
 ex:d1 a bobbin:Decision ;
+    bobbin:door "two-way" ;
     rdfs:label "Carry stored queries as queries.ttl" ;
     bobbin:about ex:pendant-format ;
     bobbin:chose "queries.ttl" ;

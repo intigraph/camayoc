@@ -108,6 +108,7 @@ ex:step-verify
 
 ex:decision-impl
     a aegis:Decision ;
+    aegis:door "two-way" ;
     rdfs:label "expose health as its own endpoint" ;
     aegis:sourceKind "observed" ;
     aegis:chose "a dedicated /health route" ;
@@ -199,6 +200,7 @@ ex:omission-read-spec
 
 ex:decision-prune-read
     a aegis:Decision ;
+    aegis:door "two-way" ;
     rdfs:label "prune the spec-reading step from the deploy path" ;
     aegis:sourceKind "declared" ;
     aegis:chose "assume path followers already hold the spec" ;
