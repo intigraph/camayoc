@@ -1913,23 +1913,96 @@ class ReceiverTests(unittest.TestCase):
             self.assertEqual("old\n", path.read_text())
             err.write.assert_called_once_with("github-ingress metrics write failed: OSError\n")
 
-    def test_concurrency_cap_closes_extra_connections(self):
+    def full_receiver(self):
+        """A receiver whose only slot is held by a client that never finishes its headers."""
         self.tearDown()
-        self.spool, self.wake = gi.Spool(":memory:"), threading.Event()
-        handler = gi.make_handler(self.spool, SECRET, {"intigraph/camayoc"}, "/hooks/github", self.wake)
-        self.server = gi.LimitedServer(("127.0.0.1", 0), handler, max_concurrent=1)
+        self.spool, self.wake, self.metrics = gi.Spool(":memory:"), threading.Event(), gi.Metrics()
+        handler = gi.make_handler(self.spool, SECRET, {"intigraph/camayoc"}, "/hooks/github", self.wake,
+                                  metrics=self.metrics)
+        self.server = gi.LimitedServer(("127.0.0.1", 0), handler, max_concurrent=1, metrics=self.metrics)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        slow = self.connect()
+        slow.sendall(b"POST /hooks/github HTTP/1.1\r\nHost: x\r\n")
+        self.addCleanup(slow.close)
+        self.until(lambda: self.server.slots._value == 0)
+        return slow
+
+    def connect(self):
         import socket
-        slow = socket.create_connection(("127.0.0.1", self.server.server_address[1]))
-        slow.sendall(b"POST /hooks/github HTTP/1.1\r\nHost: x\r\n")  # holds the one slot
-        try:
-            import time as _t
-            _t.sleep(0.2)
-            with self.assertRaises((ConnectionError, http.client.RemoteDisconnected, OSError)):
-                self.post(delivery("pull_request.closed"))
-        finally:
-            slow.close()
+        client = socket.create_connection(("127.0.0.1", self.server.server_address[1]), timeout=5)
+        self.addCleanup(client.close)
+        return client
+
+    def until(self, reached):
+        import time as _t
+        end = _t.monotonic() + 5
+        while not reached():
+            self.assertLess(_t.monotonic(), end, "not reached in 5 s")
+            _t.sleep(0.01)
+
+    def test_full_receiver_answers_503_counts_and_logs_the_delivery(self):
+        from unittest import mock
+        slow = self.full_receiver()
+        rec = delivery("pull_request.closed")
+        with mock.patch("sys.stderr") as err:
+            self.assertEqual(503, self.post(rec)[0])
+            self.until(lambda: err.write.called)
+        self.assertEqual({"busy": 1}, self.metrics.counts)
+        line = err.write.call_args.args[0]
+        self.assertRegex(line, r"^github-ingress verdict=busy status=503 event=pull_request delivery=[0-9A-Fa-f-]{8,64}\n$")
         self.assertEqual({}, self.spool.counts())
+        slow.close()
+        self.until(lambda: self.server.slots._value == 1)
+        self.assertEqual(202, self.post(rec)[0])  # the refused delivery can come again
+        self.assertEqual({"pending": 1}, self.spool.counts())
+
+    def test_body_still_being_sent_does_not_lose_the_503(self):
+        import socket
+        import time as _t
+        self.full_receiver()
+        client = self.connect()
+        client.sendall(b"POST /hooks/github HTTP/1.1\r\nContent-Length: 2097152\r\n\r\n")
+        client.recv(1, socket.MSG_PEEK)  # the answer is here, the body is not sent yet
+        for _ in range(8):
+            client.sendall(b"x" * 262144)  # a closed connection would be reset here
+            _t.sleep(0.02)
+        self.assertTrue(client.recv(64).startswith(b"HTTP/1.0 503 "))
+
+    def test_silent_clients_never_block_the_accept_loop(self):
+        import time as _t
+        self.full_receiver()
+        first = self.connect()  # held by the one refusal thread for its headers
+        self.until(lambda: self.server.refusals._value == 0)
+        started = _t.monotonic()
+        answers = [self.connect().recv(64) for _ in range(20)]
+        self.assertLess(_t.monotonic() - started, gi.BUSY_SECONDS / 2)
+        self.assertTrue(all(a.startswith(b"HTTP/1.0 503 ") for a in answers), answers)
+        self.assertTrue(first.recv(64).startswith(b"HTTP/1.0 503 "))
+        self.until(lambda: self.server.refusals._value == 1)
+        self.assertEqual({"busy": 21}, self.metrics.counts)
+
+    def test_busy_log_takes_ids_from_headers_only(self):
+        from unittest import mock
+        self.full_receiver()
+        client = self.connect()
+        with mock.patch("sys.stderr") as err:
+            client.sendall(b"POST / HTTP/1.1\r\nX-GitHub-Delivery: bad id\r\nX-GitHub-Event: Evil=1\r\n\r\n"
+                           b"\r\nX-GitHub-Delivery: 12345678-aaaa\r\n")
+            self.assertTrue(client.recv(64).startswith(b"HTTP/1.0 503 "))
+            self.until(lambda: err.write.called)
+        err.write.assert_called_once_with("github-ingress verdict=busy status=503 event=- delivery=-\n")
+
+    def test_listen_queue_holds_a_burst(self):
+        self.assertEqual(128, gi.LimitedServer.request_queue_size)
+
+    def test_count_is_published_by_the_next_record(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "github_ingress.prom"
+            metrics = gi.Metrics(path)
+            metrics.count("busy")
+            self.assertFalse(path.exists())
+            metrics.record("accepted")
+            self.assertIn('camayoc_github_ingress_requests_total{verdict="busy"} 1', path.read_text())
 
     def test_trickling_clients_cannot_hold_every_slot(self):
         """wu's reproduction: clients that send one header byte just inside the
