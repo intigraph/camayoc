@@ -1,0 +1,609 @@
+"""What the connector's two ruling tools write (connector/core/server.py, card.py).
+
+A5: a directive needs the operator's verbatim text and lands declared, unsigned
+and without a card. A6: a decision lands proposed and unsigned with a card; only
+a passkey tap through Quipu's own attest routes makes it read as approved.
+
+The live cases run a real quipu-server on a throwaway store. The operator is a
+software passkey made for the test, and the sign-in is the connector suite's
+stub issuer.
+"""
+import base64
+import hashlib
+import json
+import os
+import re
+import secrets
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from unittest.mock import patch
+
+import test_connector_core as core
+from camayoc_cli import memory, planes, quipu
+from quipu_bin_guard import QUIPU_MEMORY_SERVER, requires_quipu_memory_server
+from scratch_curator import ScratchCurator, publication
+from test_cy_cli import TEST_SHAPES
+
+ROOT = Path(__file__).resolve().parents[1]
+front = core.front
+card = sys.modules["card"]
+RIKUY = json.loads((ROOT / "tests/fixtures/connector-card/rikuy.json").read_text(encoding="utf-8"))
+A = memory.ns()
+LABEL = "http://www.w3.org/2000/01/rdf-schema#label"
+B = RIKUY["boundary"]
+
+
+def b64(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).decode().rstrip("=")
+
+
+ORIGIN = "https://cards.example.test"
+SIGNER_ID = b64(b"connector-test")
+WHO = {"signer": SIGNER_ID, "audience": "", "origin": ORIGIN, "rpId": "cards.example.test",
+       "actor": "operator@example.test"}
+DECISION = {"chose": "Ship the paper edition", "about": "system-press", "topic": "press-run", "door": "two-way",
+            "rationale": "Readers asked for it", "over": ["Web only", "Both"], "decidedIn": "demo-1"}
+DIRECTIVE = {"rule": "Never print on Fridays.", "appliesTo": "crew", "topic": "press-run",
+             "traceabilityDueAt": "2030-11-28T08:00:00Z",
+             "verbatim": "  dont EVER print on fridays!!\n\tseriously \u2014 \"never\" \\o/ "}
+
+
+class RikuyFormat(unittest.TestCase):
+    """The card and the answer are byte for byte what Rikuy's own model builds."""
+
+    def test_request_manifest(self):
+        request = card.build_request(RIKUY["iri"], RIKUY["fields"], revision=2, item_revision=7,
+                                     expires_at=1900000000)
+        self.assertEqual(RIKUY["manifest"], card._dumps(request))
+
+    def test_answers(self):
+        for name, action, option, comment in (("approve", "choose", "Approve", ""),
+                                              ("later", "later", None, "not now"),
+                                              ("comment", "comment", None, "why?\nreally")):
+            built = card.answer_proposal(RIKUY["request"], B, "c2lnbmVy", operation_id="ab" * 32,
+                                         action=action, option=option, comment=comment)
+            self.assertEqual(RIKUY["proposals"][name], card._dumps(built), name)
+
+    def test_the_scratch_curator_keeps_every_guard_of_rikuys_curator(self):
+        request = RIKUY["request"]
+        previous = {**request, "revision": 1, "itemRevision": 6}
+
+        def clauses(update):
+            text = re.sub(r"\?\w+", "?v", re.sub(r"\s+", " ", update))
+            return sorted(re.findall(r"(?:<[^>]*>|\?v) (?:<[^>]*>|\?v) (?:\"(?:[^\"\\]|\\.)*\"(?:\^\^<[^>]*>)?|<[^>]*>|\?v)"
+                                     r"|FILTER NOT EXISTS|sameTerm|GRAPH <[^>]*>", text))
+
+        self.assertEqual(clauses(RIKUY["first"]), clauses(publication(B, previous, None)))
+        self.assertEqual(clauses(RIKUY["next"]), clauses(publication(B, request, previous)))
+
+    def test_the_request_id_covers_every_field(self):
+        before = card.request_id(RIKUY["iri"], RIKUY["fields"])
+        for name in RIKUY["fields"]:
+            changed = {**RIKUY["fields"], name: ["https://example.test/changed"]}
+            self.assertNotEqual(before, card.request_id(RIKUY["iri"], changed), name)
+        self.assertNotEqual(before, card.request_id(RIKUY["iri"] + "x", RIKUY["fields"]))
+
+
+class Configuration(unittest.TestCase):
+    def test_bad_card_files_refuse_to_start(self):
+        good = {"boundary": B, "operators": {"Operator": {**WHO, "audience": "x"}}}
+        bad = [{}, {**good, "extra": 1}, {**good, "operators": {}},
+               {**good, "boundary": {**B, "answerGraph": B["requestGraph"]}},
+               {**good, "operators": {"Operator": {"signer": "x"}}}]
+        env = {"CONNECTOR_RESOURCE": core.RESOURCE, "CONNECTOR_ISSUER": core.ISSUER,
+               "CONNECTOR_INTROSPECTION_URL": "http://x/i", "CONNECTOR_SUBJECTS": "op-1=Operator",
+               "CONNECTOR_READ_GRAPHS": core.ALLOWED[0]}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "card.json")
+            env["CONNECTOR_CARD_FILE"] = str(path)
+            path.write_text(json.dumps(good))
+            self.assertEqual(B, front.Config.from_env(env).cards.boundary)
+            for data in bad:
+                path.write_text(json.dumps(data))
+                with self.subTest(data=str(data)[:60]), self.assertRaises(front.ConfigError):
+                    front.Config.from_env(env)
+
+
+class WithoutCards(core.ConnectorCase):
+    def test_a_decision_is_refused_when_nobody_could_sign_it(self):
+        result = self.call("record_decision", DECISION)
+        self.assertTrue(result["isError"])
+        self.assertIn("Unavailable: nothing was recorded", result["content"][0]["text"])
+        self.assertEqual([], core.Quipu.calls)
+
+    def test_a_directive_without_the_operators_words_is_refused(self):
+        for verbatim in (None, "", " \n", ["two", "texts"], 7):
+            result = self.call("record_directive", {**DIRECTIVE, "verbatim": verbatim})
+            self.assertTrue(result["isError"], verbatim)
+            self.assertIn("operator's own words", result["content"][0]["text"])
+        self.assertEqual([], core.Quipu.calls)
+
+    def test_the_tools_say_what_they_do(self):
+        _, _, body = self.post({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        tools = {t["name"]: t for t in body["result"]["tools"]}
+        self.assertIn("verbatim", tools["record_directive"]["inputSchema"]["required"])
+        self.assertIn("decidedIn", tools["record_decision"]["inputSchema"]["required"])
+        self.assertNotIn("supersede", tools["record_decision"]["inputSchema"]["properties"])
+        self.assertTrue(tools["decision_status"]["annotations"]["readOnlyHint"])
+
+
+class NoSecondSigningPath(unittest.TestCase):
+    def test_the_connector_reads_receipts_and_never_signs(self):
+        requested = set()
+        for name in ("server.py", "card.py"):
+            source = (ROOT / "connector/core" / name).read_text(encoding="utf-8")
+            requested |= set(re.findall(r'"(/(?:attest|deck)[^"]*)"', source))
+        self.assertEqual({"/attest/receipt"}, requested)
+
+    def test_the_connector_has_no_way_to_publish(self):
+        for name in ("server.py", "card.py"):
+            source = (ROOT / "connector/core" / name).read_text(encoding="utf-8")
+            for word in ("/update", "INSERT", "CARD_TOKEN", "scratch_curator"):
+                self.assertNotIn(word, source, name)
+        self.assertNotIn("urllib", (ROOT / "connector/core/card.py").read_text(encoding="utf-8"))
+
+
+@requires_quipu_memory_server
+class LiveStore(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from cryptography.hazmat.primitives.asymmetric import ec
+        cls.temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.temp.cleanup)
+        home = Path(cls.temp.name)
+        (home / ".bobbin").mkdir()
+        (home / ".bobbin/config.toml").write_text(
+            f'[quipu]\nbase_ns = "{A}"\n[quipu.server]\nattest_http = true\n')
+        cls.server_env = {"HOME": str(home), "PATH": os.environ["PATH"]}
+        cls.key = ec.generate_private_key(ec.SECP256R1())
+        point = cls.key.public_key().public_numbers()
+        cose = (bytes([0xA5, 1, 2, 3, 0x26, 0x20, 1, 0x21, 0x58, 0x20]) + point.x.to_bytes(32, "big")
+                + bytes([0x22, 0x58, 0x20]) + point.y.to_bytes(32, "big"))
+        cls.quipu("signer", "enroll", "--credential-id", SIGNER_ID, "--cose-key", b64(cose),
+                  "--scheme", "webauthn-es256", "--origin", ORIGIN, "--rp-id", WHO["rpId"],
+                  "--actor", WHO["actor"], "--graph", B["answerGraph"],
+                  "--expires-at", str(int(time.time()) + 86400))
+        cls.quipu("signer", "protect-graph", B["answerGraph"])
+        cls.quipu("signer", "enable")
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            bind = f"127.0.0.1:{s.getsockname()[1]}"
+        cls.base = "http://" + bind
+        cls.server = subprocess.Popen([QUIPU_MEMORY_SERVER, "--db", "store.db", "--bind", bind], cwd=home,
+                                      env=cls.server_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        cls.addClassCleanup(cls.server.wait, 10)
+        cls.addClassCleanup(cls.server.terminate)
+        for _ in range(150):
+            try:
+                cls.api("/health")
+                break
+            except OSError:
+                time.sleep(.1)
+        else:
+            raise RuntimeError("the scratch quipu-server did not start")
+        cls.api("/knot", {"turtle": (ROOT / "ontology/core.ttl").read_text(), "actor": "test"})
+        cls.api("/shapes", {"action": "load", "name": "agent-memory",
+                            "turtle": (ROOT / "shapes/agent-memory.shapes.ttl").read_text()})
+        cls.api("/shapes", {"action": "load", "name": "test-person", "turtle": TEST_SHAPES})
+        for graph in [planes.plane_for(k) for k in planes.ROUTES] + [B["requestGraph"], B["itemGraph"]]:
+            cls.api("/graph/create", {"graph": graph})
+        cls.api("/knot", {"actor": "test", "turtle": (
+            f'<{A}Operator> a <{A}Person> ; <{LABEL}> "Operator" . <{A}system-press> <{LABEL}> "Press" . '
+            f'<{A}mem/topic/press-run> a <{A}MemoryTopic> ; <{LABEL}> "press-run" .')})
+        cls.issuer = core._serve(core.Issuer)
+        cls.addClassCleanup(cls.issuer.server_close)
+        cls.addClassCleanup(cls.issuer.shutdown)
+        # The audience names this store; Quipu states it in every challenge.
+        probe = cls.api("/attest/challenge", {
+            "signer": SIGNER_ID, "graph": B["answerGraph"], "expect": [],
+            "datums": [{"s": "urn:x:probe", "p": "urn:x:p", "o": {"kind": "str", "value": "never committed"}}]})
+        cls.who = {**WHO, "audience": probe["challenge"]["audience"]}
+
+    @classmethod
+    def quipu(cls, *args):
+        binary = Path(QUIPU_MEMORY_SERVER).with_name("quipu")
+        done = subprocess.run([str(binary), *args, "--db", "store.db"], cwd=cls.temp.name, env=cls.server_env,
+                              capture_output=True, text=True, timeout=60)
+        if done.returncode:
+            raise AssertionError(f"quipu {args[:2]}: {done.stderr}")
+
+    @classmethod
+    def api(cls, path, body=None):
+        req = urllib.request.Request(cls.base + path, data=None if body is None else json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"},
+                                     method="GET" if body is None else "POST")
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            return json.load(resp)
+
+    @classmethod
+    def update(cls, text):
+        req = urllib.request.Request(cls.base + "/update", data=text.encode(), method="POST",
+                                     headers={"Content-Type": "application/sparql-update"})
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            return json.load(resp)
+
+    def setUp(self):
+        self.n = getattr(type(self), "_n", 0) + 1
+        type(self)._n = self.n
+        self.item = f"demo-{self.n}"
+        self.set_item(3)
+        self.about = f"press-{self.n}"
+        self.api("/knot", {"actor": "test", "turtle": f'<{A}{self.about}> <{LABEL}> "Press {self.n}" .'})
+        env = patch.dict(os.environ, {
+            "QUIPU_SERVER": self.base, "QUIPU_AUTH_TOKEN": "", "QUIPU_AUTH_TOKEN_FILE": os.devnull,
+            "XDG_STATE_HOME": self.temp.name})
+        env.start()
+        self.addCleanup(env.stop)
+        for name in ("CAMAYOC_NOW", "CAMAYOC_GRAPH_ROUTES", "CAMAYOC_INSTANCE_BASE"):
+            os.environ.pop(name, None)
+        cards = card.CardConfig(B, {"Operator": self.who})
+        self.curator = ScratchCurator(self.base, cards, quipu.Client)
+        self.serve(front.Config(
+            resource=core.RESOURCE, issuer=core.ISSUER, introspection_url=self.introspection(),
+            subjects={"op-1": "Operator"}, read_graphs=list(core.ALLOWED), port=0, cards=cards),
+            curator=self.curator)
+
+    def introspection(self):
+        return f"http://127.0.0.1:{self.issuer.server_address[1]}/introspect"
+
+    def serve(self, config, **kwargs):
+        server = front.build(config, **kwargs)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{server.server_address[1]}"
+
+    post = core.ConnectorCase.post
+    call = core.ConnectorCase.call
+
+    # -- helpers ----------------------------------------------------------------------
+
+    def set_item(self, revision, status=None):
+        item = f"<{B['itemPrefix']}{self.item}>"
+        graph, version, state = (f"<{B[k]}>" for k in ("itemGraph", "revisionPredicate", "statusPredicate"))
+        self.update(f"DELETE WHERE {{ GRAPH {graph} {{ {item} {version} ?v }} }}")
+        self.update(f"DELETE WHERE {{ GRAPH {graph} {{ {item} {state} ?s }} }}")
+        self.update(f"INSERT DATA {{ GRAPH {graph} {{ {item} {version} {revision} ; "
+                    f"{state} <{status or B['openStatus']}> }} }}")
+
+    def rows(self, where):
+        return [{k: quipu.value(v) for k, v in row.items()} for row in
+                self.api("/query", {"query": f"SELECT * WHERE {{ {where} }}", "verbose": True})["rows"]]
+
+    def facts(self, iri, kind):
+        return {r["p"]: r["o"] for r in self.rows(f"GRAPH <{planes.plane_for(kind)}> {{ <{iri}> ?p ?o }}")}
+
+    def cards(self):
+        """This test's cards, newest revision first."""
+        found = [json.loads(r["m"]) for r in self.rows(
+            f"GRAPH <{B['requestGraph']}> {{ ?r <{card.NS}requestManifest> ?m }}")]
+        return sorted((c for c in found if c["seed"].endswith("/" + self.item)), key=lambda c: -c["revision"])
+
+    def propose(self, **changes):
+        result = self.call("record_decision", {**DECISION, "about": self.about, "decidedIn": self.item, **changes})
+        self.assertFalse(result["isError"], result)
+        return result["structuredContent"]
+
+    def status(self, iri):
+        result = self.call("decision_status", {"iri": iri})
+        self.assertFalse(result["isError"], result)
+        return result["structuredContent"]
+
+    def tap(self, request, option=card.APPROVE, action="choose", comment="", key=None, alter=None):
+        """What the card does on the operator's phone: challenge, passkey, commit."""
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import ec
+        proposal = card.answer_proposal(request, B, SIGNER_ID, operation_id=secrets.token_hex(32), action=action,
+                                        option=option if action == "choose" else None, comment=comment)
+        if alter:
+            alter(proposal)
+        issued = self.api("/attest/challenge", proposal)
+        client = json.dumps({"type": "webauthn.get", "challenge": issued["webauthn_challenge"],
+                             "origin": ORIGIN, "crossOrigin": False}, separators=(",", ":")).encode()
+        type(self)._count = getattr(type(self), "_count", 0) + 1
+        auth = hashlib.sha256(WHO["rpId"].encode()).digest() + b"\x05" + self._count.to_bytes(4, "big")
+        signature = (key or self.key).sign(auth + hashlib.sha256(client).digest(), ec.ECDSA(hashes.SHA256()))
+        return self.api("/attest/commit", {"nonce": issued["challenge"]["nonce"], "client_data_json": b64(client),
+                                           "authenticator_data": b64(auth), "signature": b64(signature)})
+
+    # -- A5 ---------------------------------------------------------------------------
+
+    def test_a5_directive_is_verbatim_declared_unsigned_and_has_no_card(self):
+        before = self.rows(f"GRAPH <{B['requestGraph']}> {{ ?s ?p ?o }}")
+        result = self.call("record_directive", {**DIRECTIVE, "appliesTo": self.about})
+        self.assertFalse(result["isError"], result)
+        iri = result["structuredContent"]["iri"]
+        facts = self.facts(iri, "declared")
+        self.assertEqual(DIRECTIVE["verbatim"], facts[A + "verbatim"])
+        self.assertEqual("declared", facts[A + "sourceKind"])
+        self.assertEqual(A + "Operator", facts[A + "issuedBy"])
+        self.assertEqual("camayoc-connector", facts[A + "recordedBy"])
+        self.assertFalse([p for p in facts if "attest" in p.lower() or "signature" in p.lower()])
+        self.assertEqual(before, self.rows(f"GRAPH <{B['requestGraph']}> {{ ?s ?p ?o }}"))
+
+    # -- A6 ---------------------------------------------------------------------------
+
+    def test_a6_untapped_decision_is_proposed_and_the_tap_approves_it(self):
+        out = self.propose()
+        iri = out["iri"]
+        self.assertEqual(("proposed", False, True), (out["status"], out["signed"], out["published"]))
+        self.assertEqual({}, self.facts(iri, "declared"))
+        facts = self.facts(iri, "inferred")
+        self.assertEqual(("inferred", "proposed"), (facts[A + "sourceKind"], facts[memory.WORK_STATUS]))
+        [request] = self.cards()
+        self.assertEqual((out["card"], ["Approve", "Reject"]), (request["id"], request["options"]))
+        for text in (DECISION["chose"], DECISION["rationale"], *DECISION["over"], iri):
+            self.assertIn(text, request["title"])
+        untapped = self.status(iri)
+        self.assertEqual(("proposed", False), (untapped["status"], untapped["signed"]))
+
+        self.tap(request, action="comment", comment="looks good")
+        self.assertEqual("proposed", self.status(iri)["status"], "a comment is not an approval")
+
+        receipt = self.tap(request)
+        signed = self.status(iri)
+        self.assertEqual(("approved", True, receipt["receipt_iri"], WHO["actor"]),
+                         (signed["status"], signed["signed"], signed["receipt"], signed["actor"]))
+        self.assertEqual("approved", self.propose()["status"], "a repeat must not ask again")
+        self.assertEqual(1, len(self.cards()))
+
+    def test_reject_and_later_do_not_approve(self):
+        iri = self.propose()["iri"]
+        self.tap(self.cards()[0], action="later")
+        self.assertEqual(("deferred", False), tuple(self.status(iri)[k] for k in ("status", "signed")))
+        self.assertTrue(self.propose()["published"], "asking again after Later puts a new card up")
+        self.tap(self.cards()[0], option=card.REJECT)
+        self.assertEqual(("rejected", False), tuple(self.status(iri)[k] for k in ("status", "signed")))
+        self.assertEqual("rejected", self.propose()["status"])
+
+    def test_forged_and_ordinary_answers_do_not_approve(self):
+        from cryptography.hazmat.primitives.asymmetric import ec
+        iri = self.propose()["iri"]
+        [request] = self.cards()
+        with self.assertRaises(urllib.error.HTTPError) as refused:
+            self.tap(request, key=ec.generate_private_key(ec.SECP256R1()))
+        refused.exception.close()
+        op, receipt = "urn:rikuy:operation:" + "ab" * 32, "urn:quipu:attest:" + "cd" * 32
+        fake = (f"<{op}> <{card.NS}request> <{request['id']}> ; <{card.NS}revision> 1 ; "
+                f'<{card.NS}optionLabel> "Approve" ; <{A}attestedBy> <{receipt}>')
+        with self.assertRaises(urllib.error.HTTPError) as refused:
+            self.update(f"INSERT DATA {{ GRAPH <{B['answerGraph']}> {{ {fake} }} }}")
+        refused.exception.close()
+        self.update(f"INSERT DATA {{ GRAPH <{B['requestGraph']}> {{ {fake} }} }}")
+        self.assertEqual(("proposed", False), tuple(self.status(iri)[k] for k in ("status", "signed")))
+
+    def test_a_receipt_quipu_did_not_verify_for_this_operator_is_unknown(self):
+        iri = self.propose()["iri"]
+        self.tap(self.cards()[0])
+        real = quipu.Client._request
+        doctored = {
+            "unverified": lambda r: r.update(verified=False),
+            "absent": lambda r: r.update(found=False, verified=False, receipt=None),
+            "another receipt": lambda r: r.update(receipt_iri="urn:quipu:attest:" + "0" * 64),
+            "another person": lambda r: r["receipt"]["challenge"].update(actor="someone@example.test"),
+            "another content": lambda r: r["receipt"].update(content_hash="sha256:" + "0" * 64),
+            "recorded too late": lambda r: r["receipt"].update(recorded_at=r["receipt"]["challenge"]["expires_at"]),
+        }
+        for name, change in doctored.items():
+            def reply(client, path, *args, **kwargs):
+                out = real(client, path, *args, **kwargs)
+                if path == "/attest/receipt":
+                    change(out)
+                return out
+
+            with self.subTest(name), patch.object(quipu.Client, "_request", reply):
+                result = self.call("decision_status", {"iri": iri})
+                self.assertTrue(result["isError"])
+                self.assertIn("UNKNOWN", result["content"][0]["text"])
+        self.assertEqual("approved", self.status(iri)["status"])
+
+    def test_a_signed_answer_that_skips_a_condition_is_unknown_not_approved(self):
+        iri = self.propose()["iri"]
+        self.tap(self.cards()[0], alter=lambda p: p["expect"].pop(3))
+        result = self.call("decision_status", {"iri": iri})
+        self.assertTrue(result["isError"])
+        self.assertIn("UNKNOWN", result["content"][0]["text"])
+
+    def test_a_decision_edited_after_the_tap_is_no_longer_approved(self):
+        iri = self.propose()["iri"]
+        self.tap(self.cards()[0])
+        self.assertTrue(self.status(iri)["signed"])
+        plane, chose = planes.plane_for("inferred"), A + "chose"
+        self.update(f'DELETE {{ GRAPH <{plane}> {{ <{iri}> <{chose}> ?old }} }} '
+                    f'INSERT {{ GRAPH <{plane}> {{ <{iri}> <{chose}> "Burn the press" }} }} '
+                    f'WHERE {{ GRAPH <{plane}> {{ <{iri}> <{chose}> ?old }} }}')
+        self.assertEqual("Burn the press", self.facts(iri, "inferred")[chose])
+        self.assertFalse(self.status(iri)["signed"])
+
+    def test_a_proposal_never_replaces_a_ruling_and_recall_marks_it(self):
+        ruling = memory.record("decision", {**DECISION, "about": self.about, "decidedIn": None, "by": "Operator",
+                                            "chose": "Web only"}, env={"QUIPU_AGENT": "test"})
+        self.assertEqual(0, ruling.code, ruling.lines)
+        iri = self.propose()["iri"]
+        self.assertNotIn(A + "supersededBy", self.facts(ruling.data["iri"], "declared"))
+        again = memory.record("decision", {**DECISION, "about": self.about, "decidedIn": None, "by": "Operator",
+                                           "chose": "Web only"}, env={"QUIPU_AGENT": "test"})
+        self.assertEqual("unchanged", again.data["status"])
+        text = self.call("recall_decision", {"about": self.about})["content"][0]["text"].splitlines()
+        [proposed] = [line for line in text if iri in line]
+        [declared] = [line for line in text if ruling.data["iri"] in line]
+        self.assertIn("PROPOSED, not approved", proposed)
+        self.assertIn("(declared,", declared)
+
+    def test_without_a_verified_open_item_nothing_at_all_is_written(self):
+        """No proposal, no card and no other transaction, and the refusal says how to retry."""
+        item = f"<{B['itemPrefix']}{self.item}>"
+        real = quipu.Client._request
+
+        def board_read(change):
+            def reply(client, path, body=None, *args, **kwargs):
+                if B["itemGraph"] in json.dumps(body or {}):
+                    return change(real(client, path, body, *args, **kwargs))
+                return real(client, path, body, *args, **kwargs)
+            return patch.object(quipu.Client, "_request", reply)
+
+        def lost(_):
+            raise quipu.Unreachable("connection lost")
+
+        def extra(predicate, value):
+            self.update(f"INSERT DATA {{ GRAPH <{B['itemGraph']}> {{ {item} <{B[predicate]}> {value} }} }}")
+
+        def set_up_none():
+            pass
+
+        def closed():
+            self.set_item(4, "https://schema.org/CompletedActionStatus")
+
+        def two_states():
+            self.set_item(5)
+            extra("statusPredicate", "<https://schema.org/CompletedActionStatus>")
+
+        def two_revisions():
+            self.set_item(6)
+            extra("revisionPredicate", "7")
+
+        def reopen():
+            self.set_item(8)
+
+        cases = [
+            ("absent", None, set_up_none, None, "must name one board item"),
+            ("blank", " ", set_up_none, None, "must name one board item"),
+            ("not an item", "x> } #", set_up_none, None, "must name one board item"),
+            ("unknown item", "demo-none", set_up_none, None, "was not found"),
+            ("closed", self.item, closed, None, "is not open"),
+            ("two states", self.item, two_states, None, "is ambiguous"),
+            ("two revisions", self.item, two_revisions, None, "is ambiguous"),
+            ("board unreachable", self.item, reopen, lost, "could not be checked"),
+            ("partial answer", self.item, reopen, lambda out: {**out, "truncated": True}, "could not be checked"),
+        ]
+        for name, target, prepare, change, message in cases:
+            prepare()
+            args = {**DECISION, "about": self.about, "decidedIn": target}
+            if target is None:
+                del args["decidedIn"]
+            before = self.api("/watermark")
+            with self.subTest(name):
+                if change:
+                    with board_read(change):
+                        result = self.call("record_decision", args)
+                else:
+                    result = self.call("record_decision", args)
+                text = result["content"][0]["text"]
+                self.assertTrue(result["isError"])
+                self.assertIn(message, text)
+                self.assertIn("Send it again with decidedIn set to an open board item", text)
+                self.assertEqual(before, self.api("/watermark"), "the store has a new transaction")
+        self.assertEqual([], self.rows(f"GRAPH ?g {{ ?s <{A}about> <{A}{self.about}> }}"))
+        self.assertEqual([], self.cards())
+        # The same store and the same decision do write once the item is open.
+        before = self.api("/watermark")
+        self.propose()
+        self.assertNotEqual(before, self.api("/watermark"))
+
+    def test_an_ordinary_connector_refuses_before_anything_is_sent(self):
+        """Every setting an operator could have, an old writer credential included, and no curator."""
+        iri = self.propose()["iri"]
+        settings, credential = Path(self.temp.name, "card.json"), Path(self.temp.name, "card-token")
+        settings.write_text(json.dumps({"boundary": B, "operators": {"Operator": self.who}}))
+        credential.write_text("an-old-writer-credential\n")
+        env = {"CONNECTOR_RESOURCE": core.RESOURCE, "CONNECTOR_ISSUER": core.ISSUER,
+               "CONNECTOR_INTROSPECTION_URL": self.introspection(), "CONNECTOR_SUBJECTS": "op-1=Operator",
+               "CONNECTOR_READ_GRAPHS": core.ALLOWED[0], "CONNECTOR_PORT": "0"}
+        stale = {**env, "CONNECTOR_CARD_FILE": str(settings), "CONNECTOR_CARD_TOKEN_FILE": str(credential)}
+        sent, real = [], urllib.request.urlopen
+
+        def record(request, *args, **kwargs):
+            url = request if isinstance(request, str) else request.full_url
+            if url.startswith(self.base):
+                sent.append(url)
+            return real(request, *args, **kwargs)
+
+        for name, environment in (("no card settings", env), ("stale card settings", stale)):
+            for dry_run in (False, True):
+                with self.subTest(name, dry_run=dry_run):
+                    self.serve(front.Config.from_env(environment))
+                    before = self.api("/watermark")
+                    with patch.object(urllib.request, "urlopen", record):
+                        result = self.call("record_decision", {
+                            **DECISION, "chose": "Something new", "about": self.about, "decidedIn": self.item,
+                            "dry_run": dry_run})
+                    self.assertTrue(result["isError"])
+                    self.assertIn("Unavailable: nothing was recorded", result["content"][0]["text"])
+                    self.assertEqual([], sent)
+                    self.assertEqual(before, self.api("/watermark"))
+        self.assertEqual(1, len(self.cards()))
+        # The settings are still good for reading, which also shows that `record` sees requests.
+        with patch.object(urllib.request, "urlopen", record):
+            self.assertEqual("proposed", self.status(iri)["status"])
+        self.assertTrue(sent)
+
+    def test_the_curator_gets_the_decision_its_request_id_and_the_item_revision(self):
+        out = self.propose()
+        fields, _ = self.curator.desk.decision(out["iri"])
+        self.assertEqual([{"decision": out["iri"], "request": card.request_id(out["iri"], fields),
+                           "seed": B["itemPrefix"] + self.item, "itemRevision": 3}], self.curator.handoffs)
+        self.assertEqual((out["card"], 3), (self.cards()[0]["id"], self.cards()[0]["itemRevision"]))
+
+    def test_an_item_that_changes_during_the_handoff_gets_no_card(self):
+        real = memory.record
+
+        def change_item(*args, **kwargs):
+            out = real(*args, **kwargs)
+            self.set_item(4)
+            return out
+
+        with patch.object(memory, "record", change_item):
+            result = self.call("record_decision", {**DECISION, "about": self.about, "decidedIn": self.item})
+        self.assertTrue(result["isError"])
+        self.assertEqual(3, self.curator.handoffs[0]["itemRevision"])
+        self.assertEqual([], self.cards())
+
+    def test_a_lost_handoff_is_unknown_and_asks_for_a_check_first(self):
+        args = {**DECISION, "about": self.about, "decidedIn": self.item}
+        with patch.object(ScratchCurator, "send", side_effect=OSError("lost")):
+            result = self.call("record_decision", args)
+        self.assertTrue(result["isError"])
+        text = result["content"][0]["text"]
+        self.assertIn("UNKNOWN whether its card is on the Brief", text)
+        self.assertLess(text.index("Call decision_status"), text.index("Send the same decision again only if"))
+        iri = result["structuredContent"]["iri"]
+        self.assertEqual("unknown", result["structuredContent"]["status"])
+        self.assertIsNone(self.status(iri)["card"])
+        repaired = self.propose()
+        self.assertEqual((iri, True), (repaired["iri"], repaired["published"]))
+        self.assertEqual(1, len(self.cards()))
+
+    def test_a_lost_reply_after_the_card_landed_is_a_success(self):
+        real = ScratchCurator.send
+
+        def lose_reply(curator, update):
+            real(curator, update)
+            raise TimeoutError()
+
+        with patch.object(ScratchCurator, "send", lose_reply):
+            self.assertTrue(self.propose()["published"])
+
+    def test_a_moved_item_gets_a_fresh_card(self):
+        self.assertTrue(self.propose()["published"])
+        self.assertFalse(self.propose()["published"])
+        self.set_item(9)
+        self.assertTrue(self.propose()["published"])
+        self.assertEqual([(2, 9), (1, 3)], [(c["revision"], c["itemRevision"]) for c in self.cards()])
+
+    def test_dry_run_writes_nothing(self):
+        out = self.propose(dry_run=True)
+        self.assertEqual("dry-run", out["status"])
+        self.assertEqual({}, self.facts(out["iri"], "inferred"))
+        self.assertEqual([], self.cards())
+
+
+if __name__ == "__main__":
+    unittest.main()

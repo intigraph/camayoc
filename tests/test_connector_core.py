@@ -298,10 +298,10 @@ class IdentityA9(ConnectorCase):
 
         with patch.object(memory, "record", side_effect=fake_record):
             self.assertFalse(self.call("record_preference", {"topic": "tea", "prefers": "green"})["isError"])
-            self.assertFalse(self.call("record_decision", {"by": "Stiwi", "about": "x", "topic": "t",
-                                                           "door": "two-way", "chose": "a"})["isError"])
+            self.assertFalse(self.call("record_directive", {"issuedBy": "Stiwi", "appliesTo": "crew", "topic": "t",
+                                                            "rule": "a", "verbatim": "a"})["isError"])
         self.assertEqual("Stiwi", seen[0][1]["person"])
-        self.assertEqual("Stiwi", seen[1][1]["by"])
+        self.assertEqual("Stiwi", seen[1][1]["issuedBy"])
         for _, _, kwargs in seen:
             self.assertEqual("camayoc-connector", memory.agent_name(kwargs["env"]))
             self.assertTrue(kwargs["source"].startswith("camayoc:connector "))
