@@ -26,6 +26,7 @@ It is read only when ``CONNECTOR_CURATOR_HANDOFF`` is ``on``. The default is off
 """
 from __future__ import annotations
 
+import contextlib
 import http.client
 import json
 import os
@@ -242,7 +243,9 @@ class Journal:
             raise NotSent("the handoff journal can't be written") from None
 
     def close(self, handoff: dict) -> None:
-        self._file(handoff).unlink(missing_ok=True)
+        # A file that can't be removed only stops this tuple from being sent again.
+        with contextlib.suppress(OSError):
+            self._file(handoff).unlink()
 
 
 class Curator:
@@ -261,7 +264,10 @@ class Curator:
         self.transport.check()
 
     def send(self, handoff: dict) -> dict:
-        body = encode(handoff)
+        try:
+            body = encode(handoff)
+        except ValueError:
+            raise NotSent("the handoff is not valid") from None
         self.journal.open(handoff)
         try:
             status, raw = self.transport.post(body)

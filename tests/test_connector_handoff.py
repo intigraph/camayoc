@@ -109,6 +109,23 @@ class OneAttempt(unittest.TestCase):
                 self.assertEqual(2 if again else 1, transport.posts)
                 self.assertEqual(0 if again else 1, len(list(self.journal.directory.glob(f"*-{number}.json"))))
 
+    def test_a_journal_that_cannot_be_cleaned_changes_no_answer(self):
+        transport = Transport((409, raw({"outcome": "conflict"})))
+        curator = handoff.Curator(transport, self.journal)
+        with patch.object(Path, "unlink", side_effect=PermissionError()):
+            with self.assertRaises(handoff.Refused):
+                curator.send(TUPLE)
+            curator.settle(TUPLE)
+        with self.assertRaises(handoff.Unresolved):
+            curator.send(TUPLE)
+        self.assertEqual(1, transport.posts)
+
+    def test_a_handoff_that_is_not_valid_is_not_sent(self):
+        transport = Transport(TimeoutError())
+        with self.assertRaises(handoff.NotSent):
+            handoff.Curator(transport, self.journal).send({**TUPLE, "seed": "demo-1"})
+        self.assertEqual((0, []), (transport.posts, list(self.journal.directory.iterdir())))
+
     def test_without_a_journal_nothing_is_sent(self):
         transport = Transport((409, raw({"outcome": "conflict"})))
         curator = handoff.Curator(transport, handoff.Journal(self.journal.directory / "absent"))

@@ -401,7 +401,7 @@ class LiveStore(ScratchStore):
         self.assertEqual(1, len(self.cards()), "a repeat must not bring a deferred card back")
         iri = self.reject_another()
         self.assertEqual(("rejected", False), tuple(self.status(iri)[k] for k in ("status", "signed")))
-        self.assertEqual("rejected", self.propose()["status"])
+        self.assertEqual("rejected", self.propose(chose="Ship the audio edition")["status"])
 
     def test_forged_and_ordinary_answers_do_not_approve(self):
         from cryptography.hazmat.primitives.asymmetric import ec
