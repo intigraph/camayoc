@@ -318,6 +318,9 @@ class LocalStoreRedirectTests(unittest.TestCase):
         cls.proc = subprocess.Popen([QUIPU_SERVER_BIN, "--db", str(Path(cls.temp.name) / "store.db"),
                                      "--bind", f"127.0.0.1:{port}"], cwd=cls.temp.name,
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # tearDownClass does not run when setUpClass fails; these do, last one first.
+        cls.addClassCleanup(cls.proc.wait, timeout=5)
+        cls.addClassCleanup(cls.proc.kill)
         for _ in range(50):
             try:
                 cls.post("/health")
