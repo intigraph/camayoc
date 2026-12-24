@@ -95,12 +95,17 @@ GROUP = "github"
 CLIENT = "camayoc-github-ingress"
 MAX_BODY = 5 * 1024 * 1024
 MAX_HEADERS = 64  # GitHub sends about 20; the stdlib's own ceiling is 100
-MAX_CONCURRENT = 32  # requests in flight; more are closed without an answer
+MAX_CONCURRENT = 32  # requests in flight; more get 503 and count as busy
+LISTEN_QUEUE = 128  # connections the kernel holds until the receiver takes them
+BUSY_SECONDS = 1.0  # a refused client may send its headers, then read its answer, this long each
 REQUEST_DEADLINE = 10.0  # seconds for one whole request: headers, body and answer
 REJECT_BURST = 30  # rejected requests allowed back to back ...
 REJECT_RATE = 1.0  # ... then this many per second; beyond that, 429 before reading
 _EVENT = re.compile(r"[a-z_]{1,64}")
 _DELIVERY = re.compile(r"[0-9A-Fa-f-]{8,64}")
+_BUSY_EVENT = re.compile(rb"\r\nX-GitHub-Event:[ \t]*([a-z_]{1,64})[ \t]*\r\n", re.I)
+_BUSY_DELIVERY = re.compile(rb"\r\nX-GitHub-Delivery:[ \t]*([0-9A-Fa-f-]{36})[ \t]*\r\n", re.I)
+_BUSY_ANSWER = b"HTTP/1.0 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
 API = "https://api.github.com"
 ZERO_SHA = "0" * 40
 OPEN_PAGE = 100  # one page of open PRs per repo per cycle; a full page is treated as truncated
@@ -2077,7 +2082,14 @@ class Metrics:
         # Starts at the start time, so "no accepted delivery for N hours" counts
         # from whichever is later: the last delivery or the restart.
         self.last_accepted = clock()
-        self.lock = threading.Lock()
+        self.lock = threading.Lock()  # counters only, never held during disk I/O
+        self.publishing = threading.Lock()  # one textfile writer at a time
+
+    def count(self, verdict: str) -> None:
+        """Count without writing the textfile; the next record() publishes it.
+        Never waits for the disk, not even while a record() does."""
+        with self.lock:
+            self.counts[verdict] = self.counts.get(verdict, 0) + 1
 
     def record(self, verdict: str, ignored: tuple[str, str] | None = None) -> None:
         with self.lock:
@@ -2086,19 +2098,27 @@ class Metrics:
                 self.ignored[ignored] = self.ignored.get(ignored, 0) + 1
             if verdict == "accepted":
                 self.last_accepted = self.clock()
-            if self.path is None:
-                return
+        if self.path is not None:
+            self._publish()
+
+    def _publish(self) -> None:
+        # The snapshot is taken by the thread that may write now, so a later
+        # file never holds older numbers than an earlier one.
+        with self.publishing:
+            with self.lock:
+                counts, ignored = sorted(self.counts.items()), sorted(self.ignored.items())
+                last_accepted = self.last_accepted
             lines = ["# HELP camayoc_github_ingress_requests_total Webhook requests by verdict since start.",
                      "# TYPE camayoc_github_ingress_requests_total counter"]
             lines += [f'camayoc_github_ingress_requests_total{{verdict="{v}"}} {n}'
-                      for v, n in sorted(self.counts.items())]
+                      for v, n in counts]
             lines += ["# TYPE camayoc_github_ingress_events_total counter"]
             lines += [f'camayoc_github_ingress_events_total{{event="{event}",action="{action}",'
                       f'outcome="ignored_at_receive"}} {n}'
-                      for (event, action), n in sorted(self.ignored.items())]
+                      for (event, action), n in ignored]
             lines += ["# HELP camayoc_github_ingress_last_accepted_timestamp_seconds Last accepted delivery, or process start if none since.",
                       "# TYPE camayoc_github_ingress_last_accepted_timestamp_seconds gauge",
-                      f"camayoc_github_ingress_last_accepted_timestamp_seconds {self.last_accepted:.0f}"]
+                      f"camayoc_github_ingress_last_accepted_timestamp_seconds {last_accepted:.0f}"]
             data = ("\n".join(lines) + "\n").encode()
             tmp = self.path.with_name(self.path.name + ".tmp")
             try:
@@ -2162,17 +2182,93 @@ class SeenBodies:
 
 
 class LimitedServer(ThreadingHTTPServer):
-    """At most MAX_CONCURRENT requests in flight; the rest are closed unanswered."""
+    """At most MAX_CONCURRENT requests in flight; the rest get 503 and are counted
+    and logged as busy, so GitHub's failed delivery has a trace here too.
+
+    The accept loop never waits for a refused client or the disk: a short-lived
+    thread refuses it, and beyond as many of those it is answered and counted only."""
 
     daemon_threads = True
+    request_queue_size = LISTEN_QUEUE
 
-    def __init__(self, address, handler, max_concurrent: int = MAX_CONCURRENT):
+    def __init__(self, address, handler, max_concurrent: int = MAX_CONCURRENT, metrics: Metrics | None = None):
         self.slots = threading.BoundedSemaphore(max_concurrent)
+        self.refusals = threading.BoundedSemaphore(max_concurrent)
+        self.metrics = metrics or Metrics()
+        self.known_events = frozenset(load_mapping()[0]["events"])
         super().__init__(address, handler)
+
+    def _refuse_now(self, request) -> None:
+        self.metrics.count("busy")
+        try:
+            request.setblocking(False)
+            request.send(_BUSY_ANSWER)
+        except OSError:
+            pass
+        self.shutdown_request(request)
+
+    @staticmethod
+    def _read_for(request, seconds: float, limit: int, until: bytes | None = None) -> bytes:
+        """Read until `until`, the end, `limit` bytes or `seconds` in total.
+        A timeout or a broken connection returns what came before it."""
+        end, data, size = time.monotonic() + seconds, b"", 0
+        while size < limit and (left := end - time.monotonic()) > 0:
+            try:
+                request.settimeout(left)
+                chunk = request.recv(65536)
+            except OSError:
+                break
+            if not chunk:
+                break
+            size += len(chunk)
+            if until is not None:
+                data += chunk
+                if until in data:
+                    break
+        return data
+
+    def _claimed_ids(self, head: bytes) -> tuple[str, str]:
+        """A known event and a whole delivery id from complete header lines, else "-".
+
+        No signature was checked: they are a claim to match against GitHub's
+        delivery list, never proof of a sender."""
+        head = head.partition(b"\r\n\r\n")[0] + b"\r\n" if b"\r\n\r\n" in head \
+            else head[:head.rfind(b"\r\n") + 2]  # drop a line that was cut short
+        found = [match[1].decode() if match else "" for match in
+                 (_BUSY_EVENT.search(head), _BUSY_DELIVERY.search(head))]
+        return (found[0] if found[0] in self.known_events else "-",
+                found[1] if _GUID.fullmatch(found[1]) else "-")
+
+    def _refuse(self, request) -> None:
+        status = "-"
+        try:
+            head = self._read_for(request, BUSY_SECONDS, 65536, b"\r\n\r\n")
+            try:
+                request.settimeout(BUSY_SECONDS)
+                request.sendall(_BUSY_ANSWER)
+                status = "503"
+                request.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+            self.metrics.count("busy")
+            event, delivery = self._claimed_ids(head)
+            sys.stderr.write(f"github-ingress verdict=busy status={status} "
+                             f"event={event} delivery={delivery} ids=unverified\n")
+            # closing with unread input resets the connection and can lose the answer
+            self._read_for(request, BUSY_SECONDS, MAX_BODY)
+        finally:
+            self.shutdown_request(request)
+            self.refusals.release()
 
     def process_request(self, request, client_address):
         if not self.slots.acquire(blocking=False):
-            self.shutdown_request(request)
+            if not self.refusals.acquire(blocking=False):
+                return self._refuse_now(request)
+            try:
+                threading.Thread(target=self._refuse, args=(request,), daemon=True).start()
+            except RuntimeError:  # no thread available
+                self.refusals.release()
+                self._refuse_now(request)
             return
         try:
             super().process_request(request, client_address)
@@ -3050,7 +3146,7 @@ def main(argv: list[str] | None = None) -> int:
                                             max_pending=args.max_pending,
                                             sources=(SourceAllowlist(args.source_allowlist, args.source_max_age)
                                                      if args.source_allowlist else None)),
-                               max_concurrent=args.max_concurrent)
+                               max_concurrent=args.max_concurrent, metrics=metrics)
         if not args.no_drain:
             worker = threading.Thread(target=run_drain_loop, daemon=True, kwargs=dict(
                 spool=spool, actor=args.actor, writer=writer, repos=repos, wake=wake, stop=stop,
