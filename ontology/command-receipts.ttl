@@ -1,0 +1,12 @@
+@prefix camayoc: <https://w3id.org/intigraph/camayoc/core/ns#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+# Reuse the exact declaration in camayoc_cli/data/recipes.shapes.ttl. Keeping it
+# separate documents the term without publishing the private receipt shapes.
+# The term is new, so it has no legacy identifier, mapping pair or alias.
+camayoc:callerReaction a rdf:Property ;
+    rdfs:label "caller reaction" ;
+    rdfs:comment "Label of the reaction whose firing made the call, as stated by the caller. Attribution only: it authorises nothing. With q:eventId it identifies the firing." ;
+    rdfs:range xsd:string .

@@ -169,8 +169,10 @@ cy brief --caller-reaction rikuy-release-pin --caller-event EVENT_ID \
 The Receipt already names its CommandCall, and the call names the command, so
 one receipt links reaction, firing and command. The reaction label and event ID
 together identify the firing. `eventId` is the existing term for a producer
-event identity. `callerReaction` is new, and its namespace document does not
-publish it yet. Both sit on the Receipt because the CommandCall shape is closed.
+event identity. `callerReaction` is new. `ontology/command-receipts.ttl` declares
+it, and the namespace builder carries it into the core namespace document. The
+public document lists it only after that generated file is next published. Both
+sit on the Receipt because the CommandCall shape is closed.
 
 - **Pairing.** Supply both options or neither. Each value is 1 to 256
   characters: an ASCII letter or digit, then letters, digits or

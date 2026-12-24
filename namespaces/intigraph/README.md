@@ -88,3 +88,14 @@ schema admission or permission to arm an emitter.
 the frozen mapping snapshots stay unchanged. The builder checks their source
 declarations, semantic roles and collisions and records the ledger hash. This
 adds source candidates and aliases without loading or activating them.
+
+## Command receipt attribution
+
+`ontology/command-receipts.ttl` declares `callerReaction` in the core namespace.
+A command Receipt uses it to name the reaction that made the call; see
+[caller context](../../docs/design/interfaces-v0.md#caller-context). The term is
+new, so it has no legacy identifier, mapping pair or alias, and
+`unpublished_pairs` does not count it. The builder writes the declaration to
+`camayoc/core/ns.ttl`. It adds no domain, shape or authority, and the receipt
+shapes stay in the command package. The public core document lists the term only
+after that generated file is published.

@@ -225,6 +225,16 @@ class BriefTests(unittest.TestCase):
         self.assertEqual(2, self.cy(*flags, 'rikuy-pin', self.args['tag'])[0])
         self.assertEqual([('asserted', *CALLER)] * 2 + [('rejected', *CALLER)] * 3, self.contexts(self.graph()))
 
+    def test_missing_bound_parameter_is_refused_with_its_caller(self):
+        for arguments in ({}, {'tag': None}, {'other': 'rikuy-v1.2.3'}):
+            with self.subTest(arguments=arguments):
+                self.receipts.unlink(missing_ok=True)
+                self.assertEqual(2, interfaces.call('brief.rikuy-pin', arguments, CALLER).code)
+                graph = self.graph()
+                self.assertEqual([('rejected', *CALLER)], self.contexts(graph))
+                self.assertEqual([Literal('validation')], list(graph.objects(None, Q.callRejectionReason)))
+        self.assertFalse(self.counter.exists())
+
     def test_direct_calls_carry_no_caller_context(self):
         self.assertEqual(0, self.cy('rikuy-pin', self.args['tag'])[0])
         self.assertEqual(2, self.cy('rikuy-pin', 'bad-tag')[0])
