@@ -5005,6 +5005,54 @@ same repository filters as the drain. The result counts pending rows and
 those eligible for supersession across the snapshot.</p>
 <pre><code class="language-sh">python3 scripts/github_ingress.py drain --preview-coalescing --spool COPY.db --actor preview
 </code></pre>
+<h3 id="passed-actions-jobs-settle-without-a-write"><a class="header" href="#passed-actions-jobs-settle-without-a-write">Passed Actions jobs settle without a write</a></h3>
+<p>Most deliveries are GitHub Actions jobs that passed. The run's
+<code>workflow_run.completed</code> already records that outcome, so a passed job
+(<code>success</code> or <code>skipped</code>) is settled as <code>skipped</code>, outside the
+<code>--batch-limit</code> rows. It is never counted as <code>written</code> and records no activity
+key. Every other conclusion is written, as are all workflow runs and all
+checks from other apps.</p>
+<p>A reader takes the newest run of a check name. If a failure was written and
+its passing rerun was not, that check would stay red. A pass is therefore
+skipped only when the spool can show that no such failure exists:</p>
+<ul>
+<li><code>check_bad</code> remembers each check (repository node, head SHA, name) seen
+with another conclusion, whatever happened to that delivery. The key
+ignores the app and the workflow, so it can only keep too many passes. A
+<code>rerequested</code> check counts too: it would otherwise stay queued.</li>
+<li><code>run_created</code> remembers when each workflow run was created. A rerun keeps
+its run ID and creation time. A pass is written if its run is unknown, or
+was created before the spool's history is complete.</li>
+<li>On first use, and when the mapping or repository filter changes, one paged
+scan reads the stored runs in every state. History counts as complete from
+the later of the first stored delivery and 14 days before the scan ended.</li>
+</ul>
+<p>Both records are kept for 90 days. GitHub allows <a href="https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs">reruns for 30 days</a>
+after the first run. The rest covers run time, delivery and drain delay. No
+request goes to Quipu or GitHub for any of this.</p>
+<p>If a failure arrives after a pass was skipped, passes of that check that are
+not older return to <code>pending</code> and both outcomes are written. They count as
+<code>restored</code>. This works while the skipped row exists, at least 14 days after it
+was received. A failure first delivered later than that is written without its
+newer pass. A delivery GitHub never sent, or the receiver refused, is unknown
+to the spool; if it is redelivered it is handled as a late failure.</p>
+<p>After an upgrade nothing is written until the index, the groups and the scan
+are complete, as for any mapping change. On a synthetic spool of 57,000 pending
+rows, 36,000 of them passed jobs, that took 13 ten-second passes; the
+previous version needed 9 to rebuild its index. Plan for that many drain
+intervals. Rolling back the drain leaves the added tables unused and does not
+requeue skipped rows. A later upgrade scans the stored rows again, once, even
+when nothing else is due, and restores passes that a failure written in the
+meantime made necessary.</p>
+<h3 id="write-log"><a class="header" href="#write-log">Write log</a></h3>
+<p>Each merged <code>/episode</code> write, including each half of a split batch, prints
+one line to stderr:</p>
+<pre><code class="language-text">github-ingress write {"bytes": 48211, "nodes": 97, "result": "written", "rows": 50, "seconds": 4.812}
+</code></pre>
+<p><code>result</code> is <code>written</code>, <code>refused</code>, <code>uncertain</code> (the store may have committed)
+or <code>failed</code> (nothing was sent). <code>bytes</code> is measured before the writer trims
+repeated repository metadata, and <code>seconds</code> includes the writer's own
+follow-up requests. The line never contains names, IDs, payloads or error text.</p>
 <h3 id="batched-writes-measured-throughput"><a class="header" href="#batched-writes-measured-throughput">Batched writes: measured throughput</a></h3>
 <p>Since #349 the <code>Writer</code> advertises <code>batch = True</code>, so one drain pass merges
 up to <code>--batch-limit</code> compatible deliveries into one <code>/episode</code> write.
