@@ -4423,7 +4423,15 @@ activity concerns.</li>
 <li>State, where the kind has it: <code>githubState</code>, <code>githubMerged</code>,
 <code>githubMergeCommitSha</code>, <code>githubDraft</code>, <code>githubBaseRef</code>, <code>reviewState</code>
 (reused), <code>githubStatus</code>, <code>githubConclusion</code>, <code>githubRunAttempt</code>,
-<code>githubMentions</code>, and <code>githubPrerelease</code>.</li>
+<code>githubRunStartedAt</code>, <code>githubRunPullRequests</code>, <code>githubMentions</code>, and
+<code>githubPrerelease</code>. A workflow run also has <code>githubCreatedAt</code> here, because
+a run held for approval gets a new value when it starts. The earliest is the
+creation.</li>
+<li>Run identity, on the check or workflow run itself: <code>githubAppId</code>,
+<code>githubWorkflowId</code> and <code>githubRunEvent</code>. The run ID is the
+<code>githubDatabaseId</code> of a workflow run and part of the <code>githubUrl</code> of an Actions
+job; a rerun keeps it. An absent value means unknown. <code>githubRunEvent</code> and
+<code>githubRunPullRequests</code> need a receiver that stores them.</li>
 </ul>
 <p>Activity keys are built from payload fields that both transports carry. The
 same change therefore gets the same key whether a webhook or the poller
@@ -4978,15 +4986,19 @@ committed work. No group is reduced while a due delivery is unindexed.
 Each reduction reads the current winner and updates strictly older rows
 under the same writer lock. The final completeness check and ordered batch
 selection share a transaction. Arrivals after selection enter the next pass.</p>
-<p>Groups match repository full name and node ID, event, head SHA and exact
-name. Workflow IDs and check app IDs must also match when present. Legacy
-rows missing those IDs group only with other such rows. Workflow requests
+<p>Only rows of one check run, or of one attempt of one workflow run, form a
+group. The repository, head SHA, name, workflow ID and app ID must match too.
+An equal name proves nothing: two workflows, two triggers or two jobs of one run
+may share it. A completed row that did not end in <code>success</code> or <code>skipped</code> is
+never superseded, so every failure is written. Workflow requests
 use creation time and completions use update time. Checks use start or
 creation time for creation and completion time for completion. Receipt and
 poll times never break ties. Equal latest instants survive, including
 equivalent offsets and fractions. The greatest delivery ID at that instant
 is the audit reference for older rows. Invalid or ignored events, hydration
 placeholders and foreign repositories cannot displace another delivery.</p>
+<p>Rows an earlier release superseded by name stay superseded. This release does
+not queue them again.</p>
 <p>The reason names the replacement. Superseded rows retain their redacted
 bodies indefinitely, so monitor disk usage. The separate recruitment inbox
 is unchanged. Rolling back the drain leaves the additive tables and triggers
@@ -5020,9 +5032,10 @@ skipped only when the spool can show that no such failure exists:</p>
 with another conclusion, whatever happened to that delivery. The key
 ignores the app and the workflow, so it can only keep too many passes. A
 <code>rerequested</code> check counts too: it would otherwise stay queued.</li>
-<li><code>run_created</code> remembers when each workflow run was created. A rerun keeps
-its run ID and creation time. A pass is written if its run is unknown, or
-was created before the spool's history is complete.</li>
+<li><code>run_created</code> remembers when each workflow run was created, read from its
+first attempt: a later one can report a new time. A rerun keeps its run ID.
+A pass is written if its run is unknown, or was created before the spool's
+history is complete. An upgrade discards these times and reads them again.</li>
 <li>On first use, and when the mapping or repository filter changes, one paged
 scan reads the stored runs in every state. History counts as complete from
 the later of the first stored delivery and 14 days before the scan ended.</li>
@@ -5030,9 +5043,10 @@ the later of the first stored delivery and 14 days before the scan ended.</li>
 <p>Both records are kept for 90 days. GitHub allows <a href="https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs">reruns for 30 days</a>
 after the first run. The rest covers run time, delivery and drain delay. No
 request goes to Quipu or GitHub for any of this.</p>
-<p>If a failure arrives after a pass was skipped, passes of that check that are
-not older return to <code>pending</code> and both outcomes are written. They count as
-<code>restored</code>. This works while the skipped row exists, at least 14 days after it
+<p>If a failure arrives after passes were skipped, all passes of that check
+return to <code>pending</code> and every outcome is written. They count as <code>restored</code>.
+Older ones return too, because a reader needs them to see two jobs that share a
+name in one attempt. This works while the skipped row exists, at least 14 days after it
 was received. A failure first delivered later than that is written without its
 newer pass. A delivery GitHub never sent, or the receiver refused, is unknown
 to the spool; if it is redelivered it is handled as a late failure.</p>
