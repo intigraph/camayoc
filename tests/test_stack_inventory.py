@@ -201,6 +201,25 @@ class Gap(unittest.TestCase):
             "box", (1, "2026-12-01T00:00:00Z", [("1.9.0", BIN)]), (2, FRESH, [("1.9.0", BIN)]))
         self.assertEqual(keyed(self.run_query(early))["box", "behind"]["since"], REQUIRED)
 
+    def test_since_is_bounded_by_the_receipt_and_does_not_reset(self):
+        future, early, later = "2030-01-01T00:00:00Z", "2026-12-23T02:00:00Z", "2026-12-23T09:00:00Z"
+        old, twice = [("1.9.0", BIN)], [("1.10.0", BIN), ("1.2.0", "/opt/bin/tool")]
+        ahead = (1, future, old, FRESH)
+        cases = {  # requirement start, reports, reason, since
+            "clock ahead": (REQUIRED, [ahead], "behind", FRESH),
+            "clock ahead, same state again": (
+                REQUIRED, [ahead, (2, "2030-01-02T00:00:00Z", old, later)], "behind", FRESH),
+            "clock corrected, same state again": (REQUIRED, [ahead, (2, later, old, later)], "behind", FRESH),
+            "earlier valid observation": (REQUIRED, [(1, early, old, FRESH), (2, future, old, later)], "behind", early),
+            "required after the receipt": (later, [ahead], "behind", later),
+            "extra copy, whatever is required": (later, [(1, future, twice, FRESH)], "duplicate", FRESH),
+        }
+        for name, (required, seen, reason, since) in cases.items():
+            with self.subTest(name):
+                rows = self.run_query(HEADER + requirements(record(at=required)) + roles(box="workstation")
+                                      + reports("box", *seen))
+                self.assertEqual([(r["reason"], r["since"]) for r in rows], [(reason, since)])
+
     def test_newest_requirement_is_in_force_and_no_pin_means_the_release(self):
         two = HEADER + requirements(record(released="1.9.0"), record(released="1.10.0", at="2026-12-11T00:00:00Z"))
         rows = keyed(self.run_query(two + roles(box="workstation") + reports("box", (1, FRESH, [("1.9.0", BIN)]))))
@@ -327,10 +346,12 @@ class NativeFluent(unittest.TestCase):
         self.post("/knot", {"turtle": facts, "graph": INVENTORY, "actor": "test", "source": "test"})
         self.post("/queries", json.loads(QUERY.read_text()))
 
+    def rows(self, since=SINCE):
+        return self.post("/ask", {"name": "stack_install_gap",
+                                  "params": {"inventory": INVENTORY, "reported_since": since}})["rows"]
+
     def gap(self, since=SINCE):
-        answer = self.post("/ask", {"name": "stack_install_gap",
-                                    "params": {"inventory": INVENTORY, "reported_since": since}})
-        return [(r["reason"], r.get("installed"), r.get("reporter")) for r in answer["rows"]]
+        return [(r["reason"], r.get("installed"), r.get("reporter")) for r in self.rows(since)]
 
     def report(self, n, version, **fields):
         pair = f"{NS}installation/box/tool"
@@ -346,6 +367,20 @@ class NativeFluent(unittest.TestCase):
         self.assertEqual(self.gap(), [("behind", "1.8.0", self.WRITER)])
         self.report(2, "1.9.0")
         self.assertEqual(self.gap(), [])
+
+    def test_a_gap_reported_with_a_fast_clock_starts_at_its_first_receipt(self):
+        self.load("1.8.0")
+        starts = []
+        for n in (1, 2):
+            self.report(n, "1.8.0", as_of=f"2030-01-0{n}T00:00:00Z")
+            received = datetime.now(timezone.utc)
+            [row] = self.rows()
+            self.assertEqual(row["reason"], "behind")
+            starts.append(datetime.fromisoformat(
+                re.search(r"\d{4}-[\d:T.Z+-]+", str(row["since"]))[0].replace("Z", "+00:00")))
+            self.assertLessEqual(starts[0], received)
+            time.sleep(1.1)  # receipts have a resolution of one second
+        self.assertEqual(starts[0], starts[1])
 
     def test_quipu_dates_the_receipt_and_a_future_report_goes_stale(self):
         self.load("1.9.0")

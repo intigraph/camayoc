@@ -92,9 +92,12 @@ otherwise send one report and then read as current for as long as its clock was
 wrong. A recent receipt does not help an old observation either.
 
 `since` is the start of the gap: the later of when the version became required
-and when this state was first reported. The gap's age is now minus `since`. If a
-host returns to an earlier state, `since` counts from the first time it was in
-that state, so the age can be too long but not too short.
+and when this state was first reported. Each report counts from the earlier of
+its observation and its receipt, so a clock that is ahead cannot move the start
+into the future, and a repeated report does not reset it. A lagging clock is not
+corrected. The gap's age is now minus `since`. If a host returns to an earlier
+state, `since` counts from the first time it was in that state, so the age can
+be too long but not too short.
 
 ## Limits
 
