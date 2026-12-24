@@ -456,6 +456,36 @@ class PassedChecks(unittest.TestCase):
         self.add("pass", check())
         self.assertEqual(1, self.drain(NOW + 1)["skipped"])
 
+    def test_an_upgrade_rebuilds_run_dates_from_first_attempts(self):
+        rerun = workflow(created=NOW)
+        rerun["workflow_run"]["run_attempt"] = 2
+        for scope in (None, "runs-v2"):
+            for first_attempt in ("missing", "written", "superseded", "pending"):
+                with self.subTest(scope=scope, first_attempt=first_attempt):
+                    self.setUp()
+                    # An earlier release dated the run by its second attempt.
+                    self.spool.conn.execute("INSERT INTO run_created VALUES(1,?)", (NOW,))
+                    if scope:
+                        self.spool.conn.execute("INSERT INTO run_config VALUES(?)", (scope,))
+                        self.spool.conn.execute("INSERT INTO check_scan VALUES('~',?)", (NOW - 14 * DAY,))
+                    if first_attempt != "missing":
+                        self.spool.add("run", "workflow_run", workflow(created=NOW - 120), now=NOW, state=first_attempt)
+                    self.add("rerun", rerun)
+                    self.add("pass", check())
+                    self.drain(NOW + 1)
+                    self.assertEqual("written" if first_attempt == "missing" else "skipped", self.state("pass"))
+                    dates = self.spool.conn.execute("SELECT run_id,created_at FROM run_created").fetchall()
+                    self.assertEqual([] if first_attempt == "missing" else [(1, NOW - 120)], dates)
+
+    def test_a_run_date_outlives_its_row_without_an_upgrade(self):
+        self.add("run", workflow())
+        self.add("other", check("CR_0", name="lint"))
+        self.assertEqual(1, self.drain()["skipped"])
+        self.spool.purge(gi.RETAIN_DAYS, NOW + 15 * DAY)
+        self.assertIsNone(self.state("run"))
+        self.add("pass", check("CR_1", at=NOW + 20 * DAY), now=NOW + 20 * DAY)
+        self.assertEqual({"skipped": 1}, self.drain(NOW + 20 * DAY))
+
     def test_the_first_creation_time_of_a_run_wins(self):
         self.add("run", workflow(created=NOW - 25 * DAY))
         self.add("rerun", workflow(created=NOW, conclusion="success"))

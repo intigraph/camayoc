@@ -1222,6 +1222,9 @@ class Spool:
                                "INDEXED BY deliveries_run_order WHERE state='pending' AND attempts=0 "
                                "AND event IN ('workflow_run','check_run')")
                     # An older drain may have settled failures since the last scan.
+                    # Its run dates are not trusted either. Runs new enough to prove
+                    # history after this scan still have their first attempt stored.
+                    db.execute("DELETE FROM run_created")
                     db.execute("DELETE FROM check_scan")
                     db.execute("INSERT INTO check_scan VALUES('',NULL)")
                     db.execute("INSERT INTO run_config VALUES(?)", (scope,))
