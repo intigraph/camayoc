@@ -7,11 +7,10 @@ from pathlib import Path
 import secrets
 import signal
 import socket
-import subprocess
 import sys
 import time
 
-from . import initialize, locking, mcp, memory, quipu
+from . import initialize, mcp, memory, quipu, store_guard
 
 
 def handle(message):
@@ -53,18 +52,26 @@ def main():
     def stop(signum, frame):
         raise SystemExit(0)
     signal.signal(signal.SIGTERM, stop)
-    state = state_directory()
-    if any(p.is_symlink() for p in (state, *state.parents)):
-        raise quipu.QuipuError('Desktop state directories must not be symlinks.')
-    state.mkdir(parents=True, mode=0o700, exist_ok=True)
-    os.chmod(state, 0o700)
-    # Lock the persistent database for this stdio session. A second Desktop
-    # instance fails explicitly rather than opening the same store twice.
-    with (state / 'desktop.lock').open('a+b') as lock, locking.exclusive(lock, blocking=False):
-        return run(state)
+    try:
+        state = state_directory()
+        if any(p.is_symlink() for p in (state, *state.parents)):
+            raise quipu.QuipuError('Desktop state directories must not be symlinks.')
+        state.mkdir(parents=True, mode=0o700, exist_ok=True)
+        os.chmod(state, 0o700)
+        # The guard holds the persistent database's lock for this stdio session, so
+        # a second Desktop instance fails explicitly rather than opening the same
+        # store twice. It also stops the server when the client kills this process.
+        guard = store_guard.Guard(state, store_guard.DESKTOP_LOCK)
+        try:
+            return run(state, guard)
+        finally:
+            guard.close()
+    except (quipu.QuipuError, OSError, ValueError) as exc:
+        print(f'camayoc: local memory unavailable: {exc}', file=sys.stderr)
+        return 3
 
 
-def run(state):
+def run(state, guard):
     binary = Path(sys.executable).resolve().parent / ('quipu-server.exe' if sys.platform == 'win32' else 'quipu-server')
     if not binary.is_file():
         raise quipu.QuipuError('Bundled quipu-server is missing.')
@@ -87,42 +94,32 @@ def run(state):
                       '\n[quipu.shacl]\nvalidate_on_write = true\n[quipu.server]\nauth_token = ' +
                       json.dumps(bearer) + '\n')
     config.chmod(0o600)
-    with (state / 'server.log').open('ab') as log:
-        proc = subprocess.Popen([str(binary), '--db', str(state / 'store.db'),
-                                 '--bind', f'127.0.0.1:{port}'], cwd=state,
-                                stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+    server = guard.start([str(binary), '--db', str(state / 'store.db'), '--bind', f'127.0.0.1:{port}'],
+                         state, state / 'server.log')
+    client = quipu.Client()
+    for _ in range(100):
+        if server.poll() is not None:
+            raise quipu.QuipuError('Bundled store exited; inspect desktop server.log.')
         try:
-            client = quipu.Client()
-            for _ in range(100):
-                if proc.poll() is not None:
-                    raise quipu.QuipuError('Bundled store exited; inspect desktop server.log.')
-                try:
-                    client.health(timeout=0.5)
-                    break
-                except quipu.Unreachable:
-                    time.sleep(0.1)
-            else:
-                raise quipu.QuipuError('Bundled store startup timed out.')
-            # The bundled store is private to this process and serves no other
-            # writer until setup returns, so an inline load blocks nobody. The
-            # opt-in still prefers deferred where the bundled store supports it.
-            initialize.run('owner', 'claude-desktop', project=state, allow_inline=True)
-            for line in sys.stdin:
-                try:
-                    reply = handle(json.loads(line))
-                except ValueError:
-                    reply = {'jsonrpc': '2.0', 'id': None, 'error': {
-                        'code': -32700, 'message': 'parse error'}}
-                except quipu.QuipuError as exc:
-                    reply = {'jsonrpc': '2.0', 'id': None, 'error': {
-                        'code': -32603, 'message': str(exc)}}
-                if reply is not None:
-                    print(json.dumps(reply), flush=True)
-            return 0
-        finally:
-            proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
+            client.health(timeout=0.5)
+            break
+        except quipu.Unreachable:
+            time.sleep(0.1)
+    else:
+        raise quipu.QuipuError('Bundled store startup timed out.')
+    # The bundled store is private to this process and serves no other
+    # writer until setup returns, so an inline load blocks nobody. The
+    # opt-in still prefers deferred where the bundled store supports it.
+    initialize.run('owner', 'claude-desktop', project=state, allow_inline=True)
+    for line in sys.stdin:
+        try:
+            reply = handle(json.loads(line))
+        except ValueError:
+            reply = {'jsonrpc': '2.0', 'id': None, 'error': {
+                'code': -32700, 'message': 'parse error'}}
+        except quipu.QuipuError as exc:
+            reply = {'jsonrpc': '2.0', 'id': None, 'error': {
+                'code': -32603, 'message': str(exc)}}
+        if reply is not None:
+            print(json.dumps(reply), flush=True)
+    return 0

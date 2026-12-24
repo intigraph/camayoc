@@ -1,11 +1,11 @@
-"""One small process that owns a private store while `cy mcp` uses it.
+"""One small process that owns a private store while `cy mcp` or `cy desktop-mcp` uses it.
 
 An MCP client may end `cy` with a signal, so `cy` cannot be the one that cleans
 up. This process holds the store's lock and is the parent of its quipu-server.
 It ends the server and gives the lock back when its input closes, and the
 operating system closes that input however `cy` ends.
 
-The lock is a kernel file lock on `.mcp-lock`, so its state is the proof: it can
+The lock is a kernel file lock on the store's lock file, so its state is the proof: it can
 be taken only when every process that held it is gone. On POSIX the server holds
 the same lock, so a server that outlives this process still keeps the store
 closed. A leftover file without a lock means nothing, whatever its age.
@@ -31,7 +31,10 @@ from . import locking, quipu
 STOP_SECONDS = 3
 #: How long a new session waits for the one before it to finish stopping.
 WAIT_SECONDS = 6
+#: The lock file of `cy mcp`.
 LOCK = '.mcp-lock'
+#: The lock file of `cy desktop-mcp`. Earlier versions lock the same file.
+DESKTOP_LOCK = 'desktop.lock'
 
 
 class Busy(Exception):
@@ -56,7 +59,7 @@ def owned(path, wait=WAIT_SECONDS):
                 hold.__enter__()
             except OSError:
                 if time.monotonic() >= deadline:
-                    raise Busy('Local store is already in use by a running cy mcp or its quipu-server.') from None
+                    raise Busy('Local store is already in use by a running cy or its quipu-server.') from None
                 time.sleep(0.05)
                 continue
             try:
@@ -88,7 +91,7 @@ def stop(server):
 
 
 def main(argv):
-    """The guard process. Its only argument is the store directory."""
+    """The guard process. Its only argument is the lock file."""
     def ended(signum, frame):
         raise SystemExit(0)
     signal.signal(signal.SIGTERM, ended)
@@ -99,7 +102,7 @@ def main(argv):
 
     server = None
     try:
-        with owned(Path(argv[0]) / LOCK) as lock:
+        with owned(Path(argv[0])) as lock:
             say({'locked': True})
             line = sys.stdin.readline()
             if not line:
@@ -127,12 +130,12 @@ def main(argv):
 class Guard:
     """The `cy` side: takes the store, starts its server, and gives both back."""
 
-    def __init__(self, project):
+    def __init__(self, project, lock=LOCK):
         command = [sys.executable] if getattr(sys, 'frozen', False) else \
             [sys.executable, str(Path(__file__).with_name('__main__.py'))]
         self.pid = None
         # Its own session: a signal to the client's process group must not reach it.
-        self.process = subprocess.Popen([*command, 'store-guard', str(project)], text=True, encoding='utf-8',
+        self.process = subprocess.Popen([*command, 'store-guard', str(Path(project) / lock)], text=True, encoding='utf-8',
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=subprocess.DEVNULL, start_new_session=True)
         try:

@@ -78,7 +78,7 @@ by this extension, apart from your conversation with Claude itself.
 - Updating or removing the extension keeps your memory.
 - To back it up, quit Claude Desktop and copy the `Camayoc` folder.
 - Only one Claude Desktop window can use the memory at a time. If Claude says
-  the store is locked, quit every Claude Desktop window and open it again.
+  the store is already in use, quit every Claude Desktop window and open it again.
 
 ## The read-only knowledge connector (optional)
 

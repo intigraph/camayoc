@@ -22,9 +22,32 @@ loopback with a private credential, provisions the ontology, shapes, queries and
 identities through the normal initialization gate, then serves MCP on stdio.
 Inherited Quipu endpoints and credentials are ignored. State stays in
 `~/Library/Application Support/Camayoc`, independently of extension upgrades.
-Closing the MCP session stops its server. A second simultaneous session refuses
-the database lock; reconnect after closing the first session. Removing the
-extension preserves memory. Back up the state directory with Claude closed.
+Closing the MCP session stops its server, also when Claude Desktop kills `cy`.
+Removing the extension preserves memory. Back up the state directory with
+Claude closed.
+
+`cy desktop-mcp` uses the same guard process as `cy mcp`. The guard holds an
+operating system lock on `desktop.lock` and is the parent of the server. It
+stops the server and frees the lock when `cy` ends, however it ends. A second
+simultaneous session is refused with "already in use"; reconnect after closing
+the first session. A leftover `desktop.lock` file without that lock blocks
+nothing, so never remove it to get in. A startup error is printed to standard
+error, which Claude Desktop keeps in the extension's log, and `cy` exits with
+code 3.
+
+A server that an earlier version left behind does not hold this lock. If the
+first start after an upgrade fails, stop that old `quipu-server` once.
+
+What the tests cover:
+
+- Linux: a real server, with `cy` ended by SIGKILL, a leftover lock file, and a
+  second session.
+- macOS and Windows: the guard with a stand-in server, with its owner killed,
+  and a second owner refused.
+- Not tested: ending the frozen `cy` from a packed macOS or Windows bundle by
+  force, and how Claude Desktop itself ends `cy` on either system. On Windows
+  the server does not hold the lock itself, so if the guard process is killed
+  too, a server it leaves behind does not keep the store closed.
 
 ## Release proof and manual acceptance
 

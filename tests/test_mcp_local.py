@@ -10,6 +10,7 @@ import time
 import unittest
 from unittest.mock import patch
 
+from process_probe import alive, gone
 from quipu_bin_guard import QUIPU_SERVER, requires_quipu_server
 from camayoc_cli import interfaces, local_store, mcp, quipu, store_guard
 
@@ -68,25 +69,6 @@ class LocalControls(unittest.TestCase):
             self.assertEqual(2, mcp.call('record_decision', {'topic': 'new'}).code)
             mcp.call('record_decision', {'topic': 'new', 'dry_run': True})
             add.assert_not_called()
-
-
-def alive(pid):
-    """Whether `pid` still runs. A zombie has ended."""
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    state = subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)], capture_output=True, text=True).stdout
-    return bool(state.strip()) and not state.strip().startswith('Z')
-
-
-def gone(pid, seconds=8):
-    deadline = time.monotonic() + seconds
-    while alive(pid):
-        if time.monotonic() > deadline:
-            return False
-        time.sleep(0.05)
-    return True
 
 
 @unittest.skipIf(os.name == 'nt', 'signals and inherited locks are POSIX')
