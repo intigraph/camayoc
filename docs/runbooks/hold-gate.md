@@ -14,15 +14,19 @@ passes otherwise.
 - **Merge queue** (`merge_group`) runs resolve the PR number from the queue
   branch `gh-readonly-queue/<base>/pr-<N>-<sha>`. They then read the whole
   merge queue of the base branch through the GraphQL API, page by page, find
-  the entry whose head commit is the group head (it must be PR N), and check
-  that entry and every entry ahead of it, because a batched group carries the
-  entries ahead of N. Entries behind it are not checked. Entries not yet built
-  into a group have no head commit; they still count toward completeness.
+  the entry whose head commit is the group head (it must be PR N), and take the
+  members from the group's own commits: each first-parent commit from the
+  group's base to its head must be the head of exactly one queue entry. Those
+  entries are checked. Other entries do not decide the group, even if they are
+  listed ahead of it. Entries not yet built into a group have no head commit;
+  they still count toward completeness.
   Commit subjects are never used to find members: a merge commit or a custom
   squash subject need not name its PR. If any member is held, the group fails.
   It also fails if the queue cannot be read, if the rows read across all pages
   do not match the queue's `totalCount`, if a page breaks the cursor chain,
-  or if no single entry has the group head.
+  if no single entry has the group head, if the comparison with the base is
+  unreadable, incomplete or longer than 250 commits, or if a commit on that path
+  is not the head of a single entry.
 - Labels are read live through the REST API at run time and never taken from
   the event payload. A re-run therefore reports the label state at the time it
   runs.
