@@ -23,7 +23,7 @@ def deliveries():
         event = "check_run" if i % 2 else "workflow_run"
         payload = fixtures[event]
         run = payload[event]
-        run.update(id=i + 1, node_id=f"run_{i}", head_sha=f"{i % PAIRS + 1:040x}")
+        run.update(id=i + 1, node_id=f"run_{i % PAIRS}", head_sha=f"{i % PAIRS + 1:040x}")
         run["completed_at" if event == "check_run" else "updated_at"] = (
             f"2026-11-01T0{1 + i // PAIRS}:00:00Z")
         body = gi.redact(payload)

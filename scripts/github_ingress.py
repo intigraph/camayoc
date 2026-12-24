@@ -133,6 +133,7 @@ _ACTIONS_JOB_URL = re.compile(r"https://github\.com/[^/\s]+/[^/\s]+/actions/runs
 #: cannot show that it would have seen one.
 _CHECK_PASSED = {"success", "skipped"}
 _ACTIONS_APP_ID = 15368
+_RUN_EVENT = re.compile(r"[a-z_]{1,64}")
 CHECK_SKIPPED = "passed GitHub Actions job: its workflow_run.completed records the outcome"
 _CONCLUSIONS = {"success", "failure", "neutral", "cancelled", "skipped", "timed_out",
                 "action_required", "stale", "startup_failure"}
@@ -256,6 +257,37 @@ def _repository(payload: dict) -> dict:
         props["githubUrl"] = repo["html_url"]
     return {"name": node_name(node_id), "type": "GitHubRepository", "description": full_name,
             "properties": props}
+
+
+def _positive(value: object) -> int | None:
+    return value if type(value) is int and 0 < value < 2**63 else None
+
+
+def _known(**fields: object) -> dict:
+    """Identity fields that are present and usable. A reader treats a missing one
+    as unknown, so nothing is guessed and nothing malformed refuses the delivery."""
+    return {k: v for k, v in fields.items() if v is not None}
+
+
+def _known_instant(value: object) -> str | None:
+    try:
+        return _instant(value, "time") if isinstance(value, str) else None
+    except Quarantined:
+        return None
+
+
+def _run_pull_requests(run: dict, repo_id: object) -> str | None:
+    """Sorted numbers of this repository's pull requests, or None if any is unclear."""
+    numbers = set()
+    for pr in run.get("pull_requests") or ():
+        try:
+            number, owner = _positive(pr["number"]), pr["base"]["repo"]["id"]
+        except (TypeError, KeyError):
+            return None
+        if number is None or _positive(owner) is None or owner != repo_id:
+            return None
+        numbers.add(number)
+    return ",".join(map(str, sorted(numbers))) or None
 
 
 def _entity(cls: str, obj: dict, where: str, repo: dict, *, number: bool = False,
@@ -463,6 +495,14 @@ def episode_for(event: str, payload: object, *, actor: str, occurred_at: str | N
             extra = {"commitSha": head}
             if event != "check_suite":
                 extra["githubName"] = _need(obj, "name", rule["object"])
+            if event == "check_run":
+                app = obj.get("app")
+                extra |= _known(githubAppId=_positive(app.get("id")) if isinstance(app, dict) else None)
+            elif event == "workflow_run":
+                trigger = obj.get("event")
+                extra |= _known(
+                    githubWorkflowId=_positive(obj.get("workflow_id")),
+                    githubRunEvent=trigger if isinstance(trigger, str) and _RUN_EVENT.fullmatch(trigger) else None)
             subject = _entity(cls, obj, rule["object"], repo, extra=extra,
                               label=f"{full} {event} {node_id}")
             status = _need(obj, "status", rule["object"])
@@ -477,6 +517,12 @@ def episode_for(event: str, payload: object, *, actor: str, occurred_at: str | N
             if event == "workflow_run":
                 attempt = _need(obj, "run_attempt", "workflow_run", int)
                 state["githubRunAttempt"] = attempt
+                # On the activity, because they can change: pull requests open and
+                # close, and a run held for approval gets a new created_at when it starts.
+                # A second value on the run itself would refuse the episode.
+                state |= _known(githubCreatedAt=_known_instant(obj.get("created_at")),
+                                githubRunStartedAt=_known_instant(obj.get("run_started_at")),
+                                githubRunPullRequests=_run_pull_requests(obj, payload["repository"].get("id")))
                 branch = _opt(obj, "head_branch")
                 when = {"requested": obj.get("created_at"),
                         "in_progress": obj.get("run_started_at") or obj.get("updated_at")}.get(action, obj.get("updated_at"))
@@ -594,6 +640,14 @@ def _slim(obj: object) -> object:
     return out
 
 
+def _slim_run_pull(pr: object) -> dict:
+    """Number and base repository ID only; an unclear entry stays visible as such."""
+    try:
+        return {"number": _positive(pr["number"]), "base": {"repo": {"id": _positive(pr["base"]["repo"]["id"])}}}
+    except (TypeError, KeyError):
+        return {}
+
+
 def redact(payload: object) -> object:
     """The payload with only the fields the mapper (and poll hydration) reads.
     Drops commits, head_commit, pusher, emails and text; a body becomes its
@@ -614,6 +668,11 @@ def redact(payload: object) -> object:
                 app = v["app"]
                 app_id = app.get("id") if isinstance(app, dict) else None
                 out[k]["app"] = {"id": app_id if isinstance(app_id, int) else None}
+            if k == "workflow_run" and isinstance(v, dict):
+                if isinstance(v.get("event"), str):
+                    out[k]["event"] = v["event"]
+                if isinstance(v.get("pull_requests"), list):
+                    out[k]["pull_requests"] = [_slim_run_pull(pr) for pr in v["pull_requests"]]
     return out
 
 
@@ -657,7 +716,7 @@ END;
 -- Checks seen ending in anything but a pass. Kept apart from deliveries, so a
 -- written, retried, superseded or purged failure still protects its reruns.
 CREATE TABLE IF NOT EXISTS check_bad (check_key TEXT PRIMARY KEY, seen_at REAL NOT NULL) WITHOUT ROWID;
--- When each workflow run was first created. A rerun keeps its run ID and this time.
+-- When each workflow run was first created. Read from its first attempt.
 CREATE TABLE IF NOT EXISTS run_created (run_id INTEGER PRIMARY KEY, created_at REAL NOT NULL);
 -- Passes to judge (skipped=0) and passes settled without a write (skipped=1).
 CREATE TABLE IF NOT EXISTS check_passes (id TEXT PRIMARY KEY, check_key TEXT NOT NULL,
@@ -734,7 +793,12 @@ def sortable_instant(stamp: str) -> str:
 
 
 def run_candidate(event, raw, occurred_at, *, actor, repos, mapping, mapping_sha):
-    """Shared by the read-only preview and the persistent drain index."""
+    """Shared by the read-only preview and the persistent drain index.
+
+    Only rows of one check run, or of one attempt of one workflow run, can
+    replace each other. Equal names prove nothing: two workflows, two triggers
+    or two jobs may share one. A completed row that did not pass is not a
+    candidate, so no later result removes it before it is written."""
     try:
         payload = json.loads(raw)
         repo, obj = payload["repository"], payload[event]
@@ -752,9 +816,12 @@ def run_candidate(event, raw, occurred_at, *, actor, repos, mapping, mapping_sha
             app = _need(obj["app"], "id", "app", int)
             if app <= 0:
                 return None
-        identity = [event, repo["full_name"], repo["node_id"], obj["head_sha"], obj["name"], workflow, app]
+        identity = [event, repo["full_name"], repo["node_id"], obj["head_sha"], obj["name"], workflow, app,
+                    obj["node_id"], obj.get("run_attempt")]
         # Never order by receipt time, poll override or a previous transition.
         action = payload["action"]
+        if action == "completed" and obj["conclusion"] not in _CHECK_PASSED:
+            return None
         if (action == "completed") != (obj["status"] == "completed"):
             return None
         if event == "workflow_run":
@@ -810,9 +877,13 @@ def check_outcome(raw) -> tuple[str, bool, str | None, int | None] | None:
 
 
 def run_creation(raw) -> tuple[int, float] | None:
-    """(run ID, first creation time) of a workflow run delivery."""
+    """(run ID, first creation time) of a workflow run delivery.
+
+    Only a first attempt is trusted: GitHub can give a later one a new created_at."""
     try:
         run = json.loads(raw)["workflow_run"]
+        if run["run_attempt"] != 1:
+            return None
         created = datetime.fromisoformat(run["created_at"].replace("Z", "+00:00"))
         if type(run["id"]) is not int or not 0 < run["id"] < 2**63 or created.tzinfo is None:
             return None
@@ -1056,8 +1127,9 @@ class Spool:
         """Remember a workflow run's creation, or a check that did not pass.
 
         Returns how many passes a failure restored. A late failure would otherwise
-        be the newest run Quipu knows, so passes that are not older are queued
-        again. attempts=1 keeps them out of coalescing: both outcomes are written."""
+        be the newest run Quipu knows, so its passes are queued again. Older ones
+        too: a reader needs them to see two jobs that share a name in one attempt.
+        attempts=1 keeps them out of coalescing: every outcome is written."""
         if event == "workflow_run":
             created = run_creation(raw)
             if created:
@@ -1067,11 +1139,11 @@ class Spool:
         outcome = check_outcome(raw)
         if outcome is None or outcome[1]:
             return 0
-        key, _, stamp, _ = outcome
+        key = outcome[0]
         db.execute("INSERT INTO check_bad VALUES(?,?) ON CONFLICT(check_key) "
                    "DO UPDATE SET seen_at=max(seen_at,excluded.seen_at)", (key, received_at))
-        passes = db.execute("SELECT id FROM check_passes WHERE check_key=? AND skipped=1 AND stamp>=?",
-                            (key, stamp or "")).fetchall()
+        passes = db.execute("SELECT id FROM check_passes WHERE check_key=? AND skipped=1",
+                            (key,)).fetchall()
         restored = 0
         for (delivery,) in passes:
             restored += db.execute("UPDATE deliveries SET state='pending', attempts=1, next_at=0, reason=NULL "
@@ -1136,7 +1208,7 @@ class Spool:
             if number:
                 counts[outcome] = counts.get(outcome, 0) + number
 
-        scope = _digest("runs-v2", mapping_sha, json.dumps(sorted(repos) if repos is not None else None))
+        scope = _digest("runs-v3", mapping_sha, json.dumps(sorted(repos) if repos is not None else None))
         deadline = time.monotonic() + RUN_SCAN_SECONDS
         changed = 0
         while time.monotonic() < deadline:
@@ -1150,6 +1222,9 @@ class Spool:
                                "INDEXED BY deliveries_run_order WHERE state='pending' AND attempts=0 "
                                "AND event IN ('workflow_run','check_run')")
                     # An older drain may have settled failures since the last scan.
+                    # Its run dates are not trusted either. Runs new enough to prove
+                    # history after this scan still have their first attempt stored.
+                    db.execute("DELETE FROM run_created")
                     db.execute("DELETE FROM check_scan")
                     db.execute("INSERT INTO check_scan VALUES('',NULL)")
                     db.execute("INSERT INTO run_config VALUES(?)", (scope,))

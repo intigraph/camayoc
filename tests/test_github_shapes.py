@@ -104,6 +104,16 @@ class GitHubShapes(unittest.TestCase):
         self.assert_one_violation(activity(aegis__githubEventKind='"check_suite.completed"'),
                                   'OR', None)
 
+    def test_run_identity_constraints(self):
+        run = (CONTEXT + 'aegis:run a aegis:GitHubWorkflowRun ; rdfs:label "run" ; aegis:githubNodeId "WFR_x" ; '
+               'aegis:inGitHubRepository aegis:github.R_repo ; aegis:githubName "CI" ; aegis:commitSha "' + 'a' * 40
+               + '" ; aegis:githubWorkflowId 7 ; aegis:githubAppId 15368 ; aegis:githubRunEvent "push" .\n')
+        self.assertTrue(self.valid(run))
+        for old, new, constraint, path in (
+                ("Id 7", "Id 0", "MinInclusive", "githubWorkflowId"), ("15368", "0", "MinInclusive", "githubAppId"),
+                ('"push"', '"Push!"', "Pattern", "githubRunEvent")):
+            self.assert_one_violation(run.replace(old, new), constraint, path)
+
     def test_branch_and_label_constraints(self):
         branch = 'aegis:branch a aegis:GitHubBranch ; aegis:inGitHubRepository aegis:github.R_repo ; aegis:githubRef "refs/heads/main" .'
         label = 'aegis:label a aegis:GitHubLabel ; aegis:inGitHubRepository aegis:github.R_repo ; aegis:githubName "review" .'
@@ -167,6 +177,9 @@ class GitHubShapes(unittest.TestCase):
             "merged is not a state": (activity(aegis__githubState='"merged"'), "In constraint", "githubState"),
             "unknown conclusion": (activity(aegis__githubConclusion='"green"'), "In constraint", "githubConclusion"),
             "attempt zero": (activity(aegis__githubRunAttempt="0"), "MinInclusive", "githubRunAttempt"),
+            "run creation is not an instant": (activity(aegis__githubCreatedAt='"soon"'), "Pattern", "githubCreatedAt"),
+            "attempt start is not an instant": (activity(aegis__githubRunStartedAt='"soon"'), "Pattern", "githubRunStartedAt"),
+            "run pull requests are not numbers": (activity(aegis__githubRunPullRequests='"9,x"'), "Pattern", "githubRunPullRequests"),
             "mention with @": (activity(aegis__githubMentions='"@bob"'), "Pattern(", "githubMentions"),
             "not observed": (activity(aegis__sourceKind='"inferred"'), "In constraint", "sourceKind"),
         }

@@ -37,7 +37,7 @@ def trace():
         slot = i % 10
         event, payload = ("workflow_run", workflow) if slot in (6, 7) else ("check_run", check)
         group = (0, 0, 0, 1, 1, 1, 2, 2, 3, 4)[slot]
-        run = dict(payload[event], id=1000 + i, node_id=f"run_{i}",
+        run = dict(payload[event], id=1000 + i, node_id=f"run_{5 * (i // 10) + group}",
                    head_sha=f"{5 * (i // 10) + group + 1:040x}")
         stamp = f"2026-11-01T01:00:0{slot}Z"
         run["updated_at" if event == "workflow_run" else "completed_at"] = stamp

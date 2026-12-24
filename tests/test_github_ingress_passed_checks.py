@@ -208,10 +208,9 @@ class PassedChecks(unittest.TestCase):
         def pending(at):
             pass
 
-        def superseded(at):  # an equal identity that ended later replaces the unwritten failure
-            self.add("between", check("CR_9", at=NOW + 1))
-            self.assertEqual(1, self.drain(at)["superseded"])
-            self.assertEqual("superseded", self.state("bad"))
+        def superseded(at):  # an older drain let a later result with the same name replace it
+            written(at)
+            self.spool.conn.execute("UPDATE deliveries SET state='superseded' WHERE id='bad'")
 
         for reach in (pending, written, retrying, set_aside, quarantined, superseded):
             for upgraded in (False, True):
@@ -258,7 +257,7 @@ class PassedChecks(unittest.TestCase):
 
     # ---- late failures, purged failures, restarts
 
-    def test_a_late_older_failure_restores_the_newer_pass_and_keeps_both(self):
+    def test_a_late_failure_restores_every_pass_and_the_newer_one_stays_current(self):
         self.add("run", workflow())
         self.add("older-pass", check("CR_0", at=NOW - 30))
         self.assertEqual(1, self.drain(NOW + 100)["skipped"])
@@ -266,9 +265,9 @@ class PassedChecks(unittest.TestCase):
         self.assertEqual({"skipped": 1}, self.drain(NOW + 100))
         self.assertFalse(self.spool.conn.execute("SELECT 1 FROM activities WHERE delivery='pass'").fetchone())
         self.add("bad", check("CR_1", "failure", at=NOW), now=NOW + 200)
-        self.assertEqual({"restored": 1, "written": 2}, self.drain(NOW + 200))
-        self.assertEqual([(iso(NOW), "failure"), (iso(NOW + 60), "success")], self.store.checks())
-        self.assertEqual("skipped", self.state("older-pass"))
+        self.assertEqual({"restored": 2, "written": 3}, self.drain(NOW + 200))
+        self.assertEqual([(iso(NOW - 30), "success"), (iso(NOW), "failure"), (iso(NOW + 60), "success")],
+                         self.store.checks())
         self.assertEqual({}, self.drain(NOW + 5000))
 
     def test_a_newer_failure_stays_current(self):
@@ -276,9 +275,8 @@ class PassedChecks(unittest.TestCase):
         self.add("pass", check("CR_1"))
         self.assertEqual(1, self.drain()["skipped"])
         self.add("bad", check("CR_2", "failure", at=NOW + 60))
-        self.assertEqual({"written": 1}, self.drain(NOW + 60))
-        self.assertEqual("skipped", self.state("pass"))
-        self.assertEqual([(iso(NOW + 60), "failure")], self.store.checks())
+        self.assertEqual({"restored": 1, "written": 2}, self.drain(NOW + 60))
+        self.assertEqual([(iso(NOW), "success"), (iso(NOW + 60), "failure")], self.store.checks())
         self.add("fixed", check("CR_3", at=NOW + 120))
         self.assertEqual({"written": 1}, self.drain(NOW + 120))
         self.assertEqual((iso(NOW + 120), "success"), self.store.checks()[-1])
@@ -445,6 +443,49 @@ class PassedChecks(unittest.TestCase):
         self.assertNotIn("skipped", self.drain(NOW + 100))
         self.assertEqual("written", self.state("pass"))
 
+    def test_a_later_attempt_does_not_date_a_run(self):
+        """Seen on GitHub: approving a held run gave its second attempt a new created_at."""
+        rerun = workflow(created=NOW)
+        rerun["workflow_run"]["run_attempt"] = 2
+        self.add("rerun", rerun)
+        self.add("pass", check())
+        self.assertNotIn("skipped", self.drain(NOW + 1))
+        self.setUp()
+        self.add("run", workflow(created=NOW - 120))
+        self.add("rerun", rerun)
+        self.add("pass", check())
+        self.assertEqual(1, self.drain(NOW + 1)["skipped"])
+
+    def test_an_upgrade_rebuilds_run_dates_from_first_attempts(self):
+        rerun = workflow(created=NOW)
+        rerun["workflow_run"]["run_attempt"] = 2
+        for scope in (None, "runs-v2"):
+            for first_attempt in ("missing", "written", "superseded", "pending"):
+                with self.subTest(scope=scope, first_attempt=first_attempt):
+                    self.setUp()
+                    # An earlier release dated the run by its second attempt.
+                    self.spool.conn.execute("INSERT INTO run_created VALUES(1,?)", (NOW,))
+                    if scope:
+                        self.spool.conn.execute("INSERT INTO run_config VALUES(?)", (scope,))
+                        self.spool.conn.execute("INSERT INTO check_scan VALUES('~',?)", (NOW - 14 * DAY,))
+                    if first_attempt != "missing":
+                        self.spool.add("run", "workflow_run", workflow(created=NOW - 120), now=NOW, state=first_attempt)
+                    self.add("rerun", rerun)
+                    self.add("pass", check())
+                    self.drain(NOW + 1)
+                    self.assertEqual("written" if first_attempt == "missing" else "skipped", self.state("pass"))
+                    dates = self.spool.conn.execute("SELECT run_id,created_at FROM run_created").fetchall()
+                    self.assertEqual([] if first_attempt == "missing" else [(1, NOW - 120)], dates)
+
+    def test_a_run_date_outlives_its_row_without_an_upgrade(self):
+        self.add("run", workflow())
+        self.add("other", check("CR_0", name="lint"))
+        self.assertEqual(1, self.drain()["skipped"])
+        self.spool.purge(gi.RETAIN_DAYS, NOW + 15 * DAY)
+        self.assertIsNone(self.state("run"))
+        self.add("pass", check("CR_1", at=NOW + 20 * DAY), now=NOW + 20 * DAY)
+        self.assertEqual({"skipped": 1}, self.drain(NOW + 20 * DAY))
+
     def test_the_first_creation_time_of_a_run_wins(self):
         self.add("run", workflow(created=NOW - 25 * DAY))
         self.add("rerun", workflow(created=NOW, conclusion="success"))
@@ -467,7 +508,7 @@ class PassedChecks(unittest.TestCase):
         self.add("run", workflow())
         for i in range(2):
             self.add(f"pass-{i}", check(f"CR_{i}", at=NOW + 60 + i))
-        self.assertEqual(1, self.drain(NOW + 100)["superseded"])
+        self.assertEqual(2, self.drain(NOW + 100)["skipped"])
         self.add("bad", check("CR_bad", "failure", at=NOW))
         self.spool.conn.execute("CREATE TRIGGER crash BEFORE UPDATE ON deliveries WHEN OLD.state='skipped' "
                                 "BEGIN SELECT RAISE(ABORT, 'test'); END")
@@ -476,7 +517,7 @@ class PassedChecks(unittest.TestCase):
         self.assertEqual(("skipped", "pending"), (self.state("pass-1"), self.state("bad")))
         self.assertEqual(0, self.spool.conn.execute("SELECT count(*) FROM check_bad").fetchone()[0])
         self.spool.conn.execute("DROP TRIGGER crash")
-        self.assertEqual({"restored": 1, "written": 2}, self.drain(NOW + 200))
+        self.assertEqual({"restored": 2, "written": 3}, self.drain(NOW + 200))
 
     def test_the_stored_history_is_read_in_bounded_pages(self):
         for i in range(25):
