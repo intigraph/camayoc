@@ -4553,7 +4553,13 @@ id already in the spool gets 409 (a replay; see the hardening below). GitHub kee
 first idempotency layer. With more than 10,000 entries pending (a long Quipu
 outage, for example), the receiver answers 503 rather than fill the disk.
 GitHub then shows the delivery as failed. Each connection times out after
-10 s.</p>
+10 s. An insert that fails before its commit, for example on a locked
+spool, stores nothing. It answers 503 and counts as <code>spool_error</code>, and the
+receiver drops that request's own claim on the body, so a redelivery is
+accepted. If the commit itself fails, the row may be stored: the answer is
+503, the verdict is <code>spool_uncertain</code>, and the body stays known. Both are
+counted even when the deadline has already cut the connection, and neither
+counts against the sender's rejection budget.</p>
 </li>
 <li>
 <p><strong>Privacy.</strong> Before anything is written, the spool keeps only the fields
