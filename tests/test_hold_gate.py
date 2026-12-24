@@ -16,9 +16,10 @@ import yaml
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/hold-gate.yml"
 
-# The stub answers the two endpoints the step calls, from a JSON fixture. A
-# GraphQL call is answered by running the step's own --jq filter through the
-# real jq over the fixture's response, so the filter itself is under test.
+# The stub answers the three endpoints the step calls, from a JSON fixture. A
+# GraphQL or compare call is answered by running the step's own --jq filter
+# through the real jq over the fixture's response, so the filter itself is under
+# test.
 STUB = r"""#!/usr/bin/env python3
 import json, os, subprocess, sys
 args = sys.argv[1:]
@@ -47,6 +48,15 @@ if path == "graphql":
                          capture_output=True, text=True)
     sys.stdout.write(out.stdout)
     sys.exit(out.returncode)
+elif "/compare/" in path:
+    assert path == "repos/o/r/compare/" + os.environ["QUEUE_BASE"] + "..." + os.environ["QUEUE_HEAD"], path
+    if "compare_fail" in fixture:
+        sys.exit(fixture["compare_fail"])
+    jq = args[args.index("--jq") + 1]
+    out = subprocess.run(["jq", "-r", jq], input=json.dumps(fixture["compare"]),
+                         capture_output=True, text=True)
+    sys.stdout.write(out.stdout)
+    sys.exit(out.returncode)
 elif path.endswith("/labels"):
     number = path.split("/")[-2]
     if number not in fixture["labels"]:
@@ -58,6 +68,8 @@ else:
 """
 
 HEAD = "b" * 40
+BASE = "0" * 40
+COMPARE = f"repos/o/r/compare/{BASE}...{HEAD}"
 
 
 def queue(*entries, total=None, next_cursor=None):
@@ -94,9 +106,25 @@ def long_queue(size, mine, built=5):
     return {"pages": pages}
 
 
+def compare(*chain, behind=0, total=None, extra=()):
+    """A compare response for BASE...HEAD whose first-parent chain runs from
+    the first commit given (the group's head) down to BASE."""
+    commits = [{"sha": sha, "parents": [{"sha": parent}]}
+               for sha, parent in zip(chain, list(chain[1:]) + [BASE])]
+    commits = list(reversed(commits)) + list(extra)
+    return {"behind_by": behind, "commits": commits,
+            "total_commits": len(commits) if total is None else total}
+
+
+def built(mine):
+    """The heads long_queue gives the entries at and ahead of `mine`, newest first."""
+    return [HEAD] + [f"{pos:040x}" for pos in range(mine - 1, 0, -1)]
+
+
 def group(pr):
     return {"EVENT": "merge_group", "QUEUE_REF": f"refs/heads/gh-readonly-queue/main/pr-{pr}-ffff",
-            "QUEUE_BASE_REF": "refs/heads/main", "QUEUE_HEAD": HEAD}
+            "QUEUE_BASE_REF": "refs/heads/main", "QUEUE_HEAD": HEAD,
+            "QUEUE_BASE": BASE}
 
 
 def step_script():
@@ -107,7 +135,8 @@ def step_script():
 
 
 class HoldGate(unittest.TestCase):
-    def run_gate(self, env, labels, graphql=None, graphql_fail=None):
+    def run_gate(self, env, labels, graphql=None, graphql_fail=None, cmp=None,
+                 compare_fail=None):
         script, declared = step_script()
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
@@ -115,7 +144,10 @@ class HoldGate(unittest.TestCase):
             gh.write_text(STUB)
             gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
             fixture = tmp / "fixture.json"
-            data = {"labels": labels, "graphql": graphql}
+            data = {"labels": labels, "graphql": graphql,
+                    "compare": compare(HEAD) if cmp is None else cmp}
+            if compare_fail is not None:
+                data["compare_fail"] = compare_fail
             if graphql_fail is not None:
                 data["graphql_fail"] = graphql_fail
             fixture.write_text(json.dumps(data))
@@ -124,7 +156,8 @@ class HoldGate(unittest.TestCase):
             full = {"PATH": f"{tmp}:{os.environ['PATH']}", "HOLD_GATE_FIXTURE": str(fixture),
                     "HOLD_GATE_CALLS": str(calls), "REPO": "o/r",
                     "HOLD_LABEL": declared["HOLD_LABEL"], "PR_NUMBER": "",
-                    "QUEUE_REF": "", "QUEUE_BASE_REF": "", "QUEUE_HEAD": ""}
+                    "QUEUE_REF": "", "QUEUE_BASE_REF": "", "QUEUE_HEAD": "",
+                    "QUEUE_BASE": ""}
             full.update(env)
             result = subprocess.run(["bash", "-c", script], env=full,
                                     capture_output=True, text=True, check=False)
@@ -148,6 +181,7 @@ class HoldGate(unittest.TestCase):
         self.assertEqual(env["HOLD_LABEL"], "hold")
         self.assertEqual(env["QUEUE_BASE_REF"], "${{ github.event.merge_group.base_ref }}")
         self.assertEqual(env["QUEUE_HEAD"], "${{ github.event.merge_group.head_sha }}")
+        self.assertEqual(env["QUEUE_BASE"], "${{ github.event.merge_group.base_sha }}")
 
     def test_held_pr_fails(self):
         result, calls = self.run_gate({"EVENT": "pull_request", "PR_NUMBER": "7"},
@@ -166,7 +200,7 @@ class HoldGate(unittest.TestCase):
         q = queue((1, HEAD, 1561))
         result, calls = self.run_gate(group(1561), {"1561": ["hold"]}, q)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertEqual(calls, ["graphql", "repos/o/r/issues/1561/labels"])
+        self.assertEqual(calls, ["graphql", COMPARE, "repos/o/r/issues/1561/labels"])
         result, _ = self.run_gate(group(1561), {"1561": []}, q)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("PASS", result.stdout)
@@ -175,7 +209,8 @@ class HoldGate(unittest.TestCase):
         # Held #19 sits ahead of unheld #20; nothing about #19 depends on a
         # commit subject naming it (a merge commit or custom squash need not).
         q = queue((1, "a" * 40, 19), (2, HEAD, 20), (3, "c" * 40, 21))
-        result, calls = self.run_gate(group(20), {"19": ["hold"], "20": [], "21": ["hold"]}, q)
+        result, calls = self.run_gate(group(20), {"19": ["hold"], "20": [], "21": ["hold"]}, q,
+                                      cmp=compare(HEAD, "a" * 40))
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("#19 carries", result.stdout)
         self.assertNotIn("PASS", result.stdout)
@@ -183,10 +218,74 @@ class HoldGate(unittest.TestCase):
 
     def test_entries_behind_the_group_do_not_block_it(self):
         q = queue((1, "a" * 40, 19), (2, HEAD, 20), (3, "c" * 40, 21))
-        result, calls = self.run_gate(group(20), {"19": [], "20": [], "21": ["hold"]}, q)
+        result, calls = self.run_gate(group(20), {"19": [], "20": [], "21": ["hold"]}, q,
+                                      cmp=compare(HEAD, "a" * 40))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(calls, ["graphql", "repos/o/r/issues/19/labels",
+        self.assertEqual(calls, ["graphql", COMPARE, "repos/o/r/issues/19/labels",
                                  "repos/o/r/issues/20/labels"])
+
+    def test_entry_ahead_outside_the_group_does_not_decide_it(self):
+        # A group can be built on main alone while other entries are listed
+        # ahead of it. Nothing of them is in its commits, built or not.
+        for oid in (None, "a" * 40):
+            with self.subTest(head=oid):
+                result, calls = self.run_gate(group(20), {"19": ["hold"], "20": []},
+                                              queue((1, oid, 19), (2, HEAD, 20)))
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertNotIn("repos/o/r/issues/19/labels", calls)
+
+    def test_member_listed_behind_the_group_is_still_checked(self):
+        # Positions do not name members: the commits do.
+        q = queue((1, HEAD, 20), (2, "a" * 40, 19))
+        result, _ = self.run_gate(group(20), {"19": ["hold"], "20": []}, q,
+                                  cmp=compare(HEAD, "a" * 40))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("#19 carries", result.stdout)
+
+    def test_group_commit_no_entry_claims_fails_closed(self):
+        result, calls = self.run_gate(group(20), {"19": [], "20": []},
+                                      queue((1, None, 19), (2, HEAD, 20)),
+                                      cmp=compare(HEAD, "a" * 40))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("not the head of a single queue entry", result.stdout)
+        self.assertFalse([c for c in calls if c.endswith("/labels")])
+
+    def test_merge_commit_members_are_walked_by_first_parent(self):
+        # A merge commit's second parent carries the PR's own commits. They are
+        # in the comparison but are no entry's head and are not members.
+        side = {"sha": "d" * 40, "parents": [{"sha": BASE}]}
+        q = queue((1, "a" * 40, 19), (2, HEAD, 20))
+        for labels, code in (([], 0), (["hold"], 1)):
+            with self.subTest(labels=labels):
+                result, _ = self.run_gate(group(20), {"19": labels, "20": []}, q,
+                                          cmp=compare(HEAD, "a" * 40, extra=[side]))
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+
+    def test_unreadable_or_incomplete_comparison_fails_closed(self):
+        cases = {
+            "read failure": dict(compare_fail="502 Bad Gateway"),
+            "group behind its base": dict(cmp=compare(HEAD, behind=1)),
+            "truncated commit list": dict(cmp=compare(HEAD, total=2)),
+            "over one page": dict(cmp=compare(HEAD, total=251)),
+            "chain misses the base": dict(cmp={"behind_by": 0, "total_commits": 1, "commits": [
+                {"sha": HEAD, "parents": [{"sha": "e" * 40}]}]}),
+            "root commit": dict(cmp={"behind_by": 0, "total_commits": 1, "commits": [
+                {"sha": HEAD, "parents": []}]}),
+        }
+        for name, kwargs in cases.items():
+            with self.subTest(name):
+                result, calls = self.run_gate(group(20), {"20": []}, queue((1, HEAD, 20)), **kwargs)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertNotIn("PASS", result.stdout)
+                self.assertNotIn("repos/o/r/issues/20/labels", calls)
+
+    def test_invalid_group_base_fails_closed(self):
+        for base in ("", "main", HEAD):
+            with self.subTest(base=base):
+                result, _ = self.run_gate(dict(group(20), QUEUE_BASE=base), {"20": []},
+                                          queue((1, HEAD, 20)))
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("Invalid merge group base", result.stdout)
 
     def test_queue_read_failure_fails_closed_even_if_ref_pr_unheld(self):
         result, calls = self.run_gate(group(20), {"19": ["hold"], "20": []},
@@ -201,17 +300,17 @@ class HoldGate(unittest.TestCase):
         # commit yet. That is complete, not a gap.
         q = long_queue(44, mine=3)
         labels = {str(1000 + pos): [] for pos in range(1, 45)}
-        result, calls = self.run_gate(group(1003), labels, q)
+        result, calls = self.run_gate(group(1003), labels, q, cmp=compare(*built(3)))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("PASS", result.stdout)
-        self.assertEqual(calls, ["graphql"] + [f"repos/o/r/issues/{1000 + p}/labels"
-                                               for p in (1, 2, 3)])
+        self.assertEqual(calls, ["graphql", COMPARE] + [f"repos/o/r/issues/{1000 + p}/labels"
+                                                        for p in (1, 2, 3)])
 
     def test_long_queue_held_member_in_group_fails(self):
         q = long_queue(44, mine=3)
         labels = {str(1000 + pos): [] for pos in range(1, 45)}
         labels["1002"] = ["hold"]
-        result, _ = self.run_gate(group(1003), labels, q)
+        result, _ = self.run_gate(group(1003), labels, q, cmp=compare(*built(3)))
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("#1002 carries", result.stdout)
         self.assertNotIn("PASS", result.stdout)
@@ -221,18 +320,18 @@ class HoldGate(unittest.TestCase):
         labels = {str(1000 + pos): [] for pos in range(1, 45)}
         labels["1040"] = ["hold"]
         labels["1004"] = ["hold"]
-        result, calls = self.run_gate(group(1003), labels, q)
+        result, calls = self.run_gate(group(1003), labels, q, cmp=compare(*built(3)))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("repos/o/r/issues/1040/labels", calls)
 
     def test_queue_over_one_page_is_read_in_full(self):
         q = long_queue(230, mine=150, built=200)
         labels = {str(1000 + pos): [] for pos in range(1, 231)}
-        result, calls = self.run_gate(group(1150), labels, q)
+        result, calls = self.run_gate(group(1150), labels, q, cmp=compare(*built(150)))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(calls.count("graphql"), 3)
         labels["1120"] = ["hold"]
-        result, _ = self.run_gate(group(1150), labels, q)
+        result, _ = self.run_gate(group(1150), labels, q, cmp=compare(*built(150)))
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("#1120 carries", result.stdout)
 
