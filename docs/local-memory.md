@@ -113,10 +113,9 @@ local stdio server. A public read-only connector URL cannot store your decisions
 Use a separate store per concurrent client by adding
 `--data-dir /absolute/path` after `cy mcp`.
 
-On Linux with Codex app-server 0.177.3 and Camayoc 0.1.20, closing the app server
-left the local Quipu process and lock behind. If reconnecting fails, check
-[store ownership](#storage-and-configuration) before retrying. Never remove a
-lock while its server is running.
+You can close Codex at any time and start the next session at once. If
+reconnecting fails after an upgrade from Camayoc 0.1.20 or earlier, see
+[store ownership](#storage-and-configuration).
 
 ## Record and read back
 
@@ -168,13 +167,21 @@ exports intended to be combined, choose your own absolute instance base ending
 in `/` or `#` before creating the store. Vocabulary types and predicates retain
 the existing schema namespace. Existing stores are never silently migrated.
 
-A local session starts a bearer-protected server on a temporary loopback port
-and stops its child server at normal stdio shutdown. Its credential, server
-configuration and log stay inside the private directory. Do not publish that
-directory. Back it up with the client stopped, retaining the whole directory.
-If startup fails, check `.quipu/server.log`; missing binaries and gate failures
-are errors, not successful initialization. After a crash, verify no client or
-server still owns the directory before removing a stale `.mcp-lock` directory.
+A local session starts a bearer-protected server on a temporary loopback port.
+The server stops when the session ends, also when the client kills `cy`. Its
+credential, server configuration and log stay inside the private directory. Do
+not publish that directory. Back it up with the client stopped, retaining the
+whole directory. If startup fails, check `.quipu/server.log`; missing binaries
+and gate failures are errors, not successful initialization.
+
+`.mcp-lock` is a file with an operating system lock. The lock is held as long as
+the session or its server runs, and is free as soon as both have ended, also
+after a crash. A leftover file without that lock does not block anything, so
+never remove it to get in: a refusal means a process is still running.
+
+Camayoc 0.1.20 and earlier made `.mcp-lock` as a directory, which does not show
+who owns it. If one is left after an upgrade, stop the old `cy` and its
+`quipu-server`, then remove the empty directory once.
 
 Memory tools are the default MCP surface. Existing
 `~/.config/camayoc/interfaces/<domain>.toml` files each opt that

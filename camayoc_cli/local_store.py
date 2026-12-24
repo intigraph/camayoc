@@ -8,7 +8,7 @@ from pathlib import Path
 import socket
 import sys
 
-from . import initialize, memory, quipu
+from . import initialize, memory, quipu, store_guard
 
 _active = False
 
@@ -33,6 +33,8 @@ def session(data_dir=None):
 
     One process owns a local directory at a time. Never guess ownership from a
     failed health check, reuse a foreign listener, or silently migrate a store.
+    The owner is a guard process (`store_guard`), so that the server and the lock
+    are given back even when the client kills this one.
     """
     global _active
     directory = data_dir or os.environ.get('CAMAYOC_DATA_DIR')
@@ -45,13 +47,8 @@ def session(data_dir=None):
     if project.is_symlink() or any(p.is_symlink() for p in project.parents):
         raise quipu.QuipuError('Local store directories must not be symlinks.')
     project.mkdir(parents=True, mode=0o700, exist_ok=True)
-    lock = project / '.mcp-lock'
-    try:
-        lock.mkdir(mode=0o700)
-    except FileExistsError:
-        raise quipu.QuipuError('Local store is already in use (or has a stale .mcp-lock); preserve it and check its owner.') from None
+    guard = store_guard.Guard(project)
     saved = dict(os.environ)
-    proc = None
     try:
         settings = project / 'memory.json'
         if settings.is_symlink():
@@ -84,21 +81,13 @@ def session(data_dir=None):
             with os.fdopen(os.open(token, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400), 'w') as out:
                 out.write(secrets.token_urlsafe(32) + '\n')
         os.environ['QUIPU_AUTH_TOKEN_FILE'] = str(token)
-        proc = initialize.ensure_server(quipu.Client(), project)
-        if proc is None:
+        if initialize.ensure_server(quipu.Client(), project, start=guard.start) is None:
             raise quipu.QuipuError('Local endpoint was already owned; no setup attempted.')
         initialize.run(base + 'person', base + 'assistant', project=project)
         _active = True
         yield
     finally:
         _active = False
-        if proc is not None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except __import__('subprocess').TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=5)
         os.environ.clear()
         os.environ.update(saved)
-        lock.rmdir()
+        guard.close()
