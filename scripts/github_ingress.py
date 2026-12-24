@@ -104,7 +104,7 @@ REJECT_RATE = 1.0  # ... then this many per second; beyond that, 429 before read
 _EVENT = re.compile(r"[a-z_]{1,64}")
 _DELIVERY = re.compile(r"[0-9A-Fa-f-]{8,64}")
 _BUSY_EVENT = re.compile(rb"\r\nX-GitHub-Event:[ \t]*([a-z_]{1,64})[ \t]*\r\n", re.I)
-_BUSY_DELIVERY = re.compile(rb"\r\nX-GitHub-Delivery:[ \t]*([0-9A-Fa-f-]{8,64})[ \t]*\r\n", re.I)
+_BUSY_DELIVERY = re.compile(rb"\r\nX-GitHub-Delivery:[ \t]*([0-9A-Fa-f-]{36})[ \t]*\r\n", re.I)
 _BUSY_ANSWER = b"HTTP/1.0 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
 API = "https://api.github.com"
 ZERO_SHA = "0" * 40
@@ -115,6 +115,7 @@ _NODE = re.compile(r"^[A-Za-z0-9_-]+$")
 _REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _FENCE = re.compile(r"```.*?```|`[^`\n]*`", re.S)
 _MENTION = re.compile(r"(?<![A-Za-z0-9_`/.@-])@([A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38})(?![A-Za-z0-9_/-])")
+_GUID = re.compile(r"[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")  # whole, never cut short
 _REVIEW_STATES = {"approved", "changes_requested", "commented", "dismissed"}
 _STATUSES = {"queued", "in_progress", "completed", "requested", "waiting", "pending"}
 #: Deliveries acknowledged without a write (aegis-n0wc): a second non-terminal
@@ -2032,10 +2033,12 @@ class Metrics:
         # Starts at the start time, so "no accepted delivery for N hours" counts
         # from whichever is later: the last delivery or the restart.
         self.last_accepted = clock()
-        self.lock = threading.Lock()
+        self.lock = threading.Lock()  # counters only, never held during disk I/O
+        self.publishing = threading.Lock()  # one textfile writer at a time
 
     def count(self, verdict: str) -> None:
-        """Count without writing the textfile; the next record() publishes it."""
+        """Count without writing the textfile; the next record() publishes it.
+        Never waits for the disk, not even while a record() does."""
         with self.lock:
             self.counts[verdict] = self.counts.get(verdict, 0) + 1
 
@@ -2046,19 +2049,27 @@ class Metrics:
                 self.ignored[ignored] = self.ignored.get(ignored, 0) + 1
             if verdict == "accepted":
                 self.last_accepted = self.clock()
-            if self.path is None:
-                return
+        if self.path is not None:
+            self._publish()
+
+    def _publish(self) -> None:
+        # The snapshot is taken by the thread that may write now, so a later
+        # file never holds older numbers than an earlier one.
+        with self.publishing:
+            with self.lock:
+                counts, ignored = sorted(self.counts.items()), sorted(self.ignored.items())
+                last_accepted = self.last_accepted
             lines = ["# HELP camayoc_github_ingress_requests_total Webhook requests by verdict since start.",
                      "# TYPE camayoc_github_ingress_requests_total counter"]
             lines += [f'camayoc_github_ingress_requests_total{{verdict="{v}"}} {n}'
-                      for v, n in sorted(self.counts.items())]
+                      for v, n in counts]
             lines += ["# TYPE camayoc_github_ingress_events_total counter"]
             lines += [f'camayoc_github_ingress_events_total{{event="{event}",action="{action}",'
                       f'outcome="ignored_at_receive"}} {n}'
-                      for (event, action), n in sorted(self.ignored.items())]
+                      for (event, action), n in ignored]
             lines += ["# HELP camayoc_github_ingress_last_accepted_timestamp_seconds Last accepted delivery, or process start if none since.",
                       "# TYPE camayoc_github_ingress_last_accepted_timestamp_seconds gauge",
-                      f"camayoc_github_ingress_last_accepted_timestamp_seconds {self.last_accepted:.0f}"]
+                      f"camayoc_github_ingress_last_accepted_timestamp_seconds {last_accepted:.0f}"]
             data = ("\n".join(lines) + "\n").encode()
             tmp = self.path.with_name(self.path.name + ".tmp")
             try:
@@ -2135,6 +2146,7 @@ class LimitedServer(ThreadingHTTPServer):
         self.slots = threading.BoundedSemaphore(max_concurrent)
         self.refusals = threading.BoundedSemaphore(max_concurrent)
         self.metrics = metrics or Metrics()
+        self.known_events = frozenset(load_mapping()[0]["events"])
         super().__init__(address, handler)
 
     def _refuse_now(self, request) -> None:
@@ -2148,11 +2160,15 @@ class LimitedServer(ThreadingHTTPServer):
 
     @staticmethod
     def _read_for(request, seconds: float, limit: int, until: bytes | None = None) -> bytes:
-        """Read until `until`, the end, `limit` bytes or `seconds` in total."""
+        """Read until `until`, the end, `limit` bytes or `seconds` in total.
+        A timeout or a broken connection returns what came before it."""
         end, data, size = time.monotonic() + seconds, b"", 0
         while size < limit and (left := end - time.monotonic()) > 0:
-            request.settimeout(left)
-            chunk = request.recv(65536)
+            try:
+                request.settimeout(left)
+                chunk = request.recv(65536)
+            except OSError:
+                break
             if not chunk:
                 break
             size += len(chunk)
@@ -2162,29 +2178,35 @@ class LimitedServer(ThreadingHTTPServer):
                     break
         return data
 
+    def _claimed_ids(self, head: bytes) -> tuple[str, str]:
+        """A known event and a whole delivery id from complete header lines, else "-".
+
+        No signature was checked: they are a claim to match against GitHub's
+        delivery list, never proof of a sender."""
+        head = head.partition(b"\r\n\r\n")[0] + b"\r\n" if b"\r\n\r\n" in head \
+            else head[:head.rfind(b"\r\n") + 2]  # drop a line that was cut short
+        found = [match[1].decode() if match else "" for match in
+                 (_BUSY_EVENT.search(head), _BUSY_DELIVERY.search(head))]
+        return (found[0] if found[0] in self.known_events else "-",
+                found[1] if _GUID.fullmatch(found[1]) else "-")
+
     def _refuse(self, request) -> None:
-        head = b""
+        status = "-"
         try:
-            try:
-                head = self._read_for(request, BUSY_SECONDS, 65536, b"\r\n\r\n")
-            except OSError:
-                pass
+            head = self._read_for(request, BUSY_SECONDS, 65536, b"\r\n\r\n")
             try:
                 request.settimeout(BUSY_SECONDS)
                 request.sendall(_BUSY_ANSWER)
+                status = "503"
                 request.shutdown(socket.SHUT_WR)
             except OSError:
                 pass
-            self.metrics.record("busy")
-            head = head.partition(b"\r\n\r\n")[0] + b"\r\n"  # headers only, never the body
-            event, delivery = _BUSY_EVENT.search(head), _BUSY_DELIVERY.search(head)
-            sys.stderr.write("github-ingress verdict=busy status=503 "
-                             f"event={event[1].decode() if event else '-'} "
-                             f"delivery={delivery[1].decode() if delivery else '-'}\n")
-            try:  # closing with unread input resets the connection and can lose the answer
-                self._read_for(request, BUSY_SECONDS, MAX_BODY)
-            except OSError:
-                pass
+            self.metrics.count("busy")
+            event, delivery = self._claimed_ids(head)
+            sys.stderr.write(f"github-ingress verdict=busy status={status} "
+                             f"event={event} delivery={delivery} ids=unverified\n")
+            # closing with unread input resets the connection and can lose the answer
+            self._read_for(request, BUSY_SECONDS, MAX_BODY)
         finally:
             self.shutdown_request(request)
             self.refusals.release()
