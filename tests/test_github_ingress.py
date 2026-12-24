@@ -1999,7 +1999,7 @@ class ReceiverTests(unittest.TestCase):
             self.assertEqual(503, self.post(rec)[0])
         self.assertEqual({}, self.spool.counts())
         self.assertEqual({"spool_error": 1}, self.metrics.counts)
-        self.assertIn("insert failed: OperationalError", err.getvalue())
+        self.assertIn("insert failed: spool_error OperationalError", err.getvalue())
         # GitHub's redelivery keeps the delivery ID and the body.
         self.assertEqual(real, self.spool.add)
         self.assertEqual(202, self.post(rec)[0])
@@ -2009,6 +2009,61 @@ class ReceiverTests(unittest.TestCase):
         fresh["headers"]["X-GitHub-Delivery"] = "11111111-2222-3333-4444-555555555555"
         self.assertEqual(409, self.post(fresh)[0])
         self.assertEqual({"spool_error": 1, "accepted": 1, "replay_body": 1}, self.metrics.counts)
+
+    def test_a_spool_verdict_is_counted_once_wherever_the_deadline_falls(self):
+        """The deadline can pass at any point while a failed insert is handled."""
+        for verdict, failure in (("spool_error", not_stored()),
+                                 ("spool_uncertain", sqlite3.OperationalError("disk I/O error"))):
+            for point in ("never", "before the count", "after the count", "before the write", "after the write"):
+                with self.subTest(verdict=verdict, deadline=point):
+                    limiter = gi.RejectLimiter(burst=5, rate=0)
+                    self.restart(limiter=limiter)
+                    handler, done, seen = self.server.RequestHandlerClass, threading.Event(), []
+                    spool_error, send, finish = handler._spool_error, handler._send, handler.finish
+                    record = self.metrics.record
+
+                    def handle_failure(request, *args):
+                        seen.append(request)
+                        if point == "before the count":
+                            request._expire()
+                        spool_error(request, *args)
+
+                    def count(name, *args):
+                        record(name, *args)
+                        if point == "after the count":
+                            seen[0]._expire()
+
+                    def answer(request, *args):
+                        if point == "before the write":
+                            request._expire()
+                        send(request, *args)
+                        if point == "after the write":
+                            request._expire()
+
+                    def finished(request):
+                        finish(request)
+                        done.set()
+
+                    rec = delivery("pull_request.closed")
+                    with patch.object(self.spool, "add", side_effect=failure), \
+                            patch.object(handler, "_spool_error", handle_failure), \
+                            patch.object(handler, "_send", answer), patch.object(handler, "finish", finished), \
+                            patch.object(self.metrics, "record", count), \
+                            patch.object(gi.sys, "stderr", io.StringIO()) as err:
+                        try:
+                            code = self.post(rec)[0]
+                        except (http.client.HTTPException, OSError):
+                            code = None
+                        self.assertTrue(done.wait(5))
+                    self.assertEqual({verdict: 1}, self.metrics.counts)  # once, and no deadline verdict
+                    self.assertEqual(5.0, limiter.tokens)
+                    status = "503" if point == "never" else "-"
+                    lines = [line for line in err.getvalue().splitlines() if "verdict=" in line]
+                    self.assertEqual(1, len(lines), lines)
+                    self.assertIn(f"verdict={verdict} status={status} ", lines[0])
+                    self.assertIn(f"insert failed: {verdict} OperationalError", err.getvalue())
+                    if point != "after the write":  # there the client may still have read it
+                        self.assertEqual(503 if point == "never" else None, code)
 
     def test_an_uncertain_commit_keeps_the_replay_protection(self):
         """The commit lands and then reports an error: stored, but the caller cannot know."""
@@ -2104,7 +2159,7 @@ class ReceiverTests(unittest.TestCase):
                 holder.conn.execute("ROLLBACK")
                 self.assertEqual({"spool_error": 1}, self.metrics.counts)
                 self.assertIn("verdict=spool_error status=- ", err.getvalue())
-                self.assertIn("insert failed: OperationalError", err.getvalue())
+                self.assertIn("insert failed: spool_error OperationalError", err.getvalue())
                 self.assertNotIn("Traceback", err.getvalue())
                 self.assertNotIn(rec["body"]["repository"]["node_id"], err.getvalue())  # no payload
                 self.assertEqual({}, self.spool.counts())

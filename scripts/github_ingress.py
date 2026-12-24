@@ -2244,7 +2244,7 @@ def make_handler(spool: Spool, secret: bytes, repos: set[str], path: str, wake: 
             if self.expired:
                 return  # cut by the deadline: handle() records one deadline verdict, no answer
             self.answered = True
-            if code >= 400 and verdict not in ("rate_limited", "spool_error", "spool_uncertain"):
+            if code >= 400 and verdict != "rate_limited":
                 limiter.spend()
             metrics.record(verdict, (event, ignored_action) if ignored_action else None)
             ev = event if _EVENT.fullmatch(event or "") else "-"
@@ -2253,16 +2253,21 @@ def make_handler(spool: Spool, secret: bytes, repos: set[str], path: str, wake: 
             self._send(code, payload)
 
         def _spool_error(self, verdict: str, event: str, delivery: str, exc: sqlite3.Error) -> None:
-            """A valid delivery whose insert failed: a retryable answer, if there is still
-            time for one. Counted in any case, since a lock wait can last as long as the
-            deadline. Our own fault, so it does not spend the rejection budget."""
-            sys.stderr.write(f"github-ingress spool insert failed: {type(exc).__name__}\n")
-            if self.expired:
-                self.answered = True  # recorded here, so handle() adds no deadline verdict
-                metrics.record(verdict)
-                sys.stderr.write(f"github-ingress verdict={verdict} status=- event={event} delivery={delivery}\n")
-                return
-            self._verdict(verdict, 503, event, delivery)
+            """A valid delivery whose insert failed. Counted once, before any answer: a lock
+            wait can last as long as the deadline, which may pass at any point here. Expiry
+            only suppresses the answer. Our own fault, so the rejection budget is not spent."""
+            self.answered = True  # recorded here, so handle() adds no deadline verdict
+            self.close_connection = True
+            metrics.record(verdict)
+            sys.stderr.write(f"github-ingress spool insert failed: {verdict} {type(exc).__name__}\n")
+            status = "-"
+            try:
+                if not self.expired:
+                    self._send(503)
+                    if not self.expired:
+                        status = "503"
+            finally:
+                sys.stderr.write(f"github-ingress verdict={verdict} status={status} event={event} delivery={delivery}\n")
 
         def setup(self):
             super().setup()
