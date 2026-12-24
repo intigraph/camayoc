@@ -164,6 +164,7 @@ curl -s "${GRAPH_URL}/query" -X POST -H 'Content-Type: application/json' \
 | **`401 Unauthorized`** on the `POST` | The graph gates writes behind a bearer (reads stay open) and none/an invalid one was sent — auth, NOT an outage. Set `GRAPH_TOKEN` to the write token and retry. A `401` on write while `/query` reads still `200` is the tell: it is auth, not a wedge. |
 | < 2 nodes or < 1 edge extractable | Skip — nothing knowledge-worthy. Say so explicitly. |
 | Referenced source missing | Ingest what's available; don't fail the whole run. |
+| `400` with a "Not recorded. Choose --door" message, or `OR not satisfied` on a Decision | The Decision has no door, or its door and `doorOverride` do not match. See "The door question on a Decision". The `--door` flags in the message belong to the `cy` command; in an episode they are the `door` and `doorOverride` properties. |
 | SHACL validation rejects the write (400) | Read the violation (focus node / path / message), fix the node `type` or a required property, retry. |
 
 ## Portability notes
@@ -172,6 +173,32 @@ This skill depends only on `curl` + the Quipu HTTP contract. To point it at a di
 change the endpoint. To run it from a non-Claude agent, the only Claude-specific piece is the skill
 wrapper — the workflow (read source → extract nodes/edges → POST) is plain instructions any capable
 LLM can follow. The capability travels with the prompt, not with a platform.
+
+## The door question on a Decision
+
+Stores with the Camayoc Decision shapes refuse a new node of type `Decision`
+that does not say how hard the choice is to undo. Set `door` in the node's
+`properties`, to exactly one of these values:
+
+| `door` | Use it for |
+|---|---|
+| `two-way` | Reversible work. The team decides; record the assumption and the rollback. |
+| `one-way` | Money, deletion, external sends, security posture, or anything that needs the operator's presence or credentials. |
+| `override` | Neither fits. Give the reason in `doorOverride`, which must not be blank. |
+
+- `doorOverride` goes with `override` only. Beside `two-way` or `one-way` it is refused.
+- **The choice gives no approval.** It only classifies the Decision. A one-way
+  door needs the operator: record that the operator is needed or has ruled, and
+  obtain the evidence of consent separately.
+- Take the door from the source material. If the source does not settle it and
+  you cannot ask, do not pick `two-way` to get the write accepted: save the
+  episode and report the open question.
+- A Decision recorded before the rule may have no door. To link to it, reuse its
+  name and type. Some older servers refuse that.
+
+`{baseDir}/references/episode-schema.md` has a complete example and the table of
+what each Quipu version does. Before v0.16.0 a default server writes a Decision
+without a door and reports nothing, so a 200 there does not prove the door is set.
 
 ## Deferred directive traceability
 

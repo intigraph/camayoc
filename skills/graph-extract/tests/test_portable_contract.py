@@ -29,3 +29,15 @@ def test_portable_contract_is_complete_and_referenced():
 def test_count_is_not_a_success_gate():
     contract = (ROOT / "references/portable-safety-contract.json").read_text()
     assert "count is transaction write volume, not a presence or success gate" in contract
+
+
+def test_a_decision_gets_help_with_its_door():
+    # The repository's own suite validates the example against the Decision shapes.
+    skill = " ".join((ROOT / "SKILL.md").read_text().split())
+    assert "The choice gives no approval." in skill
+    assert "A one-way door needs the operator" in skill
+    schema = (ROOT / "references/episode-schema.md").read_text()
+    for word in ("two-way", "one-way", "override", "doorOverride"):
+        assert f"`{word}`" in skill
+        assert f"`{word}`" in schema
+    assert '"door": "two-way"' in schema
