@@ -223,7 +223,13 @@ the pattern of bobbin's `webhook-index.py`:
   first idempotency layer. With more than 10,000 entries pending (a long Quipu
   outage, for example), the receiver answers 503 rather than fill the disk.
   GitHub then shows the delivery as failed. Each connection times out after
-  10 s.
+  10 s. An insert that fails before its commit, for example on a locked
+  spool, stores nothing. It answers 503 and counts as `spool_error`, and the
+  receiver drops that request's own claim on the body, so a redelivery is
+  accepted. If the commit itself fails, the row may be stored: the answer is
+  503, the verdict is `spool_uncertain`, and the body stays known. Both are
+  counted even when the deadline has already cut the connection, and neither
+  counts against the sender's rejection budget.
 - **Privacy.** Before anything is written, the spool keeps only the fields
   the mapper reads:
   - ids, numbers, times, state, shas and refs
