@@ -109,6 +109,41 @@ Map the material onto the taxonomy in `{baseDir}/references/taxonomy.md`:
 - Prefer results and learnings (what was done, who did it, what was discovered) over restating the
   task. For dated events use `deployed_on` / temporal relations.
 
+#### Decision nodes: answer the door question
+
+A store that loads the Camayoc Decision shapes refuses a new `Decision` node that has no door,
+and the refusal asks you to choose one. Answer it before you POST: put exactly one choice in the
+node's `properties`.
+
+| `door` | When | Also set |
+|---|---|---|
+| `two-way` | Reversible work. The team decides at the recommendation and records the assumption and the rollback. | nothing; `doorOverride` is refused |
+| `one-way` | Money, deletion, external sends, security posture, or the operator's presence or credentials. **This needs the operator.** | nothing; `doorOverride` is refused |
+| `override` | Neither fits, and you can say why. | `doorOverride`: a nonblank reason |
+
+The choice is a classification. **It grants no approval**, and a one-way door records only that
+the operator is needed or has ruled: get evidence of the operator's consent separately, and do
+not write a one-way Decision as if it were permission to act. Do not guess a door to get past
+the refusal; if the source does not say whether the work is reversible, ask or leave the Decision
+out. The predicates sit in the same namespace as the `Decision` class, so `door` and
+`doorOverride` need no prefix in an episode. A worked example is in
+`{baseDir}/references/episode-schema.md`.
+
+The server enforces this only from Quipu v0.16.1 (see the version table in
+`docs/decision-doors.md` of the Camayoc repository):
+
+| Quipu tested | Invalid `/episode`, default settings | Episode reusing an old Decision |
+|---|---|---|
+| v0.14.1, v0.15.0 | written, no violation reported | accepted |
+| v0.14.1, v0.15.0 with `validate_on_write = true` | refused, without the prompt text | refused |
+| v0.16.0 | refused, with the prompt except as noted below | refused |
+| v0.16.1, v0.16.6, v0.19.11, 0.19.28 | refused with the prompt | accepted |
+
+Up to v0.16.0 an override without a reason, or a reason beside `two-way` or `one-way`, is refused
+as `OR not satisfied` instead of with the prompt. An older server that writes an unclassified
+Decision has not approved it: give every new Decision a door whatever the server does. When you
+reuse a Decision recorded before the rule, send `{name, type}` only, as for any reuse.
+
 ### 3. POST the episode
 
 See `{baseDir}/references/episode-schema.md` for the exact JSON shape. Skeleton:
