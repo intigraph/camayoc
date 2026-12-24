@@ -84,6 +84,8 @@ RETAIN_DAYS = 14  # minimum settled evidence window (aegis-ov41 / aegis-i76h)
 BODY_REPLAY_TTL = 2 * 86400  # independent bounded in-memory replay cache
 RUN_SCAN_LIMIT = 100  # maximum mappings or supersessions per SQLite transaction
 RUN_SCAN_SECONDS = 10.0
+CHECK_SCAN_LIMIT = 1000  # stored check runs read per transaction, once per spool or changed rules
+CHECK_HISTORY_DAYS = 90  # GitHub reruns for 30 days; the rest is run time, delivery and drain lag
 MAX_PENDING = 10000  # above this the receiver answers 503 instead of filling the disk
 MAX_PENDING_CEILING = 100000  # bound for serve --max-pending (~4 GB of spool)
 GROUP = "github"
@@ -124,7 +126,14 @@ _REPEAT_TRANSITIONS = {("workflow_run", "in_progress")}
 #: that names the app; any other check run (another app, an unrecognised URL)
 #: keeps its created row, since nothing else marks it in flight. Same residual
 #: risk as above: a lost requested leaves the run unseen until it completes.
-_ACTIONS_JOB_URL = re.compile(r"https://github\.com/[^/\s]+/[^/\s]+/actions/runs/\d+/job/\d+")
+_ACTIONS_JOB_URL = re.compile(r"https://github\.com/[^/\s]+/[^/\s]+/actions/runs/(\d+)/job/\d+")
+#: A passed job writes nothing: its workflow_run.completed records the outcome.
+#: Readers take the newest run of a check name, so a pass is still written when
+#: any run of that check on the commit ended another way, or when the spool
+#: cannot show that it would have seen one.
+_CHECK_PASSED = {"success", "skipped"}
+_ACTIONS_APP_ID = 15368
+CHECK_SKIPPED = "passed GitHub Actions job: its workflow_run.completed records the outcome"
 _CONCLUSIONS = {"success", "failure", "neutral", "cancelled", "skipped", "timed_out",
                 "action_required", "stale", "startup_failure"}
 
@@ -645,6 +654,23 @@ WHEN OLD.event IN ('workflow_run','check_run')
 BEGIN
   DELETE FROM run_index WHERE id=OLD.id;
 END;
+-- Checks seen ending in anything but a pass. Kept apart from deliveries, so a
+-- written, retried, superseded or purged failure still protects its reruns.
+CREATE TABLE IF NOT EXISTS check_bad (check_key TEXT PRIMARY KEY, seen_at REAL NOT NULL) WITHOUT ROWID;
+-- When each workflow run was first created. A rerun keeps its run ID and this time.
+CREATE TABLE IF NOT EXISTS run_created (run_id INTEGER PRIMARY KEY, created_at REAL NOT NULL);
+-- Passes to judge (skipped=0) and passes settled without a write (skipped=1).
+CREATE TABLE IF NOT EXISTS check_passes (id TEXT PRIMARY KEY, check_key TEXT NOT NULL,
+  stamp TEXT NOT NULL, run_id INTEGER NOT NULL, skipped INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS check_passes_key ON check_passes(check_key);
+CREATE INDEX IF NOT EXISTS check_passes_new ON check_passes(id) WHERE skipped=0;
+-- The one-time read of stored rows. Every failure of a run created at or after
+-- complete_since is in check_bad; NULL until the read ends.
+CREATE TABLE IF NOT EXISTS check_scan (last_id TEXT NOT NULL, complete_since REAL);
+CREATE TRIGGER IF NOT EXISTS check_pass_removed AFTER DELETE ON deliveries WHEN OLD.event='check_run'
+BEGIN
+  DELETE FROM check_passes WHERE id=OLD.id;
+END;
 -- Retention purge runs every drain pass; without this index it scanned the
 -- whole table, bodies included, each time. Existing spools build it on open.
 CREATE INDEX IF NOT EXISTS deliveries_received ON deliveries (received_at);
@@ -698,6 +724,15 @@ def _secure_spool_file(path: str, mode: int, group_shared: bool) -> None:
 REPO_REFUSAL = "refused without repository metadata: "
 
 
+def sortable_instant(stamp: str) -> str:
+    event_month(stamp)
+    # Keep arbitrary fractional precision on Python 3.10 as well.
+    fraction = re.search(r"\.(\d+)", stamp)
+    seconds = re.sub(r"\.\d+", "", stamp).replace("Z", "+00:00")
+    utc = datetime.fromisoformat(seconds).astimezone(timezone.utc)
+    return utc.isoformat()[:19] + (fraction[1].rstrip("0") if fraction else "")
+
+
 def run_candidate(event, raw, occurred_at, *, actor, repos, mapping, mapping_sha):
     """Shared by the read-only preview and the persistent drain index."""
     try:
@@ -730,14 +765,59 @@ def run_candidate(event, raw, occurred_at, *, actor, repos, mapping, mapping_sha
             stamp = obj.get("started_at") or obj.get("created_at")
         else:
             return None
-        event_month(stamp)
-        # Keep arbitrary fractional precision on Python 3.10 as well.
-        fraction = re.search(r"\.(\d+)", stamp)
-        seconds = re.sub(r"\.\d+", "", stamp).replace("Z", "+00:00")
-        utc = datetime.fromisoformat(seconds).astimezone(timezone.utc)
-        instant = utc.isoformat()[:19] + (fraction[1].rstrip("0") if fraction else "")
-        return _digest(json.dumps(identity)), instant
+        return _digest(json.dumps(identity)), sortable_instant(stamp)
     except (Ignored, Quarantined, ValueError, TypeError, KeyError, AttributeError, OverflowError):
+        return None
+
+
+def _run_id(text: str) -> int | None:
+    """An Actions run ID SQLite can hold, or None. Bounded before conversion."""
+    digits = text.lstrip("0")
+    if not digits.isascii() or not 0 < len(digits) <= 19:
+        return None
+    return value if (value := int(digits)) < 2**63 else None
+
+
+def check_outcome(raw) -> tuple[str, bool, str | None, int | None] | None:
+    """(check key, passed, completion instant, Actions run ID) of a check run.
+
+    A repeat request (``rerequested``) is not a pass: it leaves the check queued
+    until a later result is written. None for ``created``, or when the key or
+    conclusion cannot be read. The key is looser than the
+    coalescing identity: readers rank by check name, and older rows carry no app
+    ID. Matching too much only writes more passes."""
+    try:
+        payload = json.loads(raw)
+        run, node = payload["check_run"], payload["repository"]["node_id"]
+        sha, name, conclusion = run["head_sha"], run["name"], run.get("conclusion")
+        if payload["action"] == "created" or not all(isinstance(v, str) and v for v in (node, sha, name)):
+            return None
+        if payload["action"] != "completed":
+            return _digest("check", node, sha.lower(), name), False, None, None
+        if not isinstance(conclusion, str) or not conclusion:
+            return None
+        app = run.get("app")
+        job = _ACTIONS_JOB_URL.fullmatch(run.get("html_url") or "")
+        actions = job and (app is None or app.get("id") == _ACTIONS_APP_ID)
+        key = _digest("check", node, sha.lower(), name)
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return None
+    try:
+        stamp = sortable_instant(run["completed_at"])
+    except (Quarantined, ValueError, TypeError, KeyError, AttributeError, OverflowError):
+        stamp = None
+    return key, conclusion in _CHECK_PASSED, stamp, _run_id(job[1]) if actions else None
+
+
+def run_creation(raw) -> tuple[int, float] | None:
+    """(run ID, first creation time) of a workflow run delivery."""
+    try:
+        run = json.loads(raw)["workflow_run"]
+        created = datetime.fromisoformat(run["created_at"].replace("Z", "+00:00"))
+        if type(run["id"]) is not int or not 0 < run["id"] < 2**63 or created.tzinfo is None:
+            return None
+        return run["id"], created.timestamp()
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
         return None
 
 
@@ -971,9 +1051,92 @@ class Spool:
             db.execute("DELETE FROM run_groups WHERE identity=?", (identity,))
         return changed
 
-    def select_due(self, now, limit, *, actor, repos, mapping, mapping_sha):
-        """Complete the due index before choosing winners or releasing any writes."""
-        scope = _digest("runs-v1", mapping_sha, json.dumps(sorted(repos) if repos is not None else None))
+    @staticmethod
+    def _index_history(db, event, raw, received_at):
+        """Remember a workflow run's creation, or a check that did not pass.
+
+        Returns how many passes a failure restored. A late failure would otherwise
+        be the newest run Quipu knows, so passes that are not older are queued
+        again. attempts=1 keeps them out of coalescing: both outcomes are written."""
+        if event == "workflow_run":
+            created = run_creation(raw)
+            if created:
+                db.execute("INSERT INTO run_created VALUES(?,?) ON CONFLICT(run_id) "
+                           "DO UPDATE SET created_at=min(created_at,excluded.created_at)", created)
+            return 0
+        outcome = check_outcome(raw)
+        if outcome is None or outcome[1]:
+            return 0
+        key, _, stamp, _ = outcome
+        db.execute("INSERT INTO check_bad VALUES(?,?) ON CONFLICT(check_key) "
+                   "DO UPDATE SET seen_at=max(seen_at,excluded.seen_at)", (key, received_at))
+        passes = db.execute("SELECT id FROM check_passes WHERE check_key=? AND skipped=1 AND stamp>=?",
+                            (key, stamp or "")).fetchall()
+        restored = 0
+        for (delivery,) in passes:
+            restored += db.execute("UPDATE deliveries SET state='pending', attempts=1, next_at=0, reason=NULL "
+                                   "WHERE id=? AND state='skipped'", (delivery,)).rowcount
+            db.execute("DELETE FROM check_passes WHERE id=?", (delivery,))
+        return restored
+
+    @staticmethod
+    def _index_pass(db, delivery, raw, eligible):
+        db.execute("DELETE FROM check_passes WHERE id=?", (delivery,))
+        outcome = check_outcome(raw)
+        if eligible and outcome and outcome[1] and outcome[2] and outcome[3]:
+            key, _, stamp, run_id = outcome
+            db.execute("INSERT INTO check_passes(id,check_key,stamp,run_id) VALUES(?,?,?,?)",
+                       (delivery, key, stamp, run_id))
+
+    def _scan_history(self, db, now):
+        """Read one page of the stored run deliveries, whatever their state."""
+        cursor = db.execute("SELECT last_id FROM check_scan").fetchone()[0]
+        page = db.execute("SELECT id,event,body,received_at FROM deliveries WHERE id>? "
+                          "AND event IN ('workflow_run','check_run') ORDER BY id LIMIT ?",
+                          (cursor, CHECK_SCAN_LIMIT)).fetchall()
+        if page:
+            # Later arrivals are indexed when they become due, wherever their ID sorts.
+            restored = sum(self._index_history(db, *row[1:]) for row in page)
+            db.execute("UPDATE check_scan SET last_id=?", (page[-1][0],))
+            return restored
+        # Rows older than the retention window may have been purged unread, and
+        # nothing is known from before the first delivery.
+        first = db.execute("SELECT min(received_at) FROM deliveries").fetchone()[0]
+        db.execute("UPDATE check_scan SET complete_since=?", (max(now - RETAIN_DAYS * 86400, first or 0),))
+        return 0
+
+    @staticmethod
+    def _skip_passes(db, now):
+        """Settle a bounded page of passes. Unproven history keeps the pass."""
+        since = max(db.execute("SELECT complete_since FROM check_scan").fetchone()[0],
+                    now - CHECK_HISTORY_DAYS * 86400)
+        skipped = 0
+        for delivery, key, run_id in db.execute(
+                "SELECT id,check_key,run_id FROM check_passes WHERE skipped=0 LIMIT ?",
+                (RUN_SCAN_LIMIT,)).fetchall():
+            clean = (db.execute("SELECT 1 FROM run_created WHERE run_id=? AND created_at>=?",
+                                (run_id, since)).fetchone()
+                     and not db.execute("SELECT 1 FROM check_bad WHERE check_key=?", (key,)).fetchone())
+            if clean and db.execute(
+                    "UPDATE deliveries SET state='skipped', reason=? WHERE id=? AND state='pending' "
+                    "AND attempts=0", (CHECK_SKIPPED, delivery)).rowcount:
+                db.execute("UPDATE check_passes SET skipped=1 WHERE id=?", (delivery,))
+                skipped += 1
+            else:
+                db.execute("DELETE FROM check_passes WHERE id=?", (delivery,))
+        return skipped
+
+    def select_due(self, now, limit, *, actor, repos, mapping, mapping_sha, counts=None):
+        """Complete the due index before choosing winners or releasing any writes.
+
+        ``counts`` receives the passes settled without a write, and those restored."""
+        counts = {} if counts is None else counts
+
+        def count(outcome, number):
+            if number:
+                counts[outcome] = counts.get(outcome, 0) + number
+
+        scope = _digest("runs-v2", mapping_sha, json.dumps(sorted(repos) if repos is not None else None))
         deadline = time.monotonic() + RUN_SCAN_SECONDS
         changed = 0
         while time.monotonic() < deadline:
@@ -986,22 +1149,36 @@ class Spool:
                     db.execute("INSERT INTO run_index(id,next_at) SELECT id,next_at FROM deliveries "
                                "INDEXED BY deliveries_run_order WHERE state='pending' AND attempts=0 "
                                "AND event IN ('workflow_run','check_run')")
+                    # An older drain may have settled failures since the last scan.
+                    db.execute("DELETE FROM check_scan")
+                    db.execute("INSERT INTO check_scan VALUES('',NULL)")
                     db.execute("INSERT INTO run_config VALUES(?)", (scope,))
                 dirty = db.execute(
                     "SELECT id FROM run_index WHERE dirty=1 AND next_at<=? ORDER BY next_at,id LIMIT ?",
                     (now, RUN_SCAN_LIMIT)).fetchall()
                 if dirty:
                     for (delivery,) in dirty:
-                        row = db.execute("SELECT event,body,occurred_at FROM deliveries WHERE id=?",
-                                         (delivery,)).fetchone()
+                        *row, received_at = db.execute(
+                            "SELECT event,body,occurred_at,received_at FROM deliveries WHERE id=?",
+                            (delivery,)).fetchone()
                         candidate = run_candidate(*row, actor=actor, repos=repos, mapping=mapping,
                                                   mapping_sha=mapping_sha)
                         if candidate:
                             db.execute("INSERT OR IGNORE INTO run_groups VALUES(?)", (candidate[0],))
                         db.execute("UPDATE run_index SET dirty=0,identity=?,stamp=? WHERE id=?",
                                    (*(candidate or (None, None)), delivery))
+                        count("restored", self._index_history(db, row[0], row[1], received_at))
+                        if row[0] == "check_run":
+                            self._index_pass(db, delivery, row[1], candidate is not None)
                 elif db.execute("SELECT 1 FROM run_groups LIMIT 1").fetchone():
                     changed += self._reduce_runs(db, now)
+                elif db.execute("SELECT 1 FROM check_scan WHERE complete_since IS NULL AND "
+                                "EXISTS (SELECT 1 FROM check_passes)").fetchone():
+                    # Judge a pass only when every stored failure is known. Skipped
+                    # passes need this too: an older drain may have written failures.
+                    count("restored", self._scan_history(db, now))
+                elif db.execute("SELECT 1 FROM check_passes WHERE skipped=0 LIMIT 1").fetchone():
+                    count("skipped", self._skip_passes(db, now))
                 else:
                     # No insert, hydration or retry can race the completeness check.
                     return self._due(now, limit, ("ping", *mapping["events"])), changed
@@ -1108,6 +1285,9 @@ class Spool:
     def purge(self, retain_days: float, now: float) -> int:
         with self.lock:
             cur = self.conn.execute(PURGE_SQL, (now - max(RETAIN_DAYS, retain_days) * 86400,))
+            for table, column in (("check_bad", "seen_at"), ("run_created", "created_at")):
+                self.conn.execute(f"DELETE FROM {table} WHERE {column}<?",
+                                  (now - max(CHECK_HISTORY_DAYS, retain_days) * 86400,))
         return cur.rowcount
 
     # poller state
@@ -1471,6 +1651,21 @@ def record_stop(spool: Spool, stop, now: float, out: dict) -> None:
     spool.set_state(STOP_HEAD_STATE + delivery, streak)
 
 
+def log_write(body: dict, rows: int, seconds: float, result: str) -> None:
+    """One line per /episode write: sizes, time and a fixed result word, never content.
+
+    ``bytes`` is the merged episode before the writer trims repository metadata.
+    ``seconds`` includes the writer's own follow-up requests. A failed log must
+    not change the outcome of a write that already landed."""
+    try:
+        line = json.dumps({"rows": rows, "nodes": len(body["nodes"]),
+                           "bytes": len(json.dumps(body, sort_keys=True).encode()),
+                           "seconds": round(seconds, 3), "result": result}, sort_keys=True)
+        sys.stderr.write(f"github-ingress write {line}\n")
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = None,
                now: float | None = None, mapping: tuple[dict, str] | None = None,
                batch_limit: int = 50) -> dict:
@@ -1555,8 +1750,21 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
         for node in body["nodes"]:
             if node["type"] == "GitHubRepository":
                 spool.set_repo_asserted(node["name"], None)
+        result, began = "failed", time.perf_counter()
         try:
-            writer(body)
+            try:
+                writer(body)
+                result = "written"
+            except EpisodeRefused:
+                result = "refused"
+                raise
+            except Exception as exc:
+                if isinstance(exc, EpisodeUncertain) or stop_reason(exc):
+                    result = "uncertain"
+                raise
+            finally:
+                if batching:
+                    log_write(body, len(entries), time.perf_counter() - began, result)
         except EpisodeRefused as exc:
             if len(entries) > 1:
                 # A batch refusal says nothing about any individual delivery.
@@ -1581,7 +1789,7 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
                 settle(entry)
 
     rows, superseded = spool.select_due(now, batch_limit, actor=actor, repos=repos,
-                                        mapping=mapping, mapping_sha=sha)
+                                        mapping=mapping, mapping_sha=sha, counts=out)
     if superseded:
         out["superseded"] = superseded
     if rows is None:
