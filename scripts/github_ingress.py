@@ -84,6 +84,8 @@ RETAIN_DAYS = 14  # minimum settled evidence window (aegis-ov41 / aegis-i76h)
 BODY_REPLAY_TTL = 2 * 86400  # independent bounded in-memory replay cache
 RUN_SCAN_LIMIT = 100  # maximum mappings or supersessions per SQLite transaction
 RUN_SCAN_SECONDS = 10.0
+INDEX_YIELD_SECONDS = 1.0  # index work before the spool's writer lock is left free for a moment
+INDEX_GAP_SECONDS = 0.12  # that moment; SQLite retries a busy lock at least every 0.1 second
 INDEX_PAUSE_SECONDS = 5.0  # pause of `drain --loop` while the run index is incomplete; no write can happen then
 CHECK_SCAN_LIMIT = 1000  # stored check runs read per transaction, once per spool or changed rules
 CHECK_HISTORY_DAYS = 90  # GitHub reruns for 30 days; the rest is run time, delivery and drain lag
@@ -1212,7 +1214,12 @@ class Spool:
         scope = _digest("runs-v3", mapping_sha, json.dumps(sorted(repos) if repos is not None else None))
         deadline = time.monotonic() + RUN_SCAN_SECONDS
         changed = 0
+        began = time.perf_counter()
         while time.monotonic() < deadline:
+            if time.perf_counter() - began >= INDEX_YIELD_SECONDS:
+                # Back-to-back transactions can keep a waiting receiver out for the whole pass.
+                time.sleep(INDEX_GAP_SECONDS)
+                began = time.perf_counter()
             with self._run_transaction() as db:
                 if not db.execute("SELECT 1 FROM run_config WHERE scope=?", (scope,)).fetchone():
                     # One metadata-only seed for legacy spools or changed admission rules.
@@ -2734,6 +2741,15 @@ def _replay(directory: Path, *, actor: str, writer, spool: Spool) -> dict:
     return drain_once(spool, actor=actor, writer=writer)
 
 
+def _read_index_progress(spool: Spool) -> dict | None:
+    """Index progress for the log and the gauges; None when it cannot be read."""
+    try:
+        return spool.index_progress(time.time())
+    except Exception as exc:  # a report must not stop the drain
+        sys.stderr.write(f"github-ingress index progress unknown: {type(exc).__name__}\n")
+        return None
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
 
@@ -2886,17 +2902,21 @@ def main(argv: list[str] | None = None) -> int:
         while True:
             counts = drain_once(spool, actor=args.actor, writer=writer, repos=repos, batch_limit=args.batch_limit)
             # A pass that ended inside the index wrote nothing and called no store.
-            index = spool.index_progress(time.time()) if counts.get("coalescing") else {}
-            print(json.dumps({**counts, "index": index} if index else counts, sort_keys=True), flush=True)
-            if args.loop is None:
+            # The pass itself says so; the progress read below is only a report.
+            building = bool(counts.get("coalescing"))
+            index = _read_index_progress(spool) if building else {}
+            print(json.dumps({**counts, "index": index or "unknown"} if building else counts, sort_keys=True),
+                  flush=True)
+            if args.loop is not None:
+                spool.purge(args.retain_days, time.time())
+            if index is not None:  # unknown: keep the prior snapshot, its timestamp shows its age
                 publish_spool_metrics(spool, args.spool_metrics_file, index=index)
+            if args.loop is None:
                 return 0
-            spool.purge(args.retain_days, time.time())
-            publish_spool_metrics(spool, args.spool_metrics_file, index=index)
             pause = max(args.loop, 1.0)
             # Only the index may go on early. Every pass that could write keeps the
             # full pause after it, so two writing passes are never closer than --loop.
-            time.sleep(min(pause, INDEX_PAUSE_SECONDS) if index else pause)
+            time.sleep(min(pause, INDEX_PAUSE_SECONDS) if building else pause)
 
     for full in args.repo:
         if not _REPO.match(full):
