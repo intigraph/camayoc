@@ -3,7 +3,7 @@ from itertools import count
 from pathlib import Path
 import re
 
-from pyoxigraph import NamedNode, RdfFormat, Store
+from pyoxigraph import Literal, NamedNode, RdfFormat, Store
 
 import github_dataset_manifest as dataset
 
@@ -15,28 +15,45 @@ READERS = {
     "participating_threads": {"login": "reader"},
     "pr_current_state_v2": {"pr": "urn:pr:a"},
 }
+# Required parameters and types. The PR reader takes only an exact IRI, so the
+# legacy repo and number lookup cannot stand in for it.
+CONTRACT = {
+    "default_branch_ci": {"repo": "text", "branch": "text"},
+    "open_pr_states": {"repo": "iri"},
+    "participating_threads": {"login": "text"},
+    "pr_current_state_v2": {"pr": "iri"},
+}
 
 
 def queries():
+    dataset.require(READERS.keys() == CONTRACT.keys(), "unexpected reader set")
     bodies = {}
     namespaces = set()
+    defaults = set()
     for reader, params in READERS.items():
         name = "camayoc_github_" + reader
         spec = dataset.load(ROOT / "queries" / (name + ".json"))
         graph, = [p for p in spec["params"] if p["name"] == "githubGraph"]
         dataset.require(spec["name"] == name and graph["type"] == "iri" and
                         not graph["required"] and graph["default"] and
-                        {p["name"] for p in spec["params"] if p["required"]} == params.keys(),
+                        {p["name"]: p["type"] for p in spec["params"] if p["required"]}
+                        == CONTRACT[reader] and params.keys() == CONTRACT[reader].keys(),
                         "unexpected reader contract")
+        dataset.require(all(params.values()), "empty reader parameter")
+        defaults.add(graph["default"])
         body = spec["template"]
         dataset.require("GRAPH <{githubGraph}>" in body and
                         not re.search(r"\b(SERVICE|FROM)\b|GRAPH\s+(?!<\{githubGraph\}>)", body, re.I),
                         "expected local dataset selection")
         namespaces.add(re.search(r"PREFIX aegis: <([^>]+)>", body)[1])
         for key, value in params.items():
+            dataset.require("{" + key + "}" in body, "unused reader parameter")
             body = body.replace("{" + key + "}", value)
+        dataset.require(set(re.findall(r"\{(\w+)\}", body)) == {"githubGraph"},
+                        "unbound reader parameter")
         bodies[reader] = body
     dataset.require(len(namespaces) == 1, "inconsistent query namespaces")
+    dataset.require(len(defaults) == 1, "inconsistent graph defaults")
     return namespaces.pop(), bodies
 
 
@@ -133,11 +150,27 @@ def compare(store, manifest, watch, catalog, pins):
             for name, body in bodies.items()}
 
 
-if __name__ == "__main__":
+def mismatches(results):
+    """Readers without proof of parity.
+
+    An empty baseline proves nothing. Neither does number -1, the open PR
+    reader's answer for a graph without a complete index.
+    """
+    return [name for name, (before, after) in results.items()
+            if not before or before != after
+            or any(row.get("number") == Literal(-1) for row in before)]
+
+
+def main():
     inputs = evidence()
     pinned = dataset.build(*inputs)
     store = fixture(pinned, queries()[0])
     results = compare(store, pinned, *inputs)
+    failed = mismatches(results)
     for name, (before, after) in results.items():
-        print(name, len(before), len(after), "match" if before and before == after else "check")
-    raise SystemExit(int(any(not a or a != b for a, b in results.values())))
+        print(name, len(before), len(after), "check" if name in failed else "match")
+    return int(bool(failed))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

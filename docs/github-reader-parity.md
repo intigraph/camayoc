@@ -18,6 +18,11 @@ checks graph presence even for the empty member. Pins are synthetic
 evidence and cannot authenticate the contents of an external snapshot.
 
 The four readers exercised here exclude the legacy repo and number lookup.
+The harness requires exactly these four with their pinned parameter names
+and types. It refuses a legacy fallback, a missing PR IRI, a graph literal
+in a template or a `githubGraph` default that differs between readers. A PR
+IRI absent from the data gives two empty answers, which count as a failure.
+So does number -1, the open PR reader's answer without a complete index.
 All four templates take one `githubGraph` IRI. The baseline binds
 the configured ingress graph. To simulate a future split, the offline
 harness replaces each graph placeholder with an independent variable and
