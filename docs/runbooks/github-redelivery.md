@@ -113,7 +113,8 @@ more than 60 seconds in the future.
 
 The first request of each pass is a probe. The pass waits up to 60 seconds until
 the probe is in the spool, or until the receiver has accepted any delivery after
-it. Only then does it send the rest. The clocks of both hosts must agree to
+it. Only then does it send the rest. A receiver that restarts during the wait
+and accepts nothing is no sign. The clocks of both hosts must agree to
 about a second for the second sign. A pass sends
 at most 25 requests, 12 seconds apart, and at most two per GUID over all passes.
 Closed pull requests go first, then all others, oldest first. Only failures
@@ -187,6 +188,9 @@ does not fire. Its limits:
   gaps it left are still found.
 - It fires only if GitHub tried something more than 10 minutes after the last
   accepted delivery. A pass in the first 10 minutes of an outage is too early.
+- A restart of the receiver sets its last accepted time to the start time. If
+  still nothing arrives, the rule fires only for an attempt more than 10 minutes
+  after the restart.
 - Deliveries that the receiver ignores are attempts, but are not accepted. If
   only such events come for 10 minutes, the rule fires although nothing is lost.
 - Without a newest attempt or a last accepted time the expression is empty,

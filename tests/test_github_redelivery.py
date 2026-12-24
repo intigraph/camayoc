@@ -109,6 +109,7 @@ class Base(unittest.TestCase):
         # A healthy receiver with traffic: it accepted something this second.
         self.series = {"count(": [6], "increase(": [], " unless ": [], "last_accepted": lambda: [self.now],
                        "accepted increase(": [3], "accepted unless ": []}
+        self.accepted_now = [3]  # the plain counter, asked only for a probe
         self.queries = []
 
     # --- fakes
@@ -127,10 +128,10 @@ class Base(unittest.TestCase):
         self.assertTrue(url.startswith("http://metrics.example/api/v1/query?query="), url)
         query = urllib.parse.parse_qs(url.partition("?")[2])["query"][0]
         self.queries.append(query)
-        kind = next(kind for kind in ("last_accepted", " unless ", "increase(", "count(") if kind in query)
+        kind = next((kind for kind in ("last_accepted", " unless ", "increase(", "count(") if kind in query), "now")
         if 'verdict="accepted"' in query:
             kind = f"accepted {kind.lstrip()}"
-        answer = self.series[kind]
+        answer = self.accepted_now if kind == "accepted now" else self.series[kind]
         answer = answer() if callable(answer) else answer
         if isinstance(answer, Exception):
             raise answer
@@ -530,7 +531,7 @@ class GateTests(Base):
                                         "camayoc_github_ingress_last_accepted_timestamp_seconds",
                                         f"increase({accepted}[10m])", f"{accepted} unless {accepted} offset 10m",
                                         f"increase({selector}[5m])", f"{selector} unless {selector} offset 5m",
-                                        "camayoc_github_ingress_last_accepted_timestamp_seconds"])  # the probe
+                                        "camayoc_github_ingress_last_accepted_timestamp_seconds", accepted])  # the probe
 
     def test_a_missing_verdict_is_zero_only_if_the_metric_exists(self):
         self.series["count("] = []
@@ -635,6 +636,18 @@ class SilenceTests(Base):
                 self.now = NOW
                 self.series["last_accepted"] = [NOW + offset]
                 self.run_pass("send", code=code)
+
+    def test_a_receiver_that_restarts_during_the_wait_is_no_arrival(self):
+        """A start sets the last accepted time too, and empties the counters."""
+        for accepted, code, tries in (([], gr.PARTIAL, [0, 0, 1]), ([0], gr.PARTIAL, [0, 0, 1]),
+                                      ([1], gr.COMPLETE, [1, 1, 1])):
+            with self.subTest(accepted=accepted):
+                self.state_dir = self.root / f"state{accepted}"
+                self.now = NOW
+                self.series["last_accepted"] = lambda: [NOW + 20 if self.now >= NOW + 20 else NOW - MINUTE]
+                self.accepted_now = lambda: accepted if self.now >= NOW + 20 else [3]
+                self.run_pass("send", code=code)
+                self.assertEqual(self.tries(), tries)
 
     def test_a_probe_that_does_not_arrive_uses_exactly_one_try(self):
         self.series["last_accepted"] = [NOW - MINUTE]

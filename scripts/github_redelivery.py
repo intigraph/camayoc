@@ -580,7 +580,10 @@ def probe_arrived(run, get, args, guid: str, sent_at: float, clock, sleep) -> bo
             break
         sleep(PROBE_POLL)
         try:  # the receiver rounds this time to a full second
-            if last_accepted(get, args, clock(), limit()) > sent_at + 1:
+            # A restart sets it as well, but empties the counter. Asked second, the
+            # counter is never from before the restart that the time is from.
+            if (last_accepted(get, args, clock(), limit()) > sent_at + 1
+                    and any(prometheus(get, args.prometheus, ACCEPTED, limit()))):
                 return True
         except Unreadable:
             pass
