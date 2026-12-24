@@ -456,8 +456,12 @@ def declared_from(client: quipu.Client, approval: Approval, version: str) -> dic
     return found
 
 
-def _declared_already(client: quipu.Client, approval: Approval, version: str, expected: dict) -> Outcome | None:
-    """None when nothing was declared from this approval; otherwise what is there."""
+def _declared_already(client: quipu.Client, approval: Approval, version: str, expected: dict,
+                      current) -> Outcome | None:
+    """None when nothing was declared from this approval; otherwise what is there.
+
+    ``current`` lists the current records on the same key.
+    """
     found = declared_from(client, approval, version)
     if not found:
         return None
@@ -466,6 +470,11 @@ def _declared_already(client: quipu.Client, approval: Approval, version: str, ex
         return Outcome(2, [f"Not recorded: {', '.join(sorted(found))} is already declared from this proposal or "
                            "receipt and does not match the approved decision."])
     newer = sorted(facts.get(ns() + "supersededBy", ()))
+    others = [] if newer else [iri for iri in current() if iri != version]
+    if others:
+        return Outcome(1, [f"{version} is declared, but {', '.join(others)} was recorded at the same time and "
+                           "also answers this question. Neither was superseded; settle which one stands."],
+                       {"iri": version, "status": "conflict", "conflicts": others})
     note = f" (since superseded by {', '.join(newer)})" if newer else ""
     return Outcome(0, [f"unchanged {version}{note}"],
                    {"iri": version, "status": "unchanged", "superseded": bool(newer)})
@@ -479,16 +488,11 @@ def _declare(client, approval: Approval, turtle: str, graph: str, actor: str, so
         client.knot(turtle, graph, actor, source)
     except quipu.QuipuError as exc:  # the write may have landed, or a duplicate may have won
         failure = exc
-    done = _declared_already(client, approval, version, expected)
+    done = _declared_already(client, approval, version, expected, current)
     if done is None:
         raise failure or quipu.QuipuError(f"{version} was written but does not read back")
     if done.code:
         return done
-    others = [iri for iri in current() if iri != version]
-    if others:
-        return Outcome(1, [f"recorded decision {version}, but {', '.join(others)} was recorded at the same time and "
-                           "also answers this question. Neither was superseded; settle which one stands."],
-                       {"iri": version, "status": "conflict", "conflicts": others})
     return Outcome(0, [f"recorded decision {version}"], {"iri": version, "status": "recorded"})
 
 
@@ -608,11 +612,16 @@ def record(entity_name: str, args: dict, *, supersede: str | None = None, flags:
         canonical = json.dumps({k: resolved[k] for k in sorted(resolved)}, sort_keys=True, ensure_ascii=False)
         content_hash = "sha256:" + hashlib.sha256(canonical.encode()).hexdigest()
         expected: dict[str, set[str]] = {}
+
+        def on_key() -> list[str]:
+            return [row["iri"] for base in instance_bases()
+                    for row in current_versions(client, entity, base + key_path)]
+
         if approval:
             expected = {definitions.expand(f["path"]): set(resolved.get(f["name"], ())) for f in entity["fields"]}
             expected |= {a + "naturalKey": {key}, a + "sourceKind": {source_kind}, a + "contentHash": {content_hash},
                          DERIVED_FROM: {approval.proposal}, PRIMARY_SOURCE: {approval.receipt}}
-            done = _declared_already(client, approval, version, expected)
+            done = _declared_already(client, approval, version, expected, on_key)
             if done:
                 return done
 
@@ -697,9 +706,7 @@ def record(entity_name: str, args: dict, *, supersede: str | None = None, flags:
         actor = agent_name(env)
         source = source or f"camayoc:cy record {entity_name}"
         if approval:
-            return _declare(client, approval, turtle, graph, actor, source, version, expected,
-                            lambda: [row["iri"] for base in instance_bases()
-                                     for row in current_versions(client, entity, base + key_path)])
+            return _declare(client, approval, turtle, graph, actor, source, version, expected, on_key)
         client.knot(turtle, graph, actor, source)
         if old:
             back = supersession_turtle(old["iri"], version)

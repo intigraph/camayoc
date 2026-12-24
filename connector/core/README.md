@@ -100,7 +100,7 @@ decision has been replaced since, a repeat doesn't bring it back.
 | Receipt missing, unverified or for another signer or request | `UNKNOWN`, nothing written |
 | Another current record has the same subject and topic | Refused. Settle which one stands first |
 | A record from this proposal or receipt has other content | Refused |
-| Another record on the same subject and topic lands during the write | An error that names both. Neither is superseded |
+| Another record on the same subject and topic lands during the write | An error that names both, also on a repeat. Neither is superseded |
 | The store stops answering during the write | `UNKNOWN`. Call it again with the same IRI |
 
 A newer proposal does not block this one: only the operator's signature counts.

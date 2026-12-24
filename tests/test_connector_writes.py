@@ -838,6 +838,10 @@ class LiveStore(unittest.TestCase):
         with patch.object(quipu.Client, "knot", overtaken):
             error, text, data = self.declare(proposal)
         self.assertEqual((True, "conflict", other), (error, data["status"], data["conflicts"]), text)
+        before = self.api("/watermark")
+        error, text, data = self.declare(proposal)
+        self.assertEqual((True, "conflict", other), (error, data["status"], data["conflicts"]), text)
+        self.assertEqual(before, self.api("/watermark"))
         for iri in self.declared():
             self.assertNotIn(A + "supersededBy", self.facts(iri, "declared"))
 
