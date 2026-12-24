@@ -157,6 +157,22 @@ class PassedChecks(unittest.TestCase):
         self.add("pass", check(app=None))  # rows older than the app ID still name the job
         self.assertEqual(1, self.drain()["skipped"])
 
+    def test_an_unusable_run_id_keeps_the_check_and_other_work_moves_on(self):
+        largest = 2**63 - 1
+        for run_id in (0, 2**63, 10**19, "9" * 5000, "\u0661"):
+            with self.subTest(run_id=str(run_id)[:20]):
+                self.setUp()
+                self.add("run", workflow())
+                self.add("pass", check(run=run_id))
+                self.add("bad", check("CR_2", "failure", run=run_id, name="lint"))
+                self.add("push", PUSH)
+                self.assertEqual({"ignored": 1, "written": 4}, self.drain())
+                self.assertEqual({}, self.drain(NOW + 5000))
+        self.setUp()
+        self.add("run", workflow(largest))
+        self.add("pass", check(run=largest))
+        self.assertEqual(1, self.drain()["skipped"])
+
     def test_a_new_spool_knows_nothing_from_before_its_first_delivery(self):
         self.spool = gi.Spool(":memory:")
         self.add("run", workflow(created=NOW - 60), now=NOW)

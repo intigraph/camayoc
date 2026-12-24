@@ -770,6 +770,14 @@ def run_candidate(event, raw, occurred_at, *, actor, repos, mapping, mapping_sha
         return None
 
 
+def _run_id(text: str) -> int | None:
+    """An Actions run ID SQLite can hold, or None. Bounded before conversion."""
+    digits = text.lstrip("0")
+    if not digits.isascii() or not 0 < len(digits) <= 19:
+        return None
+    return value if (value := int(digits)) < 2**63 else None
+
+
 def check_outcome(raw) -> tuple[str, bool, str | None, int | None] | None:
     """(check key, passed, completion instant, Actions run ID) of a completed check run.
 
@@ -793,7 +801,7 @@ def check_outcome(raw) -> tuple[str, bool, str | None, int | None] | None:
         stamp = sortable_instant(run["completed_at"])
     except (Quarantined, ValueError, TypeError, KeyError, AttributeError, OverflowError):
         stamp = None
-    return key, conclusion in _CHECK_PASSED, stamp, int(job[1]) if actions else None
+    return key, conclusion in _CHECK_PASSED, stamp, _run_id(job[1]) if actions else None
 
 
 def run_creation(raw) -> tuple[int, float] | None:
