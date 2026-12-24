@@ -25,6 +25,8 @@ TOPIC_NS = "mem/topic/"
 #: Key path of decisions that are proposed and not approved.
 PROPOSAL_PATH = "mem/decision-proposal/"
 WORK_STATUS = "https://schema.org/creativeWorkStatus"
+DERIVED_FROM = "http://www.w3.org/ns/prov#wasDerivedFrom"
+PRIMARY_SOURCE = "http://www.w3.org/ns/prov#hadPrimarySource"
 
 
 class BadInput(ValueError):
@@ -42,6 +44,19 @@ class Outcome:
     code: int
     lines: list[str] = field(default_factory=list)
     data: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Approval:
+    """A proposed decision whose approval the caller has already verified.
+
+    ``fields`` is the exact content the signature covers, by field name.
+    ``approved_at`` is the receipt's own instant, in Unix seconds.
+    """
+    proposal: str
+    receipt: str
+    approved_at: int
+    fields: dict
 
 
 def ns() -> str:
@@ -425,21 +440,85 @@ def repair(client: quipu.Client, current: list[dict], env=None) -> list[str]:
     return lines
 
 
+# ---- approved decisions -----------------------------------------------------------
+
+def declared_from(client: quipu.Client, approval: Approval, version: str) -> dict[str, dict[str, set[str]]]:
+    """Every declared record tied to this proposal or receipt, superseded ones included."""
+    rows = client.query(
+        f"SELECT ?iri ?p ?o WHERE {{ GRAPH {iri_ref(planes.plane_for('declared'))} {{ "
+        f"{{ ?iri <{DERIVED_FROM}> {iri_ref(approval.proposal)} }} UNION "
+        f"{{ ?iri <{PRIMARY_SOURCE}> {iri_ref(approval.receipt)} }} UNION "
+        f"{{ BIND({iri_ref(version)} AS ?iri) }} ?iri ?p ?o }} }}", require_complete=True)
+    found: dict[str, dict[str, set[str]]] = {}
+    for row in rows:
+        iri, p, o = (quipu.value(row[k]) for k in ("iri", "p", "o"))
+        found.setdefault(iri, {}).setdefault(p, set()).add(o)
+    return found
+
+
+def _declared_already(client: quipu.Client, approval: Approval, version: str, expected: dict,
+                      current) -> Outcome | None:
+    """None when nothing was declared from this approval; otherwise what is there.
+
+    ``current`` lists the current records on the same key.
+    """
+    found = declared_from(client, approval, version)
+    if not found:
+        return None
+    facts = found.get(version, {})
+    if set(found) != {version} or any(facts.get(p, set()) != objs for p, objs in expected.items()):
+        return Outcome(2, [f"Not recorded: {', '.join(sorted(found))} is already declared from this proposal or "
+                           "receipt and does not match the approved decision."])
+    newer = sorted(facts.get(ns() + "supersededBy", ()))
+    others = [] if newer else [iri for iri in current() if iri != version]
+    if others:
+        return Outcome(1, [f"{version} is declared, but {', '.join(others)} was recorded at the same time and "
+                           "also answers this question. Neither was superseded; settle which one stands."],
+                       {"iri": version, "status": "conflict", "conflicts": others})
+    note = f" (since superseded by {', '.join(newer)})" if newer else ""
+    return Outcome(0, [f"unchanged {version}{note}"],
+                   {"iri": version, "status": "unchanged", "superseded": bool(newer)})
+
+
+def _declare(client, approval: Approval, turtle: str, graph: str, actor: str, source: str, version: str,
+             expected: dict, current) -> Outcome:
+    """Write the declared record, then trust only what the store reads back."""
+    failure = None
+    try:
+        client.knot(turtle, graph, actor, source)
+    except quipu.QuipuError as exc:  # the write may have landed, or a duplicate may have won
+        failure = exc
+    done = _declared_already(client, approval, version, expected, current)
+    if done is None:
+        raise failure or quipu.QuipuError(f"{version} was written but does not read back")
+    if done.code:
+        return done
+    return Outcome(0, [f"recorded decision {version}"], {"iri": version, "status": "recorded"})
+
+
 # ---- record ---------------------------------------------------------------------
 
 def record(entity_name: str, args: dict, *, supersede: str | None = None, flags: dict | None = None,
            dry_run: bool = False, client: quipu.Client | None = None, env=None,
            derived_from: str | None = None, source: str | None = None,
-           proposal: bool = False) -> Outcome:
+           proposal: bool = False, approval: Approval | None = None) -> Outcome:
     """Write one record.
 
     ``proposal`` stores a decision nobody has approved yet: in the inferred
     plane, marked ``proposed``, and under a key of its own. The separate key
     means a proposal never supersedes a ruling and a ruling never hides a
     proposal, for this version of cy and for older ones.
+
+    ``approval`` declares a proposal the operator has approved. The caller has
+    verified the receipt. This writes the approved content, and only that, as one
+    declared decision linked to the proposal and the receipt. Its IRI comes from
+    the receipt, so a retry or a duplicate finds the first one. It never
+    supersedes: another current record on the same key is a refusal.
     """
-    if proposal and entity_name != "decision":
+    if (proposal or approval) and entity_name != "decision":
         raise ValueError("only a decision can be recorded as a proposal")
+    if approval and (proposal or supersede or derived_from):
+        raise ValueError("an approval is declared on its own")
     defs = definitions.load()
     entity = defs["entities"][entity_name]
     flags = flags or {}
@@ -489,8 +568,9 @@ def record(entity_name: str, args: dict, *, supersede: str | None = None, flags:
                     unknown.append(f"Not recorded: {f['flag']} {_shown(v)} is not an entity IRI or local name.")
                     continue
                 verified = (entity_name == "directive" and f["name"] == "trackedBy"
-                            # The proposer has read this open item on its own board graph.
-                            or proposal and f["name"] == "decidedIn")
+                            # The proposer has read this open item on its own board graph,
+                            # and an approval's signature covers it.
+                            or (proposal or approval) and f["name"] == "decidedIn")
                 if iri != ns() + CREW and not verified and not entity_exists(client, iri):
                     near = nearest(client, local_name(iri))
                     hint = f" Nearest: {', '.join(near)}." if near else ""
@@ -512,6 +592,12 @@ def record(entity_name: str, args: dict, *, supersede: str | None = None, flags:
                 source_kind = spec["sourceKind"]
         if proposal:
             source_kind = "inferred"
+        if approval:
+            if {k: sorted(v) for k, v in resolved.items()} != {k: sorted(v) for k, v in approval.fields.items()}:
+                return Outcome(2, ["Not recorded: the decision no longer resolves to the content that was approved."])
+            if source_kind != "declared":
+                return Outcome(2, [f"Not recorded: {resolved[entity['issuer']][0]} is not a Person in quipu, "
+                                   "so the decision cannot be declared."])
 
         a = ns()
         key_parts = [local_name(resolved[k][0]) for k in entity["key"]]
@@ -519,12 +605,32 @@ def record(entity_name: str, args: dict, *, supersede: str | None = None, flags:
         key = instance_base() + key_path
         t = now()
         version = f"{key}/{t.strftime('%Y%m%dT%H%M%SZ')}"
+        if approval:
+            at = _dt.datetime.fromtimestamp(approval.approved_at, _dt.timezone.utc)
+            receipt_hash = hashlib.sha256(approval.receipt.encode()).hexdigest()
+            version = f"{key}/{at.strftime('%Y%m%dT%H%M%SZ')}-{receipt_hash[:16]}"
         canonical = json.dumps({k: resolved[k] for k in sorted(resolved)}, sort_keys=True, ensure_ascii=False)
         content_hash = "sha256:" + hashlib.sha256(canonical.encode()).hexdigest()
+        expected: dict[str, set[str]] = {}
+
+        def on_key() -> list[str]:
+            return [row["iri"] for base in instance_bases()
+                    for row in current_versions(client, entity, base + key_path)]
+
+        if approval:
+            expected = {definitions.expand(f["path"]): set(resolved.get(f["name"], ())) for f in entity["fields"]}
+            expected |= {a + "naturalKey": {key}, a + "sourceKind": {source_kind}, a + "contentHash": {content_hash},
+                         DERIVED_FROM: {approval.proposal}, PRIMARY_SOURCE: {approval.receipt}}
+            done = _declared_already(client, approval, version, expected, on_key)
+            if done:
+                return done
 
         current = [row for base in instance_bases()
                    for row in current_versions(client, entity, base + key_path)]
         current.sort(key=lambda row: local_name(row["iri"]), reverse=True)  # newest version stamp first
+        if approval and current:
+            return Outcome(2, [f"Not recorded: {current[0]['iri']} already answers this question. An approval "
+                               "never replaces another record by itself; settle which one stands first."])
         old = current[0] if current else None
         # Repair first: more than one current version on a key means an earlier
         # supersededBy back-link never landed (review of #183). Every older one
@@ -573,7 +679,10 @@ def record(entity_name: str, args: dict, *, supersede: str | None = None, flags:
         if old:
             triples.append(f"<{a}supersedes> {iri_ref(old['iri'])}")
         if derived_from:  # promotion (§5 step 4): the capture this record came from
-            triples.append(f"<http://www.w3.org/ns/prov#wasDerivedFrom> {iri_ref(derived_from)}")
+            triples.append(f"<{DERIVED_FROM}> {iri_ref(derived_from)}")
+        if approval:
+            triples += [f"<{DERIVED_FROM}> {iri_ref(approval.proposal)}",
+                        f"<{PRIMARY_SOURCE}> {iri_ref(approval.receipt)}"]
         for name in sorted(resolved, key=lambda n: [f["name"] for f in entity["fields"]].index(n)):
             f = by_name[name]
             pred = f"<{definitions.expand(f['path'])}>"
@@ -596,6 +705,8 @@ def record(entity_name: str, args: dict, *, supersede: str | None = None, flags:
 
         actor = agent_name(env)
         source = source or f"camayoc:cy record {entity_name}"
+        if approval:
+            return _declare(client, approval, turtle, graph, actor, source, version, expected, on_key)
         client.knot(turtle, graph, actor, source)
         if old:
             back = supersession_turtle(old["iri"], version)

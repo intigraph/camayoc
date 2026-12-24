@@ -318,11 +318,15 @@ class CardDesk:
 
     def status(self, iri: str) -> dict:
         """proposed, deferred, rejected or approved. Raises Unknown rather than guess."""
+        return self.read(iri)[1]
+
+    def read(self, iri: str) -> tuple[dict[str, list[str]], dict]:
+        """The stored fields and the status of exactly those fields, from one read."""
         fields, replaced = self.decision(iri)
         who = self.operator(fields["by"][0])
         request = self._head(iri, fields)
         out = self._settled(request, who) if request else {"status": "proposed", "signed": False}
-        return {"iri": iri, **out, "card": request["id"] if request else None, "superseded": replaced}
+        return fields, {"iri": iri, **out, "card": request["id"] if request else None, "superseded": replaced}
 
     # -- the handoff ------------------------------------------------------------------
 

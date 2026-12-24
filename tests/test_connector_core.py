@@ -208,7 +208,7 @@ class AuthenticationA1(ConnectorCase):
             notes = tool["annotations"]
             self.assertTrue(notes["title"], name)
             self.assertFalse(notes["destructiveHint"], name)
-            self.assertEqual(not name.startswith("record_"), notes["readOnlyHint"], name)
+            self.assertEqual(not name.startswith(("record_", "declare_")), notes["readOnlyHint"], name)
         self.assertNotIn("person", tools["record_preference"]["inputSchema"]["required"])
         self.assertNotIn("by", tools["record_decision"]["inputSchema"]["required"])
 

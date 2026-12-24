@@ -133,6 +133,13 @@ class WithoutCards(core.ConnectorCase):
         self.assertIn("decidedIn", tools["record_decision"]["inputSchema"]["required"])
         self.assertNotIn("supersede", tools["record_decision"]["inputSchema"]["properties"])
         self.assertTrue(tools["decision_status"]["annotations"]["readOnlyHint"])
+        self.assertEqual((False, False, True), tuple(tools["declare_decision"]["annotations"][k] for k in (
+            "readOnlyHint", "destructiveHint", "idempotentHint")))
+
+    def test_nothing_is_declared_without_cards_to_check_the_signature(self):
+        for iri in ("https://example.test/x", "not an iri", None):
+            self.assertTrue(self.call("declare_decision", {"iri": iri})["isError"])
+        self.assertEqual([], core.Quipu.calls)
 
 
 class NoSecondSigningPath(unittest.TestCase):
@@ -314,6 +321,14 @@ class LiveStore(unittest.TestCase):
         return self.api("/attest/commit", {"nonce": issued["challenge"]["nonce"], "client_data_json": b64(client),
                                            "authenticator_data": b64(auth), "signature": b64(signature)})
 
+    def rewrite(self, iri, text):
+        """Change a stored proposal behind the connector's back."""
+        plane, chose = planes.plane_for("inferred"), A + "chose"
+        self.update(f'DELETE {{ GRAPH <{plane}> {{ <{iri}> <{chose}> ?old }} }} '
+                    f'INSERT {{ GRAPH <{plane}> {{ <{iri}> <{chose}> "{text}" }} }} '
+                    f'WHERE {{ GRAPH <{plane}> {{ <{iri}> <{chose}> ?old }} }}')
+        self.assertEqual(text, self.facts(iri, "inferred")[chose])
+
     # -- A5 ---------------------------------------------------------------------------
 
     def test_a5_directive_is_verbatim_declared_unsigned_and_has_no_card(self):
@@ -416,11 +431,7 @@ class LiveStore(unittest.TestCase):
         iri = self.propose()["iri"]
         self.tap(self.cards()[0])
         self.assertTrue(self.status(iri)["signed"])
-        plane, chose = planes.plane_for("inferred"), A + "chose"
-        self.update(f'DELETE {{ GRAPH <{plane}> {{ <{iri}> <{chose}> ?old }} }} '
-                    f'INSERT {{ GRAPH <{plane}> {{ <{iri}> <{chose}> "Burn the press" }} }} '
-                    f'WHERE {{ GRAPH <{plane}> {{ <{iri}> <{chose}> ?old }} }}')
-        self.assertEqual("Burn the press", self.facts(iri, "inferred")[chose])
+        self.rewrite(iri, "Burn the press")
         self.assertFalse(self.status(iri)["signed"])
 
     def test_a_proposal_never_replaces_a_ruling_and_recall_marks_it(self):
@@ -603,6 +614,261 @@ class LiveStore(unittest.TestCase):
         self.assertEqual("dry-run", out["status"])
         self.assertEqual({}, self.facts(out["iri"], "inferred"))
         self.assertEqual([], self.cards())
+
+    # -- an approved decision becomes one declared record --------------------------------
+
+    def approved(self, **changes):
+        iri = self.propose(**changes)["iri"]
+        self.tap(self.cards()[0])
+        return iri
+
+    def declare(self, iri):
+        result = self.call("declare_decision", {"iri": iri})
+        return result["isError"], result["content"][0]["text"], result.get("structuredContent", {})
+
+    def declared(self):
+        """Every declared decision about this test's subject."""
+        return sorted({r["s"] for r in self.rows(
+            f"GRAPH <{planes.plane_for('declared')}> {{ ?s <{A}about> <{A}{self.about}> }}")})
+
+    def recalled(self):
+        rows = self.call("recall_decision", {"about": self.about})["structuredContent"]["rows"]
+        return [r["iri"] for r in rows if r["sourceKind"] == "declared"]
+
+    def refused(self, iri, message, declared=()):
+        before = self.api("/watermark")
+        error, text, _ = self.declare(iri)
+        self.assertTrue(error, text)
+        self.assertIn(message, text)
+        self.assertEqual(before, self.api("/watermark"), "the store has a new transaction")
+        self.assertEqual(list(declared), self.declared())
+
+    def ruling(self, by="Operator", **changes):
+        out = memory.record("decision", {**DECISION, "about": self.about, "decidedIn": None, "by": by,
+                                         "chose": "Web only", **changes}, env={"QUIPU_AGENT": "test"})
+        self.assertEqual(0, out.code, out.lines)
+        return out.data["iri"]
+
+    def test_an_approved_decision_is_in_declared_recall_with_its_links(self):
+        for changes in ({}, {"door": None, "doorOverride": "The press is already booked", "over": None}):
+            with self.subTest(changes):
+                self.setUp()
+                proposal = self.propose(**{k: v for k, v in changes.items() if v}, **(
+                    {"door": None} if changes else {}))["iri"]
+                receipt = self.tap(self.cards()[0])["receipt_iri"]
+                before = self.facts(proposal, "inferred")
+                self.assertEqual([], self.recalled())
+                error, text, data = self.declare(proposal)
+                self.assertFalse(error, text)
+                self.assertEqual(("recorded", proposal, receipt), (data["status"], data["proposal"], data["receipt"]))
+                self.assertEqual([data["iri"]], self.recalled())
+                facts = self.facts(data["iri"], "declared")
+                self.assertEqual((proposal, receipt, B["itemPrefix"] + self.item, "declared", A + "Operator"), (
+                    facts[memory.DERIVED_FROM], facts[memory.PRIMARY_SOURCE], facts[A + "decidedIn"],
+                    facts[A + "sourceKind"], facts[A + "decidedBy"]))
+                self.assertNotIn(memory.WORK_STATUS, facts)
+                self.assertNotIn(A + "supersedes", facts)
+                stored = self.curator.desk.decision(proposal)[0]
+                for name in ("chose", "rationale", "door", "about", "topic", "over", "doorOverride"):
+                    objects = [r["o"] for r in self.rows(
+                        f"GRAPH <{planes.plane_for('declared')}> {{ <{data['iri']}> <{A}{name}> ?o }}")]
+                    self.assertEqual(sorted(stored.get(name, [])), sorted(objects), name)
+                self.assertEqual(before, self.facts(proposal, "inferred"), "the proposal must stay as it was")
+                self.assertEqual("approved", self.status(proposal)["status"])
+
+    def test_duplicate_events_declare_once(self):
+        proposal = self.approved()
+        first = self.declare(proposal)[2]["iri"]
+        before = self.api("/watermark")
+        for _ in range(3):
+            error, text, data = self.declare(proposal)
+            self.assertEqual((False, first, "unchanged"), (error, data["iri"], data["status"]), text)
+        self.assertEqual(before, self.api("/watermark"))
+        self.assertEqual([first], self.declared())
+
+    def test_duplicates_that_race_declare_once(self):
+        proposal, results = self.approved(), []
+        real, together = quipu.Client.knot, threading.Barrier(4)
+
+        def at_once(client, *args):
+            together.wait(20)
+            return real(client, *args)
+
+        with patch.object(quipu.Client, "knot", at_once):
+            threads = [threading.Thread(target=lambda: results.append(self.declare(proposal))) for _ in range(4)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(60)
+        self.assertEqual([False] * 4, [error for error, _, _ in results], results)
+        self.assertEqual([self.declared()[0]] * 4, [data["iri"] for _, _, data in results])
+        self.assertEqual(1, len(self.declared()))
+
+    def test_a_late_duplicate_that_missed_the_first_write_adds_nothing(self):
+        """The loser saw no record, then wrote a different recordedAt: the store refuses it."""
+        proposal = self.approved()
+        first = self.declare(proposal)[2]["iri"]
+        before = self.facts(first, "declared")
+        real, looked = memory.declared_from, []
+
+        def stale(*args):
+            looked.append(1)
+            return {} if len(looked) == 1 else real(*args)
+
+        with patch.object(memory, "declared_from", stale), \
+                patch.object(memory, "current_versions", lambda *args: []), \
+                patch.dict(os.environ, {"CAMAYOC_NOW": "2031-01-01T00:00:00Z"}):
+            error, text, data = self.declare(proposal)
+        self.assertEqual((False, first), (error, data.get("iri")), text)
+        self.assertEqual(before, self.facts(first, "declared"))
+        self.assertEqual(1, len(self.rows(
+            f"GRAPH <{planes.plane_for('declared')}> {{ <{first}> <{A}recordedAt> ?at }}")))
+
+    def test_a_retry_after_a_partial_failure_finishes_once(self):
+        real_knot, real_read = quipu.Client.knot, memory.declared_from
+
+        def lost_before(client, *args):
+            raise quipu.Unreachable("connection lost")
+
+        def lost_after(client, *args):
+            real_knot(client, *args)
+            raise quipu.TimedOut("no answer in time")
+
+        def no_read_back():
+            looked = []
+
+            def read(*args):
+                looked.append(1)
+                if len(looked) > 1:
+                    raise quipu.Unreachable("connection lost")
+                return real_read(*args)
+            return read
+
+        cases = [("request lost", lost_before, real_read, True, 0),
+                 ("reply lost", lost_after, real_read, False, 1),
+                 ("reply and read-back lost", lost_after, no_read_back(), True, 1),
+                 ("read-back lost", real_knot, no_read_back(), True, 1)]
+        for name, knot, read, error, landed in cases:
+            with self.subTest(name):
+                self.setUp()
+                proposal = self.approved()
+                with patch.object(quipu.Client, "knot", knot), patch.object(memory, "declared_from", read):
+                    failed, text, _ = self.declare(proposal)
+                self.assertEqual(error, failed, text)
+                if error:
+                    self.assertIn("UNKNOWN whether the decision was declared", text)
+                self.assertEqual(landed, len(self.declared()))
+                failed, text, data = self.declare(proposal)
+                self.assertFalse(failed, text)
+                self.assertEqual([data["iri"]], self.recalled())
+                self.assertEqual([data["iri"]], self.declared())
+
+    def test_only_an_approval_declares(self):
+        proposal = self.propose()["iri"]
+        self.refused(proposal, "is proposed, not approved")
+        self.tap(self.cards()[0], action="comment", comment="looks good")
+        self.refused(proposal, "is proposed, not approved")
+        self.tap(self.cards()[0], action="later")
+        self.refused(proposal, "is deferred, not approved")
+        self.propose()
+        self.tap(self.cards()[0], option=card.REJECT)
+        self.refused(proposal, "is rejected, not approved")
+        self.refused("https://example.test/never-proposed", "not a decision proposed through this connector")
+
+    def test_changed_content_is_never_declared(self):
+        proposal = self.approved()
+        self.rewrite(proposal, "Burn the press")
+        self.refused(proposal, "is proposed, not approved")
+        self.rewrite(proposal, DECISION["chose"])
+        first = self.declare(proposal)[2]["iri"]
+        self.rewrite(proposal, "Burn the press")
+        self.refused(proposal, "is proposed, not approved", [first])
+        self.assertEqual(DECISION["chose"], self.facts(first, "declared")[A + "chose"])
+
+    def test_content_that_resolves_differently_is_refused(self):
+        proposal = self.approved()
+        with patch.object(memory, "find_topic", lambda client, value: A + "mem/topic/other"):
+            self.refused(proposal, "no longer resolves to the content that was approved")
+
+    def test_a_missing_or_unverified_receipt_declares_nothing(self):
+        proposal = self.approved()
+        real = quipu.Client._request
+
+        def lost(_):
+            raise quipu.Unreachable("connection lost")
+
+        cases = {
+            "missing": lambda r: r.update(found=False, verified=False, receipt=None),
+            "unverified": lambda r: r.update(verified=False),
+            "another signer": lambda r: r["receipt"]["challenge"]["proposal"].update(signer="c29tZW9uZQ"),
+            "another person": lambda r: r["receipt"]["challenge"].update(actor="someone@example.test"),
+            "another request": lambda r: r["receipt"]["challenge"]["proposal"]["datums"][1]["o"].update(value="urn:x"),
+            "unreachable": lost,
+        }
+        for name, change in cases.items():
+            def reply(client, path, *args, **kwargs):
+                out = real(client, path, *args, **kwargs)
+                if path == "/attest/receipt":
+                    change(out)
+                return out
+
+            with self.subTest(name), patch.object(quipu.Client, "_request", reply):
+                self.refused(proposal, "UNKNOWN")
+        self.assertFalse(self.declare(proposal)[0])
+
+    def test_another_ruling_on_the_question_is_a_conflict_not_replaced(self):
+        for kind in ("declared", "inferred"):
+            with self.subTest(kind):
+                self.setUp()
+                other = self.ruling(by="Operator" if kind == "declared" else self.about)
+                before = self.facts(other, kind)
+                self.refused(self.approved(), f"{other} already answers this question",
+                             [other] if kind == "declared" else [])
+                self.assertEqual(before, self.facts(other, kind))
+
+    def test_a_ruling_recorded_at_the_same_time_is_reported(self):
+        proposal, real, other = self.approved(), quipu.Client.knot, []
+
+        def overtaken(client, *args):
+            if not other:
+                other.append(None)
+                other[0] = self.ruling()
+            return real(client, *args)
+
+        with patch.object(quipu.Client, "knot", overtaken):
+            error, text, data = self.declare(proposal)
+        self.assertEqual((True, "conflict", other), (error, data["status"], data["conflicts"]), text)
+        before = self.api("/watermark")
+        error, text, data = self.declare(proposal)
+        self.assertEqual((True, "conflict", other), (error, data["status"], data["conflicts"]), text)
+        self.assertEqual(before, self.api("/watermark"))
+        for iri in self.declared():
+            self.assertNotIn(A + "supersededBy", self.facts(iri, "declared"))
+
+    def test_a_declared_decision_replaced_later_is_not_brought_back(self):
+        proposal = self.approved()
+        first = self.declare(proposal)[2]["iri"]
+        with patch.dict(os.environ, {"CAMAYOC_NOW": "2031-01-01T00:00:00Z"}):
+            newer = self.ruling()
+        before = self.api("/watermark")
+        error, text, data = self.declare(proposal)
+        self.assertEqual((False, first, True), (error, data["iri"], data["superseded"]), text)
+        self.assertIn(newer, text)
+        self.assertEqual(before, self.api("/watermark"))
+        self.assertEqual([newer], self.recalled())
+
+    def test_a_declared_record_that_does_not_match_is_refused(self):
+        proposal = self.approved()
+        first = self.declare(proposal)[2]["iri"]
+        self.update(f'INSERT DATA {{ GRAPH <{planes.plane_for("declared")}> {{ <{first}> <{A}over> "Forged" }} }}')
+        self.refused(proposal, "does not match the approved decision", [first])
+
+    def test_only_the_operator_whose_decision_it_is_declares_it(self):
+        proposal = self.approved()
+        with patch.object(front, "_same_identity", lambda value, operator: False):
+            self.refused(proposal, "belongs to another operator")
+        with patch.object(memory, "is_person", lambda client, iri: False):
+            self.refused(proposal, "is not a Person")
 
 
 if __name__ == "__main__":
