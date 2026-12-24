@@ -110,6 +110,7 @@ _NODE = re.compile(r"^[A-Za-z0-9_-]+$")
 _REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _FENCE = re.compile(r"```.*?```|`[^`\n]*`", re.S)
 _MENTION = re.compile(r"(?<![A-Za-z0-9_`/.@-])@([A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38})(?![A-Za-z0-9_/-])")
+_GUID = re.compile(r"[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")  # whole, never cut short
 _REVIEW_STATES = {"approved", "changes_requested", "commented", "dismissed"}
 _STATUSES = {"queued", "in_progress", "completed", "requested", "waiting", "pending"}
 #: Deliveries acknowledged without a write (aegis-n0wc): a second non-terminal
@@ -2325,7 +2326,15 @@ def make_handler(spool: Spool, secret: bytes, repos: set[str], path: str, wake: 
             if self.expired and not self.answered:
                 limiter.spend()
                 metrics.record("deadline")
-                sys.stderr.write("github-ingress verdict=deadline status=- event=- delivery=-\n")
+                # The cut can come before the signature check: the ids are a claim
+                # to match against GitHub's delivery list, never proof of a sender.
+                # It can also cut a header short: only a whole id or known event counts.
+                headers = getattr(self, "headers", None)
+                ev = (headers.get("X-GitHub-Event") if headers else None) or ""
+                dl = (headers.get("X-GitHub-Delivery") if headers else None) or ""
+                sys.stderr.write("github-ingress verdict=deadline status=- "
+                                 f"event={ev if ev in mapping['events'] else '-'} "
+                                 f"delivery={dl if _GUID.fullmatch(dl) else '-'} ids=unverified\n")
 
         def finish(self):
             self.watchdog.cancel()
