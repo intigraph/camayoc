@@ -8,7 +8,9 @@ and asks. It is off by default, and nothing in this repository starts it.
 A failed attempt is not always a loss: the receiver may have stored the
 delivery before the connection was cut. A delivery is a gap only when no attempt
 was answered 2xx, its newest attempt is at least 15 minutes old, the receiver
-does not ignore that event, and its GUID is not in the spool.
+does not ignore that event, and its GUID is not in the spool. An attempt
+answered 409 is not a gap either: the receiver already had the same body, usually
+under another GUID.
 
 ## Two halves
 
@@ -73,6 +75,7 @@ status and time, and one result:
 |---|---|
 | `gap` | lost; `send` would ask for it |
 | `sent` | asked for, no proof of arrival yet |
+| `replay` | answered 409; the receiver had the same body before; never sent |
 | `gave_up` | still missing after two requests |
 | `expired` | older than 72 hours; GitHub cannot send it again |
 | `unknown` | the spool could not be asked |
@@ -80,10 +83,16 @@ status and time, and one result:
 The counts on standard output also show `stored`, `delivered` and `ignored`,
 which need nothing, and `waiting`, which is too young to judge.
 
+`delivered_at` is the time at which the attempt ended, as GitHub reports it. The
+attempt itself began up to ten seconds earlier; allow for that when you search
+the receiver's log.
+
 Compare a few entries with the hook's **Recent Deliveries** page and with the
 spool. Go on only when passes end with 0 and each `gap` is a real loss. A `gap`
 with no delivery ID is a failed redelivery whose original is not in GitHub's
-list. It is never sent.
+list. It is never sent. Neither is a `gap` with a status from 300 to 499: the
+receiver answered, and would give the same answer again. Correct the cause, then
+use **Redeliver** on the hook's page.
 
 ## Switch on
 
@@ -97,8 +106,9 @@ Before its first request, a pass reads the gates. It sends only if all are open:
   verdict from the receiver in the last 5 minutes.
 
 A gate that cannot be read counts as unknown and nothing is sent. A pass sends
-at most 25 requests, oldest delivery first, 12 seconds apart, and at most two
-per GUID over all passes. GitHub's answer to a request is not taken as proof.
+at most 25 requests, 12 seconds apart, and at most two per GUID over all passes.
+Closed pull requests go first, then all others, oldest first. Only failures
+without an answer from the receiver are sent: status 0 and 5xx. GitHub's answer to a request is not taken as proof.
 A later pass closes the GUID when it sees a 2xx attempt or a spool row.
 
 A pass ends at the first 403 or 429 from GitHub and when the remaining quota

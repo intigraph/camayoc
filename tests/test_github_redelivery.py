@@ -288,9 +288,25 @@ class VerdictTests(Base):
         self.assertEqual((self.asked, self.gh.posts), ([], []))
 
     def test_everything_outside_2xx_is_a_failure(self):
-        codes = (0, None, 199, 302, 409, 500, 503, 504)
+        codes = (0, None, 199, 302, 400, 401, 429, 500, 502, 503, 504)
         self.gh.repo("o/a", [delivery(n, HOUR, code) for n, code in enumerate(codes)])
         self.assertEqual(self.run_pass(code=gr.COMPLETE)["open_gaps"], len(codes))
+        self.run_pass("send", code=gr.COMPLETE)  # only those without an answer from the receiver
+        self.assertEqual([codes[int(path.split("/")[-2]) - 1000] for path in self.gh.posts],
+                         [0, None, 500, 502, 503, 504])
+
+    def test_a_replay_has_its_own_result_and_is_never_sent(self):
+        self.gh.repo("o/a", [delivery(1, HOUR, 409), delivery(2, HOUR, 409),
+                             delivery(3, HOUR, 500, ident=33, redelivery=True), delivery(3, 2 * HOUR, 409),
+                             delivery(4, HOUR, 409, ident=44, redelivery=True), delivery(4, 2 * HOUR, 500)])
+        self.stored = {guid(2)}
+        for _ in range(3):
+            summary = self.run_pass("send", code=gr.COMPLETE)
+            self.assertEqual([self.result(n) for n in (1, 2, 3, 4)], ["replay", "stored", "replay", "replay"])
+            self.now += HOUR
+        self.assertEqual((summary["open_gaps"], summary["results"]["replay"], self.gh.posts), (0, 3, []))
+        self.assertEqual(self.metric("replay"), 3)
+        self.assertEqual({gap["result"] for gap in self.gaps()}, {"replay"})
 
     def test_stored_although_cut_is_not_sent(self):
         self.gh.repo("o/a", [delivery(1, HOUR, 0), delivery(2, HOUR)])
@@ -367,6 +383,14 @@ class VerdictTests(Base):
 
 
 class SendingTests(Base):
+    def test_a_closed_pull_request_goes_first_then_oldest_first(self):
+        self.gh.repo("o/a", [delivery(1, HOUR, event="pull_request", action="closed"),
+                             delivery(2, 2 * HOUR, event="pull_request", action="closed"),
+                             delivery(3, 3 * HOUR, event="pull_request", action="opened"),
+                             delivery(4, 4 * HOUR, event="issues", action="closed")])
+        self.run_pass("send", "--max-sends", "3", code=gr.COMPLETE)
+        self.assertEqual([int(path.split("/")[-2]) - 1000 for path in self.gh.posts], [2, 1, 4])
+
     def test_25_per_pass_oldest_first_12_seconds_apart(self):
         self.gh.repo("o/a", [delivery(n, HOUR + n * MINUTE) for n in range(30)])
         summary = self.run_pass("send", code=gr.COMPLETE)
@@ -435,11 +459,11 @@ class SendingTests(Base):
         summary = self.run_pass("send", code=gr.COMPLETE)
         self.assertEqual((summary["results"]["sent"], summary["open_gaps"]), (2, 2))
         self.now += HOUR
-        self.gh.pages["o/a"] = ([{**delivery(1, 0, 202, ident=50, redelivery=True)},
-                                 {**delivery(2, 0, 409, ident=51, redelivery=True)}],)
+        self.gh.pages["o/a"] = ([delivery(1, 0, 202, ident=50, redelivery=True),
+                                 delivery(2, 0, 409, ident=51, redelivery=True)],)
         self.run_pass("send", code=gr.COMPLETE)
-        self.assertEqual((self.result(1), self.result(2)), ("delivered", "sent"))
-        self.assertEqual(len(self.gh.posts), 3)
+        self.assertEqual((self.result(1), self.result(2)), ("delivered", "replay"))
+        self.assertEqual(len(self.gh.posts), 2)
 
     def test_403_and_429_stop_sending_without_a_retry(self):
         for status in (403, 429):
@@ -624,6 +648,7 @@ class SafetyTests(Base):
         for argv in (["run", "--mode", "report"], [*base, "--mode", "report"], [*base, "--mode", "send", *command],
                      [*base, "--mode", "report", "--keep-days", "3", *command],
                      [*base, "--mode", "report", "--max-tries", "0", *command],
+                     [*base, "--mode", "report", "--overlap-hours", "0", *command],
                      [*base, "--mode", "report", "--prometheus", "http://u:p@metrics.example", *command]):
             with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit) as caught:

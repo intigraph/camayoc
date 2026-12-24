@@ -10,7 +10,8 @@ Runbook: docs/runbooks/github-redelivery.md.
 `run` does one pass and exits; the default mode is `off`, which does nothing.
 A delivery is a gap only when no attempt was answered 2xx, its newest attempt
 has settled, the event is not one the receiver ignores, and its GUID is not in
-the receiver's spool. Whatever cannot be read is UNKNOWN, and nothing is sent.
+the receiver's spool. A 409 is not a gap but a `replay`: the receiver had the same
+body before. Whatever cannot be read is UNKNOWN, and nothing is sent.
 
 Only delivery metadata is read. The single-delivery endpoint, which returns the
 body, is never called. `gh` holds the credential; nothing here reads it, and the
@@ -51,8 +52,9 @@ COMPLETE, INTERNAL, REFUSED, UNKNOWN, PARTIAL = 0, 1, 3, 4, 5  # 2 is argparse's
 # `waiting` (newest attempt too young) and `unknown` (spool not read) are open
 # deliveries without a verdict yet. They are kept so that no pass forgets them.
 CLOSED = ("stored", "delivered", "ignored")
-RESULTS = CLOSED + ("gap", "sent", "gave_up", "expired", "waiting", "unknown")
+RESULTS = CLOSED + ("gap", "sent", "replay", "gave_up", "expired", "waiting", "unknown")
 OPEN_GAPS = ("gap", "sent")  # sent, but not proven to have arrived
+REPLAY = 409  # the receiver had this GUID, or the same body under another GUID
 
 REQUESTS = "camayoc_github_ingress_requests_total"
 TROUBLE = REQUESTS + '{verdict=~"deadline|busy|spool_full|spool_error|spool_uncertain"}'
@@ -251,6 +253,7 @@ def attempt(item: dict) -> dict:
         raise RepositoryError("deliveries_malformed")
     if action is not None and not (isinstance(action, str) and _EVENT.fullmatch(action)):
         action = "other"  # free text chosen by a sender (repository_dispatch)
+    # delivered_at is when the attempt ENDED, up to the delivery timeout after its start.
     return {"guid": guid, "id": item["id"], "at": instant(item.get("delivered_at")), "status": status,
             "redelivery": item["redelivery"], "event": event, "action": action}
 
@@ -296,8 +299,10 @@ def merge(guids: dict, repo: str, hook: int, attempts: list[dict], since: float)
             continue
         if original and entry["delivery"] is None:
             entry.update(delivery=original["id"], first_at=original["at"])
-        if newest["at"] >= entry["newest_at"]:
+        if newest["at"] >= entry["newest_at"] and entry["status"] != REPLAY:
             entry.update(newest_at=newest["at"], status=newest["status"])
+        if any(item["status"] == REPLAY for item in group):
+            entry["status"] = REPLAY  # whatever a later attempt says, the body did arrive
         if delivered:
             entry["result"] = "delivered"
     return sum(item["at"] >= since and not 200 <= item["status"] < 300 for item in attempts)
@@ -492,6 +497,8 @@ def classify(guids: dict, now: float, args, run) -> int | None:
         entry = guids[guid]
         if guid in stored:
             entry["result"] = "stored"
+        elif entry["status"] == REPLAY:
+            entry["result"] = "replay"
         elif entry["tries"] >= args.max_tries:
             entry["result"] = "gave_up"
         elif now - entry["first_at"] > args.max_age_hours * 3600:
@@ -499,6 +506,18 @@ def classify(guids: dict, now: float, args, run) -> int | None:
         else:
             entry["result"] = "sent" if entry["tries"] else "gap"
     return pending
+
+
+def sendable(entry: dict) -> bool:
+    """Only a failure without an answer from the receiver: no status, or 5xx."""
+    return (entry["result"] in OPEN_GAPS and entry["delivery"] is not None
+            and (entry["status"] == 0 or entry["status"] >= 500))
+
+
+def send_order(item: tuple[str, dict]) -> tuple:
+    """A closed pull request first: consumers wait for it. Then oldest first."""
+    guid, entry = item
+    return (entry["event"], entry["action"]) != ("pull_request", "closed"), entry["first_at"], guid
 
 
 def send(github: SendingGitHub, state: State, guids: list[str], args, clock, sleep, counts: dict) -> None:
@@ -557,10 +576,9 @@ def one_pass(args, state: State, repos: list[str], run, get, clock, sleep) -> tu
 
     if args.mode == "send" and pending is not None and stopped is None:
         # Only hooks read in this pass: a 2xx in an unread one would be missed.
-        due = sorted((guid for guid, entry in guids.items()
-                      if entry["result"] in OPEN_GAPS and entry["delivery"] is not None
-                      and (entry["repo"], entry["hook"]) in read and settled(entry, now, args)),
-                     key=lambda guid: (guids[guid]["first_at"], guid))[:args.max_sends]
+        due = [guid for guid, entry in sorted(guids.items(), key=send_order)
+               if sendable(entry) and (entry["repo"], entry["hook"]) in read
+               and settled(entry, now, args)][:args.max_sends]
         if due:
             try:
                 gate = closed_gate(get, args, pending)
@@ -594,7 +612,7 @@ def report(summary: dict, errors: dict, guids: dict, now: float) -> str:
                "event": entry["event"], "action": entry["action"], "status": entry["status"],
                "delivered_at": iso(entry["first_at"]), "result": entry["result"]}
               for guid, entry in sorted(guids.items(), key=lambda item: (item[1]["first_at"], item[0]))
-              if entry["result"] in ("gap", "sent", "gave_up", "expired", "unknown")]
+              if entry["result"] in ("gap", "sent", "replay", "gave_up", "expired", "unknown")]
     return json.dumps({"schema": REPORT_SCHEMA, "at": iso(now), "mode": summary["mode"],
                        "outcome": summary["outcome"], "reasons": summary["reasons"],
                        "repository_errors": errors, "gaps": listed}, indent=1, sort_keys=True) + "\n"
@@ -610,6 +628,7 @@ def metrics(summary: dict, last_success: float) -> str:
             ("oldest_open_gap_age_seconds", "Age of the oldest open gap, 0 if there is none.",
              summary["oldest_gap_seconds"]),
             ("sent", "Redelivery requests made by the last pass.", summary["posted"]),
+            ("replay", "Tracked deliveries refused as a replay, never sent.", results["replay"]),
             ("gave_up", "Tracked deliveries still missing after the last allowed try.", results["gave_up"]),
             ("expired", "Tracked deliveries too old for GitHub to send again.", results["expired"]),
             ("repository_errors", "Repositories the last pass could not read.", summary["repository_errors"]),
@@ -654,7 +673,7 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--metrics-file", type=Path)
     run.add_argument("--report-file", type=Path)
     for flag, low, default, text in (
-            ("--overlap-hours", 0, 2, "read again this far behind the high-water time"),
+            ("--overlap-hours", 1, 2, "read again this far behind the high-water time"),
             ("--first-run-hours", 1, 72, "how far back the first read of a hook goes"),
             ("--min-age-minutes", 1, 15, "leave out newer attempts"),
             ("--max-age-hours", 1, 72, "GitHub cannot send older deliveries again"),
