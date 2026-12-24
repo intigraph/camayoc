@@ -326,6 +326,51 @@ class PassedChecks(unittest.TestCase):
         self.add("pass", check("CR_2", at=NOW + 60))
         self.assertEqual({"written": 1}, self.drain(NOW + 60))
 
+    def test_an_older_drain_replays_nothing_and_the_next_upgrade_recovers_while_idle(self):
+        class Older(gi.Spool):
+            """The previous selection: due rows only, none of the check tables."""
+
+            def select_due(self, now, limit, *, actor, repos, mapping, mapping_sha, counts=None):
+                with self._run_transaction() as db:
+                    db.execute("DELETE FROM run_index")
+                    db.execute("UPDATE run_config SET scope='older release'")
+                return self.due(now, limit, events=("ping", *mapping["events"])), 0
+
+        self.add("run", workflow())
+        for i in range(5):
+            self.add(f"pass-{i}", check(f"CR_{i}", at=NOW + 60, name=f"job {i}"))
+        self.assertEqual(5, self.drain(NOW + 100)["skipped"])
+        self.spool.__class__ = Older
+        self.assertEqual({}, self.drain(NOW + 200))
+        self.add("bad", check("CR_bad", "failure", at=NOW, name="job 3"), now=NOW + 300)
+        self.assertEqual({"written": 1}, self.drain(NOW + 300))
+        self.assertEqual(5, self.spool.counts()["skipped"])
+        self.spool.__class__ = gi.Spool
+        self.assertEqual({"restored": 1, "written": 1}, self.drain(NOW + 400))
+        self.assertEqual([(iso(NOW), "failure"), (iso(NOW + 60), "success")], self.store.checks())
+        with patch.object(self.spool, "_scan_history", side_effect=AssertionError("scanned again")):
+            self.assertEqual({}, self.drain(NOW + 500))
+            self.assertEqual({}, self.drain(NOW + 5000))
+
+    def test_a_requested_repeat_never_stays_queued(self):
+        for order in ("request first", "request late"):
+            with self.subTest(order=order):
+                self.setUp()
+                again = check("CR_1", None, status="queued")
+                again["action"] = "rerequested"
+                self.add("run", workflow())
+                if order == "request first":
+                    self.add("again", again)
+                    self.drain()
+                self.add("pass", check("CR_1", at=NOW + 60))
+                self.drain(NOW + 60)
+                if order == "request late":
+                    self.assertEqual("skipped", self.state("pass"))
+                    self.add("again", again)
+                    self.assertEqual({"restored": 1, "written": 2}, self.drain(NOW + 120))
+                self.assertEqual(["written"] * 2, [self.state("again"), self.state("pass")])
+                self.assertIn((iso(NOW + 60), "success"), self.store.checks())
+
     def test_history_is_bounded_and_goes_with_its_rows(self):
         self.add("run", workflow())
         self.add("bad", check("CR_1", "failure", name="lint"))
@@ -417,6 +462,21 @@ class PassedChecks(unittest.TestCase):
         self.assertEqual({"pending": 5}, self.spool.counts())
         self.spool.conn.execute("DROP TRIGGER crash")
         self.assertEqual({"skipped": 3, "ignored": 1, "written": 1}, self.drain())
+
+    def test_a_crash_while_restoring_is_all_or_nothing(self):
+        self.add("run", workflow())
+        for i in range(2):
+            self.add(f"pass-{i}", check(f"CR_{i}", at=NOW + 60 + i))
+        self.assertEqual(1, self.drain(NOW + 100)["superseded"])
+        self.add("bad", check("CR_bad", "failure", at=NOW))
+        self.spool.conn.execute("CREATE TRIGGER crash BEFORE UPDATE ON deliveries WHEN OLD.state='skipped' "
+                                "BEGIN SELECT RAISE(ABORT, 'test'); END")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.drain(NOW + 200)
+        self.assertEqual(("skipped", "pending"), (self.state("pass-1"), self.state("bad")))
+        self.assertEqual(0, self.spool.conn.execute("SELECT count(*) FROM check_bad").fetchone()[0])
+        self.spool.conn.execute("DROP TRIGGER crash")
+        self.assertEqual({"restored": 1, "written": 2}, self.drain(NOW + 200))
 
     def test_the_stored_history_is_read_in_bounded_pages(self):
         for i in range(25):

@@ -779,17 +779,22 @@ def _run_id(text: str) -> int | None:
 
 
 def check_outcome(raw) -> tuple[str, bool, str | None, int | None] | None:
-    """(check key, passed, completion instant, Actions run ID) of a completed check run.
+    """(check key, passed, completion instant, Actions run ID) of a check run.
 
-    None when the key or conclusion cannot be read. The key is looser than the
+    A repeat request (``rerequested``) is not a pass: it leaves the check queued
+    until a later result is written. None for ``created``, or when the key or
+    conclusion cannot be read. The key is looser than the
     coalescing identity: readers rank by check name, and older rows carry no app
     ID. Matching too much only writes more passes."""
     try:
         payload = json.loads(raw)
         run, node = payload["check_run"], payload["repository"]["node_id"]
-        sha, name, conclusion = run["head_sha"], run["name"], run["conclusion"]
-        if payload["action"] != "completed" or not all(
-                isinstance(v, str) and v for v in (node, sha, name, conclusion)):
+        sha, name, conclusion = run["head_sha"], run["name"], run.get("conclusion")
+        if payload["action"] == "created" or not all(isinstance(v, str) and v for v in (node, sha, name)):
+            return None
+        if payload["action"] != "completed":
+            return _digest("check", node, sha.lower(), name), False, None, None
+        if not isinstance(conclusion, str) or not conclusion:
             return None
         app = run.get("app")
         job = _ACTIONS_JOB_URL.fullmatch(run.get("html_url") or "")
@@ -1167,12 +1172,13 @@ class Spool:
                             self._index_pass(db, delivery, row[1], candidate is not None)
                 elif db.execute("SELECT 1 FROM run_groups LIMIT 1").fetchone():
                     changed += self._reduce_runs(db, now)
+                elif db.execute("SELECT 1 FROM check_scan WHERE complete_since IS NULL AND "
+                                "EXISTS (SELECT 1 FROM check_passes)").fetchone():
+                    # Judge a pass only when every stored failure is known. Skipped
+                    # passes need this too: an older drain may have written failures.
+                    count("restored", self._scan_history(db, now))
                 elif db.execute("SELECT 1 FROM check_passes WHERE skipped=0 LIMIT 1").fetchone():
-                    # Judge a pass only when every stored failure is known.
-                    if db.execute("SELECT 1 FROM check_scan WHERE complete_since IS NULL").fetchone():
-                        count("restored", self._scan_history(db, now))
-                    else:
-                        count("skipped", self._skip_passes(db, now))
+                    count("skipped", self._skip_passes(db, now))
                 else:
                     # No insert, hydration or retry can race the completeness check.
                     return self._due(now, limit, ("ping", *mapping["events"])), changed

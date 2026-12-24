@@ -717,7 +717,8 @@ skipped only when the spool can show that no such failure exists:
 
 - `check_bad` remembers each check (repository node, head SHA, name) seen
   with another conclusion, whatever happened to that delivery. The key
-  ignores the app and the workflow, so it can only keep too many passes.
+  ignores the app and the workflow, so it can only keep too many passes. A
+  `rerequested` check counts too: it would otherwise stay queued.
 - `run_created` remembers when each workflow run was created. A rerun keeps
   its run ID and creation time. A pass is written if its run is unknown, or
   was created before the spool's history is complete.
@@ -741,7 +742,9 @@ are complete, as for any mapping change. On a synthetic spool of 57,000 pending
 rows, 36,000 of them passed jobs, that took 13 ten-second passes; the
 previous version needed 9 to rebuild its index. Plan for that many drain
 intervals. Rolling back the drain leaves the added tables unused and does not
-requeue skipped rows. A later upgrade scans the stored rows again.
+requeue skipped rows. A later upgrade scans the stored rows again, once, even
+when nothing else is due, and restores passes that a failure written in the
+meantime made necessary.
 
 [reruns]: https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs
 
