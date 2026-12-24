@@ -1968,6 +1968,36 @@ class ReceiverTests(unittest.TestCase):
         self.assertEqual({"pending": 1}, self.spool.counts())
         self.assertGreaterEqual(self.metrics.counts.get("deadline", 0), 2)
 
+    def test_deadline_line_names_the_delivery_only_when_well_formed(self):
+        import socket
+        import time as _t
+        from unittest import mock
+        guid = "71b7c51a-ffe5-11f1-8583-5c94eceec248"
+        start = b"POST /hooks/github HTTP/1.1\r\nHost: x\r\n"
+        cases = {
+            "body missing": (start + b"X-GitHub-Event: push\r\nX-GitHub-Delivery: " + guid.encode()
+                             + b"\r\nContent-Length: 10\r\n\r\n", "push", guid),
+            "malformed ids": (start + b"X-GitHub-Event: push=1 x\r\nX-GitHub-Delivery: a b\r\n"
+                              b"Content-Length: 10\r\n\r\n", "-", "-"),
+            "no ids": (start + b"Content-Length: 10\r\n\r\n", "-", "-"),
+            "headers not finished": (start + b"X-GitHub-Delivery: " + guid.encode() + b"\r\n", "-", guid),
+            "id cut short": (start + b"X-GitHub-Event: push\r\nX-GitHub-Delivery: " + guid[:20].encode(), "push", "-"),
+            "event cut short": (start + b"X-GitHub-Delivery: " + guid.encode() + b"\r\nX-GitHub-Event: pus", "-", guid),
+            "nothing sent": (b"", "-", "-"),
+        }
+        for name, (sent, event, delivery_id) in cases.items():
+            with self.subTest(name), mock.patch("sys.stderr") as err:
+                self.restart(deadline=0.3)
+                with socket.create_connection(("127.0.0.1", self.server.server_address[1]), timeout=5) as client:
+                    client.sendall(sent)
+                    self.assertEqual(b"", client.recv(1))  # cut without an answer
+                end = _t.monotonic() + 5
+                while not err.write.called and _t.monotonic() < end:
+                    _t.sleep(0.01)
+                err.write.assert_called_once_with(
+                    f"github-ingress verdict=deadline status=- event={event} delivery={delivery_id} ids=unverified\n")
+                self.assertEqual({}, self.spool.counts())
+
     def test_slow_body_is_cut_at_the_deadline_and_spools_nothing(self):
         import socket
         import time as _t

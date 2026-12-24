@@ -101,6 +101,7 @@ REJECT_BURST = 30  # rejected requests allowed back to back ...
 REJECT_RATE = 1.0  # ... then this many per second; beyond that, 429 before reading
 _EVENT = re.compile(r"[a-z_]{1,64}")
 _DELIVERY = re.compile(r"[0-9A-Fa-f-]{8,64}")
+_GUID = re.compile(r"[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")  # whole, never cut short
 API = "https://api.github.com"
 ZERO_SHA = "0" * 40
 OPEN_PAGE = 100  # one page of open PRs per repo per cycle; a full page is treated as truncated
@@ -2325,7 +2326,15 @@ def make_handler(spool: Spool, secret: bytes, repos: set[str], path: str, wake: 
             if self.expired and not self.answered:
                 limiter.spend()
                 metrics.record("deadline")
-                sys.stderr.write("github-ingress verdict=deadline status=- event=- delivery=-\n")
+                # The cut can come before the signature check: the ids are a claim
+                # to match against GitHub's delivery list, never proof of a sender.
+                # It can also cut a header short: only a whole id or known event counts.
+                headers = getattr(self, "headers", None)
+                ev = (headers.get("X-GitHub-Event") if headers else None) or ""
+                dl = (headers.get("X-GitHub-Delivery") if headers else None) or ""
+                sys.stderr.write("github-ingress verdict=deadline status=- "
+                                 f"event={ev if ev in mapping['events'] else '-'} "
+                                 f"delivery={dl if _GUID.fullmatch(dl) else '-'} ids=unverified\n")
 
         def finish(self):
             self.watchdog.cancel()
