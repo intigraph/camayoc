@@ -906,6 +906,16 @@ def _validate_requeue_ids(ids):
         raise ValueError(f"--ids requires 1..{MAX_REQUEUE_IDS} distinct delivery UUIDs")
 
 
+class _Row:
+    """One delivery that waits to be stored, and what became of it."""
+
+    def __init__(self, delivery: str, values: tuple, verified_webhook: bool):
+        self.delivery, self.values, self.verified_webhook = delivery, values, verified_webhook
+        self.outcome: str | None = None
+        self.error: BaseException | None = None
+        self.done = False
+
+
 class Spool:
     """The one durable queue every transport feeds. Thread-safe by a lock."""
 
@@ -932,6 +942,7 @@ class Spool:
                     raise
             self.conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None, timeout=10)
             self.lock = threading.Lock()
+            self.waiting: collections.deque[_Row] = collections.deque()
             with self.lock:
                 if path != ":memory:":
                     self.conn.execute("PRAGMA journal_mode=WAL")
@@ -952,40 +963,78 @@ class Spool:
             verified_webhook: bool = False) -> str:
         """Spool one delivery, REDACTED first: raw bodies never touch disk.
 
+        Deliveries that wait for the lock are stored together: whoever gets it
+        writes all of them in one commit, so a slow disk costs one commit and not
+        one per delivery. add() returns only after the commit that holds its row.
+
         A sqlite3.Error raised before the commit carries `not_stored = True`: the
         delivery is provably absent. Without it, COMMIT included, the outcome is open."""
         now = time.time() if now is None else now
         body = json.dumps(redact(payload), sort_keys=True).encode()
+        row = _Row(delivery, (delivery, event, body, occurred_at, now, state, reason), verified_webhook)
+        self.waiting.append(row)
         with self.lock:
-            try:
-                self.conn.execute("BEGIN IMMEDIATE")
-            except sqlite3.Error as exc:
+            if not row.done:  # only the holder of the lock takes rows, so ours is still waiting
+                self._store([self.waiting.popleft() for _ in range(len(self.waiting))])
+        if row.error is not None:
+            raise row.error
+        return row.outcome
+
+    def _store(self, rows: list[_Row]) -> None:
+        """Write the rows in one transaction and settle each. Needs the lock."""
+        def fail(which, exc, absent):
+            if absent and isinstance(exc, sqlite3.Error):
                 exc.not_stored = True
-                raise
-            committing = False
+            for row in which:
+                row.outcome, row.error = None, exc
+
+        written, committing = [], False
+        try:
+            self.conn.execute("BEGIN IMMEDIATE")
+            for row in rows:
+                self.conn.execute("SAVEPOINT delivery")
+                try:
+                    row.outcome = self._insert(row)
+                except sqlite3.Error as exc:
+                    if not self.conn.in_transaction:
+                        raise  # SQLite gave up the whole transaction
+                    self.conn.execute("ROLLBACK TO delivery")
+                    fail([row], exc, absent=True)
+                else:
+                    written.append(row)
+                self.conn.execute("RELEASE delivery")
+            committing = any(row.outcome == "accepted" for row in written)
+            self.conn.execute("COMMIT" if committing else "ROLLBACK")
+        except BaseException as exc:
             try:
-                # Recruitment retains delivery tombstones after ordinary graph
-                # history is pruned. A verified redelivery is still a replay;
-                # do not reinsert it or collide with the independent inbox.
-                if verified_webhook and self.conn.execute(
-                        "SELECT 1 FROM recruitment_events WHERE delivery=?", (delivery,)).fetchone():
-                    self.conn.execute("ROLLBACK")  # nothing to write
-                    return "duplicate"
-                cur = self.conn.execute(
-                    "INSERT OR IGNORE INTO deliveries (id, event, body, occurred_at, received_at, state, reason) "
-                    "VALUES (?,?,?,?,?,?,?)", (delivery, event, body, occurred_at, now, state, reason))
-                if cur.rowcount == 1 and verified_webhook:
-                    self.conn.execute(
-                        "INSERT INTO recruitment_events (delivery,event,body,received_at) VALUES (?,?,?,?)",
-                        (delivery, event, body, now))
-                committing = True
-                self.conn.execute("COMMIT")
-            except BaseException as exc:
-                self.conn.execute("ROLLBACK")
-                if isinstance(exc, sqlite3.Error) and not committing:
-                    exc.not_stored = True
+                if self.conn.in_transaction:
+                    self.conn.execute("ROLLBACK")
+            finally:
+                fail([row for row in rows if row.error is None], exc, absent=not committing)
+            if not isinstance(exc, Exception):
                 raise
-        return "accepted" if cur.rowcount == 1 else "duplicate"
+        finally:
+            for row in rows:
+                row.done = True
+
+    def _insert(self, row: _Row) -> str:
+        # Recruitment retains delivery tombstones after ordinary graph
+        # history is pruned. A verified redelivery is still a replay;
+        # do not reinsert it or collide with the independent inbox.
+        if row.verified_webhook and self.conn.execute(
+                "SELECT 1 FROM recruitment_events WHERE delivery=?", (row.delivery,)).fetchone():
+            return "duplicate"
+        cur = self.conn.execute(
+            "INSERT OR IGNORE INTO deliveries (id, event, body, occurred_at, received_at, state, reason) "
+            "VALUES (?,?,?,?,?,?,?)", row.values)
+        if cur.rowcount != 1:
+            return "duplicate"
+        if row.verified_webhook:
+            delivery, event, body, _, now, _, _ = row.values
+            self.conn.execute(
+                "INSERT INTO recruitment_events (delivery,event,body,received_at) VALUES (?,?,?,?)",
+                (delivery, event, body, now))
+        return "accepted"
 
     def pending(self) -> int:
         with self.lock:

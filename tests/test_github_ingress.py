@@ -1504,6 +1504,145 @@ def not_stored() -> sqlite3.OperationalError:
     return exc
 
 
+class GroupCommitTests(unittest.TestCase):
+    """Deliveries that wait for the spool lock share one commit; each keeps its own outcome."""
+
+    class Conn:
+        """The real connection; `hook(sql, args)` runs before each statement."""
+
+        def __init__(self, conn, hook):
+            self.conn, self.hook, self.commits = conn, hook, 0
+
+        def execute(self, sql, *args):
+            self.hook(sql, *args)
+            result = self.conn.execute(sql, *args)
+            self.commits += sql == "COMMIT"
+            return result
+
+        def __getattr__(self, name):
+            return getattr(self.conn, name)
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = str(Path(self.tmp.name) / "spool.db")
+        self.spool = gi.Spool(self.path)
+        self.addCleanup(lambda: self.spool.conn.close())
+
+    def together(self, ids, hook=lambda sql, *args: None, **kwargs):
+        """Store all ids while the lock is held, so that they form one group."""
+        self.spool.conn = self.Conn(self.spool.conn, hook)
+        results = {}
+
+        def store(index, delivery_id):
+            try:
+                results[index] = self.spool.add(delivery_id, "push", {"ref": "refs/heads/a"}, **kwargs)
+            except BaseException as exc:  # noqa: BLE001 - the outcome is the subject here
+                results[index] = exc
+
+        threads = []
+        with self.spool.lock:
+            for index, delivery_id in enumerate(ids):
+                threads.append(threading.Thread(target=store, args=(index, delivery_id)))
+                threads[-1].start()
+                while len(self.spool.waiting) <= index:
+                    pass
+        for thread in threads:
+            thread.join(10)
+            self.assertFalse(thread.is_alive())
+        return [results[index] for index in range(len(ids))]
+
+    def stored(self):
+        """What another process sees: committed rows only."""
+        other = sqlite3.connect(self.path)
+        try:
+            return [row[0] for row in other.execute("SELECT id FROM deliveries ORDER BY rowid")]
+        finally:
+            other.close()
+
+    def test_waiting_deliveries_share_one_commit_in_order(self):
+        ids = [f"id-{n:02}" for n in range(20)]
+        self.assertEqual(["accepted"] * 20, self.together(ids))
+        self.assertEqual(1, self.spool.conn.commits)
+        self.assertEqual(ids, self.stored())
+
+    def test_nobody_is_answered_before_the_commit(self):
+        seen = []
+
+        def hook(sql, *args):
+            if sql == "COMMIT":
+                seen.append((self.stored(), threading.active_count()))
+
+        before = threading.active_count()
+        self.together(["a", "b", "c"], hook)
+        self.assertEqual([([], before + 3)], seen)  # nothing visible, all three still wait
+
+    def test_same_id_twice_in_a_group_is_stored_once(self):
+        self.assertEqual(["accepted", "duplicate", "accepted"], self.together(["a", "a", "b"]))
+        self.assertEqual(["a", "b"], self.stored())
+
+    def test_known_ids_alone_need_no_commit(self):
+        self.spool.add("a", "push", {})
+        self.assertEqual(["duplicate", "duplicate"], self.together(["a", "a"]))
+        self.assertEqual(0, self.spool.conn.commits)
+        self.assertEqual("accepted", self.spool.add("b", "push", {}))
+
+    def test_one_bad_row_fails_alone_and_leaves_no_part_behind(self):
+        def hook(sql, *args):
+            if sql.startswith("INSERT INTO recruitment_events") and args[0][0] == "bad":
+                raise sqlite3.IntegrityError("bad row")
+
+        first, bad, last = self.together(["a", "bad", "b"], hook, verified_webhook=True)
+        self.assertEqual(["accepted", "accepted"], [first, last])
+        self.assertIsInstance(bad, sqlite3.IntegrityError)
+        self.assertTrue(bad.not_stored)
+        self.assertEqual(["a", "b"], self.stored())  # the delivery row of "bad" is gone too
+
+    def test_failed_begin_proves_all_absent(self):
+        def hook(sql, *args):
+            if sql.startswith("BEGIN"):
+                raise sqlite3.OperationalError("database is locked")
+
+        results = self.together(["a", "b"], hook)
+        self.assertEqual([True, True], [getattr(r, "not_stored", None) for r in results])
+        self.assertEqual([], self.stored())
+
+    def test_failed_commit_leaves_all_open(self):
+        def hook(sql, *args):
+            if sql == "COMMIT":
+                raise sqlite3.OperationalError("disk I/O error")
+
+        results = self.together(["a", "a", "b"], hook)
+        for result in results:
+            self.assertIsInstance(result, sqlite3.OperationalError)
+            self.assertFalse(hasattr(result, "not_stored"))
+
+    def test_transaction_lost_at_a_row_fails_the_whole_group(self):
+        def hook(sql, *args):
+            if sql.startswith("INSERT OR IGNORE") and args[0][0] == "b":
+                self.spool.conn.conn.execute("ROLLBACK")  # as SQLite does on a full disk
+                raise sqlite3.OperationalError("database or disk is full")
+
+        results = self.together(["a", "b", "c"], hook)
+        self.assertEqual([True] * 3, [getattr(r, "not_stored", None) for r in results])
+        self.assertEqual([], self.stored())
+
+    def test_the_spool_works_after_each_failure(self):
+        for statement in ("BEGIN IMMEDIATE", "SAVEPOINT delivery", "COMMIT"):
+            with self.subTest(statement):
+                conn = self.spool.conn
+
+                def hook(sql, *args, statement=statement):
+                    if sql == statement:
+                        raise sqlite3.OperationalError("once")
+
+                results = self.together([f"{statement}-1", f"{statement}-2"], hook)
+                self.assertTrue(all(isinstance(r, sqlite3.OperationalError) for r in results))
+                self.spool.conn = conn
+                self.assertFalse(self.spool.waiting)
+                self.assertEqual("accepted", self.spool.add(f"{statement}-1", "push", {}))
+
+
 class ReceiverTests(unittest.TestCase):
     def setUp(self):
         self.start()
