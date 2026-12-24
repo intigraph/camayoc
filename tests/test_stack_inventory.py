@@ -1,6 +1,6 @@
 """Stack inventory: the shapes, the requirement producer and stack_install_gap.
 
-The query runs on rdflib and, where a `quipu` CLI is present, on Quipu's own
+The query runs on rdflib and, where QUIPU_REPORT_BIN is set, on Quipu's own
 engine over the same facts, and both must give the same rows. Every reason has
 a seeded positive, and a current pair is the control that must not appear.
 """
@@ -29,7 +29,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 import forge_provider  # noqa: E402
 import stack_requirements as sr  # noqa: E402
 from quipu_bin_guard import (  # noqa: E402
-    QUIPU, QUIPU_GITHUB_SERVER, requires_quipu, requires_quipu_github_server)
+    QUIPU_GITHUB_SERVER, QUIPU_REPORT, requires_quipu_github_server, requires_quipu_report)
 from rdflib_guard import HAVE_RDFLIB, requires_rdflib  # noqa: E402
 
 if HAVE_RDFLIB:
@@ -143,7 +143,8 @@ def by_rdflib(turtle, since=SINCE):
 
 def by_quipu(turtle, since=SINCE):
     """Quipu refuses fluent records from anything but its native writer, so the
-    engine check moves the fluent terms to a stand-in namespace on both sides."""
+    engine check moves the fluent terms to a stand-in namespace on both sides.
+    Needs the 0.16.1 CLI: 0.14.1 compares dateTime values as text."""
     turtle, query = (text.replace("https://w3id.org/intigraph/quipu/ns#", "urn:example:fluent:")
                      for text in (turtle, rendered(since)))
     data = rdflib.Graph().parse(data=turtle, format="turtle").serialize(format="nt").encode()
@@ -151,10 +152,10 @@ def by_quipu(turtle, since=SINCE):
         facts, db = Path(tmp) / "facts.nt", str(Path(tmp) / "t.db")
         facts.write_bytes(data)
         count = sum(1 for line in data.splitlines() if line.strip())
-        subprocess.run([str(QUIPU), "ingest", str(facts), "--graph", INVENTORY, "--timestamp", FRESH,
+        subprocess.run([str(QUIPU_REPORT), "ingest", str(facts), "--graph", INVENTORY, "--timestamp", FRESH,
                         "--declare-count", str(count), "--declare-sha256", hashlib.sha256(data).hexdigest(),
                         "--format", "nt", "--db", db], check=True, capture_output=True, text=True)
-        out = subprocess.run([str(QUIPU), "read", query, "--db", db],
+        out = subprocess.run([str(QUIPU_REPORT), "read", query, "--db", db],
                              check=True, capture_output=True, text=True).stdout.splitlines()
     names = out[0].split("\t")
     rows = [dict(zip(names, line.split("\t"))) for line in out[2:] if "\t" in line]
@@ -278,7 +279,7 @@ class Gap(unittest.TestCase):
         self.assertEqual([r["reason"] for r in self.run_query(facts, "yesterday")], ["not_reported"])
 
 
-@requires_quipu
+@requires_quipu_report
 @requires_rdflib
 class GapOnQuipu(Gap):
     run_query = staticmethod(by_quipu)

@@ -75,6 +75,10 @@ loaded, and the reporter needs a named credential.
 `stack_install_gap` takes `inventory` (the graph) and `reported_since` (now
 minus the reporting interval).
 
+The query needs Quipu 0.16.1 or later. Version 0.14.1 compares `xsd:dateTime`
+values as text, so a report in another time zone can read as fresh when it is
+stale.
+
 | status | reason | meaning |
 | --- | --- | --- |
 | gap | `behind`, `ahead` | the copy that runs is older or newer than required |
