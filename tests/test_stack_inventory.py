@@ -207,6 +207,22 @@ class Gap(unittest.TestCase):
             rows = self.run_query(HEADER + facts)
             self.assertEqual([(r["status"], r["reason"]) for r in rows], [("unknown", "nothing_to_compare")])
 
+    def test_a_replaced_requirement_does_not_count_as_something_to_compare(self):
+        later, box = "2026-12-11T00:00:00Z", roles(box="workstation")
+        old = record(released="1.9.0")
+        self.assertEqual([r["reason"] for r in self.run_query(HEADER + requirements(old) + box)], ["not_reported"])
+        # The same member no longer needs this role: by a later record, and by the
+        # record that wins the tie at the same instant.
+        ties = [record(released="1.9.0", at=later), record(released="1.9.0", at=later, roles=("server",))]
+        names = {r["roles"][0]: re.search(r"<(\S+)> a aegis:StackRequirement", requirements(r))[1] for r in ties}
+        self.assertEqual({"workstation", "server"}, set(names))
+        cases = {"later": requirements(old, record(released="1.10.0", at=later, roles=("server",))) + box,
+                 "tie": requirements(*ties) + roles(box=min(names, key=names.get))}
+        for name, facts in cases.items():
+            with self.subTest(name):
+                rows = self.run_query(HEADER + facts)
+                self.assertEqual([(r["status"], r["reason"]) for r in rows], [("unknown", "nothing_to_compare")])
+
     def test_all_current_is_empty(self):
         self.assertEqual(self.run_query(HEADER + requirements(record()) + roles(box="workstation")
                                         + reports("box", (1, FRESH, [("1.10.0", BIN)]))), [])

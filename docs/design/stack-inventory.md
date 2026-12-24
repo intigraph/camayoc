@@ -81,7 +81,7 @@ minus the reporting interval).
 | gap | `duplicate` | an extra copy on PATH; one row for each |
 | unknown | `not_reported` | no report since `reported_since`; the last known state is shown |
 | unknown | `version_unknown` | the version was not read, or is not three dotted numbers |
-| unknown | `nothing_to_compare` | no requirement matches the role of any host |
+| unknown | `nothing_to_compare` | no requirement in force matches the role of any host |
 
 No rows means that every required pair reported in time and is current. A bad
 `reported_since` makes every pair `not_reported`, so it cannot pass as current.
