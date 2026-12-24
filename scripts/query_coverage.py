@@ -98,12 +98,13 @@ def ontology_terms() -> dict[str, set[str]]:
     out were to re-mint quipu's term in quipu's namespace or to not write the
     query. Neither is right. The reuse block in ontology/core.ttl is.
     """
-    # The loaded feedback shape set includes its own vocabulary declarations.
+    # The feedback and stack-inventory shape sets include their own vocabulary declarations.
     # The memory vocabulary is generated separately from core, and its pack
     # records the terms its queries reuse.
     text = "\n".join(path.read_text() for path in (
         ONTOLOGY,
         ROOT / "shapes/desire-path.shapes.ttl",
+        ROOT / "shapes/stack-inventory.shapes.ttl",
         ROOT / "ontology/agent-memory.ttl",
         ROOT / "packs/memory/vocabulary.ttl",
     ))

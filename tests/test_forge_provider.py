@@ -50,6 +50,13 @@ class ForgeProvider(unittest.TestCase):
                     "gh", "run", "list", "-R", "example/tool", "-b", "release/1.x", "--status",
                     "completed", "-L", "1", "--json", "conclusion", "--jq", ".[0].conclusion"]])
 
+    def test_latest_release_or_none(self):
+        good = '{"tagName": "v1.2.3", "publishedAt": "2026-12-01T00:00:00Z", "url": "https://example.org/r"}'
+        want = {"tag": "v1.2.3", "published_at": "2026-12-01T00:00:00Z", "url": "https://example.org/r"}
+        for output, expected in ((good, want), (None, None), ("", None), ("{}", None), ("[]", None)):
+            with self.subTest(output=output), patch.object(fp, "run", return_value=output):
+                self.assertEqual(fp.GitHub().latest_release("example/tool"), expected)
+
     def test_refused_forge_is_unknown_and_queries_nothing(self):
         for forge in ("forgejo", "gitlab", "unheard-of", ""):
             for function, ref in ((bb.probe_pr_merged, PR), (bb.probe_ci_green, BRANCH)):
