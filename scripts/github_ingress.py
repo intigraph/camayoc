@@ -950,18 +950,26 @@ class Spool:
     def add(self, delivery: str, event: str, payload: object, *, occurred_at: str | None = None,
             now: float | None = None, state: str = "pending", reason: str | None = None,
             verified_webhook: bool = False) -> str:
-        """Spool one delivery, REDACTED first: raw bodies never touch disk."""
+        """Spool one delivery, REDACTED first: raw bodies never touch disk.
+
+        A sqlite3.Error raised before the commit carries `not_stored = True`: the
+        delivery is provably absent. Without it, COMMIT included, the outcome is open."""
         now = time.time() if now is None else now
         body = json.dumps(redact(payload), sort_keys=True).encode()
         with self.lock:
-            self.conn.execute("BEGIN IMMEDIATE")
+            try:
+                self.conn.execute("BEGIN IMMEDIATE")
+            except sqlite3.Error as exc:
+                exc.not_stored = True
+                raise
+            committing = False
             try:
                 # Recruitment retains delivery tombstones after ordinary graph
                 # history is pruned. A verified redelivery is still a replay;
                 # do not reinsert it or collide with the independent inbox.
                 if verified_webhook and self.conn.execute(
                         "SELECT 1 FROM recruitment_events WHERE delivery=?", (delivery,)).fetchone():
-                    self.conn.execute("COMMIT")
+                    self.conn.execute("ROLLBACK")  # nothing to write
                     return "duplicate"
                 cur = self.conn.execute(
                     "INSERT OR IGNORE INTO deliveries (id, event, body, occurred_at, received_at, state, reason) "
@@ -970,9 +978,12 @@ class Spool:
                     self.conn.execute(
                         "INSERT INTO recruitment_events (delivery,event,body,received_at) VALUES (?,?,?,?)",
                         (delivery, event, body, now))
+                committing = True
                 self.conn.execute("COMMIT")
-            except BaseException:
+            except BaseException as exc:
                 self.conn.execute("ROLLBACK")
+                if isinstance(exc, sqlite3.Error) and not committing:
+                    exc.not_stored = True
                 raise
         return "accepted" if cur.rowcount == 1 else "duplicate"
 
@@ -2071,24 +2082,33 @@ class SeenBodies:
 
     def __init__(self, limit: int = MAX_PENDING, ttl: float = BODY_REPLAY_TTL, clock=time.time):
         self.limit, self.ttl, self.clock = limit, ttl, clock
-        self.seen: collections.OrderedDict[str, float] = collections.OrderedDict()
+        self.seen: collections.OrderedDict[str, tuple[float, object]] = collections.OrderedDict()
         self.lock = threading.Lock()
 
-    def check_and_add(self, body: bytes) -> bool:
-        """True when this body is new (and remembers it); False for a replay."""
+    def reserve(self, body: bytes) -> object | None:
+        """Remember a new body and return the caller's claim on it; None for a replay."""
         digest = hashlib.sha256(body).hexdigest()
         now = self.clock()
         with self.lock:
-            while self.seen and (len(self.seen) > self.limit or next(iter(self.seen.values())) < now - self.ttl):
+            while self.seen and (len(self.seen) > self.limit
+                                 or next(iter(self.seen.values()))[0] < now - self.ttl):
                 self.seen.popitem(last=False)
             if digest in self.seen:
-                return False
-            self.seen[digest] = now
-            return True
+                return None
+            claim = object()
+            self.seen[digest] = now, claim
+            return claim
 
-    def forget(self, body: bytes) -> None:
+    def check_and_add(self, body: bytes) -> bool:
+        """True when this body is new (and remembers it); False for a replay."""
+        return self.reserve(body) is not None
+
+    def release(self, body: bytes, claim: object) -> None:
+        """Forget a body, but only for the request that reserved it."""
+        digest = hashlib.sha256(body).hexdigest()
         with self.lock:
-            self.seen.pop(hashlib.sha256(body).hexdigest(), None)
+            if self.seen.get(digest, (0, None))[1] is claim:
+                del self.seen[digest]
 
 
 class LimitedServer(ThreadingHTTPServer):
@@ -2264,6 +2284,23 @@ def make_handler(spool: Spool, secret: bytes, repos: set[str], path: str, wake: 
             sys.stderr.write(f"github-ingress verdict={verdict} status={code} event={ev} delivery={dl}\n")
             self._send(code, payload)
 
+        def _spool_error(self, verdict: str, event: str, delivery: str, exc: sqlite3.Error) -> None:
+            """A valid delivery whose insert failed. Counted once, before any answer: a lock
+            wait can last as long as the deadline, which may pass at any point here. Expiry
+            only suppresses the answer. Our own fault, so the rejection budget is not spent."""
+            self.answered = True  # recorded here, so handle() adds no deadline verdict
+            self.close_connection = True
+            metrics.record(verdict)
+            sys.stderr.write(f"github-ingress spool insert failed: {verdict} {type(exc).__name__}\n")
+            status = "-"
+            try:
+                if not self.expired:
+                    self._send(503)
+                    if not self.expired:
+                        status = "503"
+            finally:
+                sys.stderr.write(f"github-ingress verdict={verdict} status={status} event={event} delivery={delivery}\n")
+
         def setup(self):
             super().setup()
             self.expired = False
@@ -2365,16 +2402,25 @@ def make_handler(spool: Spool, secret: bytes, repos: set[str], path: str, wake: 
             if spool.has(delivery):
                 # A validly signed delivery id seen before is a replay: refused, never re-spooled.
                 return self._verdict("replay", 409, event, delivery)
-            if not bodies.check_and_add(body):
+            claim = bodies.reserve(body)
+            if claim is None:
                 # The same signed body under a fresh delivery id: a captured replay.
                 return self._verdict("replay_body", 409, event, delivery)
             if skip is not None:
                 return self._verdict("ignored", 202, event, delivery,
                                      {"outcome": "ignored", "reason": skip, "delivery": delivery},
                                      ignored_action=payload["action"])
-            outcome = spool.add(delivery, event, payload, verified_webhook=recruitment_inbox)
+            try:
+                outcome = spool.add(delivery, event, payload, verified_webhook=recruitment_inbox)
+            except sqlite3.Error as exc:
+                if not getattr(exc, "not_stored", False):
+                    # The row may be stored. Keep the replay protection.
+                    return self._spool_error("spool_uncertain", event, delivery, exc)
+                # Proven absent: the sender's redelivery must not look like a replay.
+                bodies.release(body, claim)
+                return self._spool_error("spool_error", event, delivery, exc)
             if outcome != "accepted":
-                bodies.forget(body)
+                # Stored before under this ID, so its body stays a known one.
                 return self._verdict("replay", 409, event, delivery)
             wake.set()
             self._verdict("accepted", 202, event, delivery, {"outcome": outcome, "delivery": delivery})

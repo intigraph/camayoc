@@ -1497,6 +1497,13 @@ class SignatureTests(unittest.TestCase):
         self.assertFalse(gi.verify_signature(SECRET, "sha256=\u00e9\u00e9", b"x"))  # non-ASCII: refused, no TypeError
 
 
+def not_stored() -> sqlite3.OperationalError:
+    """What Spool.add raises when the insert provably never committed."""
+    exc = sqlite3.OperationalError("database is locked")
+    exc.not_stored = True
+    return exc
+
+
 class ReceiverTests(unittest.TestCase):
     def setUp(self):
         self.start()
@@ -1983,6 +1990,183 @@ class ReceiverTests(unittest.TestCase):
         self.assertEqual(b"", reply, "a request past its deadline gets no answer")
         self.assertEqual({}, self.spool.counts())
         self.assertEqual(1, self.metrics.counts["deadline"])
+
+    def test_a_failed_insert_is_counted_and_its_redelivery_is_accepted(self):
+        rec = delivery("pull_request.closed")
+        real = self.spool.add
+        with patch.object(gi.sys, "stderr", io.StringIO()) as err, patch.object(
+                self.spool, "add", side_effect=not_stored()):
+            self.assertEqual(503, self.post(rec)[0])
+        self.assertEqual({}, self.spool.counts())
+        self.assertEqual({"spool_error": 1}, self.metrics.counts)
+        self.assertIn("insert failed: spool_error OperationalError", err.getvalue())
+        # GitHub's redelivery keeps the delivery ID and the body.
+        self.assertEqual(real, self.spool.add)
+        self.assertEqual(202, self.post(rec)[0])
+        self.assertEqual({"pending": 1}, self.spool.counts())
+        # The protection against a stored body under a new ID is unchanged.
+        fresh = copy.deepcopy(rec)
+        fresh["headers"]["X-GitHub-Delivery"] = "11111111-2222-3333-4444-555555555555"
+        self.assertEqual(409, self.post(fresh)[0])
+        self.assertEqual({"spool_error": 1, "accepted": 1, "replay_body": 1}, self.metrics.counts)
+
+    def test_a_spool_verdict_is_counted_once_wherever_the_deadline_falls(self):
+        """The deadline can pass at any point while a failed insert is handled."""
+        for verdict, failure in (("spool_error", not_stored()),
+                                 ("spool_uncertain", sqlite3.OperationalError("disk I/O error"))):
+            for point in ("never", "before the count", "after the count", "before the write", "after the write"):
+                with self.subTest(verdict=verdict, deadline=point):
+                    limiter = gi.RejectLimiter(burst=5, rate=0)
+                    self.restart(limiter=limiter)
+                    handler, done, seen = self.server.RequestHandlerClass, threading.Event(), []
+                    spool_error, send, finish = handler._spool_error, handler._send, handler.finish
+                    record = self.metrics.record
+
+                    def handle_failure(request, *args):
+                        seen.append(request)
+                        if point == "before the count":
+                            request._expire()
+                        spool_error(request, *args)
+
+                    def count(name, *args):
+                        record(name, *args)
+                        if point == "after the count":
+                            seen[0]._expire()
+
+                    def answer(request, *args):
+                        if point == "before the write":
+                            request._expire()
+                        send(request, *args)
+                        if point == "after the write":
+                            request._expire()
+
+                    def finished(request):
+                        finish(request)
+                        done.set()
+
+                    rec = delivery("pull_request.closed")
+                    with patch.object(self.spool, "add", side_effect=failure), \
+                            patch.object(handler, "_spool_error", handle_failure), \
+                            patch.object(handler, "_send", answer), patch.object(handler, "finish", finished), \
+                            patch.object(self.metrics, "record", count), \
+                            patch.object(gi.sys, "stderr", io.StringIO()) as err:
+                        try:
+                            code = self.post(rec)[0]
+                        except (http.client.HTTPException, OSError):
+                            code = None
+                        self.assertTrue(done.wait(5))
+                    self.assertEqual({verdict: 1}, self.metrics.counts)  # once, and no deadline verdict
+                    self.assertEqual(5.0, limiter.tokens)
+                    status = "503" if point == "never" else "-"
+                    lines = [line for line in err.getvalue().splitlines() if "verdict=" in line]
+                    self.assertEqual(1, len(lines), lines)
+                    self.assertIn(f"verdict={verdict} status={status} ", lines[0])
+                    self.assertIn(f"insert failed: {verdict} OperationalError", err.getvalue())
+                    if point != "after the write":  # there the client may still have read it
+                        self.assertEqual(503 if point == "never" else None, code)
+
+    def test_an_uncertain_commit_keeps_the_replay_protection(self):
+        """The commit lands and then reports an error: stored, but the caller cannot know."""
+        rec = delivery("pull_request.closed")
+        conn = self.spool.conn
+
+        class LateFailure:
+            def __getattr__(self, name):
+                return getattr(conn, name)
+
+            def execute(self, sql, *args):
+                if sql == "ROLLBACK":
+                    return None  # nothing left to roll back
+                result = conn.execute(sql, *args)
+                if sql == "COMMIT":
+                    raise sqlite3.OperationalError("disk I/O error")
+                return result
+
+        with patch.object(self.spool, "conn", LateFailure()), patch.object(gi.sys, "stderr", io.StringIO()):
+            self.assertEqual(503, self.post(rec)[0])
+        self.assertEqual({"spool_uncertain": 1}, self.metrics.counts)
+        self.assertEqual({"pending": 1}, self.spool.counts())
+        fresh = copy.deepcopy(rec)
+        fresh["headers"]["X-GitHub-Delivery"] = "11111111-2222-3333-4444-555555555555"
+        self.assertEqual([409, 409], [self.post(rec)[0], self.post(fresh)[0]])
+        self.assertEqual({"spool_uncertain": 1, "replay": 1, "replay_body": 1}, self.metrics.counts)
+        self.assertEqual({"pending": 1}, self.spool.counts())
+
+    def test_a_concurrent_duplicate_neither_stores_nor_frees_the_body(self):
+        """A second copy during a slow insert is refused and leaves the first claim alone."""
+        for fails in (False, True):
+            with self.subTest(first_insert_fails=fails):
+                self.restart()
+                rec, real = delivery("pull_request.closed"), self.spool.add
+                entered, go, codes = threading.Event(), threading.Event(), []
+
+                def slow(*args, **kwargs):
+                    entered.set()
+                    go.wait(4)
+                    if fails:
+                        raise not_stored()
+                    return real(*args, **kwargs)
+
+                with patch.object(self.spool, "add", side_effect=slow), patch.object(gi.sys, "stderr", io.StringIO()):
+                    first = threading.Thread(target=lambda: codes.append(self.post(rec)[0]))
+                    first.start()
+                    self.assertTrue(entered.wait(4))
+                    self.assertEqual([409, 409], [self.post(rec)[0], self.post(rec)[0]])
+                    go.set()
+                    first.join()
+                self.assertEqual([503 if fails else 202], codes)
+                self.assertEqual({} if fails else {"pending": 1}, self.spool.counts())
+                self.assertEqual(202 if fails else 409, self.post(rec)[0])
+                self.assertEqual({"pending": 1}, self.spool.counts())
+
+    def test_only_the_owner_of_a_claim_can_release_it(self):
+        clock = [0.0]
+        seen = gi.SeenBodies(ttl=10, clock=lambda: clock[0])
+        first = seen.reserve(b"a")
+        clock[0] = 11.0  # the first claim expired; another request reserved the body
+        second = seen.reserve(b"a")
+        seen.release(b"a", first)
+        self.assertFalse(seen.check_and_add(b"a"))
+        seen.release(b"a", second)
+        self.assertTrue(seen.check_and_add(b"a"))
+
+    def test_failed_inserts_do_not_spend_the_rejection_budget(self):
+        self.restart(limiter=gi.RejectLimiter(burst=2, rate=0))
+        rec = delivery("pull_request.closed")
+        with patch.object(gi.sys, "stderr", io.StringIO()), patch.object(
+                self.spool, "add", side_effect=not_stored()):
+            self.assertEqual([503] * 5, [self.post(rec)[0] for _ in range(5)])
+        self.assertEqual(202, self.post(rec)[0])
+
+    def test_a_real_lock_longer_than_the_deadline_is_counted_once(self):
+        """The writer lock outlasts both the deadline and SQLite's bounded wait."""
+        import time as _t
+        with tempfile.TemporaryDirectory() as tmp:
+            self.restart(deadline=2.0)
+            path = str(Path(tmp) / "spool.db")
+            shared = gi.Spool(path)
+            shared.conn.execute("PRAGMA busy_timeout=3000")
+            holder = gi.Spool(path)
+            rec = delivery("pull_request.closed")
+            with patch.object(self.spool, "conn", shared.conn), patch.object(gi.sys, "stderr", io.StringIO()) as err:
+                holder.conn.execute("BEGIN IMMEDIATE")
+                with self.assertRaises((http.client.HTTPException, OSError)):
+                    self.post(rec)
+                end = _t.monotonic() + 10
+                while not self.metrics.counts and _t.monotonic() < end:
+                    _t.sleep(0.02)
+                _t.sleep(0.1)  # a second verdict would arrive now
+                holder.conn.execute("ROLLBACK")
+                self.assertEqual({"spool_error": 1}, self.metrics.counts)
+                self.assertIn("verdict=spool_error status=- ", err.getvalue())
+                self.assertIn("insert failed: spool_error OperationalError", err.getvalue())
+                self.assertNotIn("Traceback", err.getvalue())
+                self.assertNotIn(rec["body"]["repository"]["node_id"], err.getvalue())  # no payload
+                self.assertEqual({}, self.spool.counts())
+                self.assertEqual(202, self.post(rec)[0])
+                self.assertEqual({"pending": 1}, self.spool.counts())
+            shared.conn.close()
+            holder.conn.close()
 
     def test_captured_body_with_a_fresh_delivery_id_is_refused(self):
         rec = delivery("pull_request.closed")
