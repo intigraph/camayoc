@@ -1,0 +1,331 @@
+<!DOCTYPE HTML>
+<html lang="en" class="coal sidebar-visible" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>Stack inventory - camayoc</title>
+
+
+        <!-- Custom HTML head -->
+
+        <meta name="description" content="Governed memory for agents: what the knots mean, and how knowledge earns its way into the graph">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="../favicon.svg">
+        <link rel="shortcut icon" href="../favicon.png">
+        <link rel="stylesheet" href="../css/variables.css">
+        <link rel="stylesheet" href="../css/general.css">
+        <link rel="stylesheet" href="../css/chrome.css">
+        <link rel="stylesheet" href="../css/print.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="../FontAwesome/css/font-awesome.css">
+        <link rel="stylesheet" href="../fonts/fonts.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" id="highlight-css" href="../highlight.css">
+        <link rel="stylesheet" id="tomorrow-night-css" href="../tomorrow-night.css">
+        <link rel="stylesheet" id="ayu-highlight-css" href="../ayu-highlight.css">
+
+        <!-- Custom theme stylesheets -->
+        <link rel="stylesheet" href="../custom/css/custom.css">
+
+
+        <!-- Provide site root and default themes to javascript -->
+        <script>
+            const path_to_root = "../";
+            const default_light_theme = "coal";
+            const default_dark_theme = "coal";
+            window.path_to_searchindex_js = "../searchindex.js";
+        </script>
+        <!-- Start loading toc.js asap -->
+        <script src="../toc.js"></script>
+    </head>
+    <body>
+    <div id="mdbook-help-container">
+        <div id="mdbook-help-popup">
+            <h2 class="mdbook-help-title">Keyboard shortcuts</h2>
+            <div>
+                <p>Press <kbd>←</kbd> or <kbd>→</kbd> to navigate between chapters</p>
+                <p>Press <kbd>S</kbd> or <kbd>/</kbd> to search in the book</p>
+                <p>Press <kbd>?</kbd> to show this help</p>
+                <p>Press <kbd>Esc</kbd> to hide this help</p>
+            </div>
+        </div>
+    </div>
+    <div id="body-container">
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                let theme = localStorage.getItem('mdbook-theme');
+                let sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            const default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? default_dark_theme : default_light_theme;
+            let theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            const html = document.documentElement;
+            html.classList.remove('coal')
+            html.classList.add(theme);
+            html.classList.add("js");
+        </script>
+
+        <input type="checkbox" id="sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            let sidebar = null;
+            const sidebar_toggle = document.getElementById("sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+                sidebar_toggle.checked = false;
+            }
+            if (sidebar === 'visible') {
+                sidebar_toggle.checked = true;
+            } else {
+                html.classList.remove('sidebar-visible');
+            }
+        </script>
+
+        <nav id="sidebar" class="sidebar" aria-label="Table of contents">
+            <!-- populated by js -->
+            <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
+            <noscript>
+                <iframe class="sidebar-iframe-outer" src="../toc.html"></iframe>
+            </noscript>
+            <div id="sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <div id="page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                <div id="menu-bar-hover-placeholder"></div>
+                <div id="menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="sidebar-toggle" class="icon-button" for="sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="sidebar">
+                            <i class="fa fa-bars"></i>
+                        </label>
+                        <button id="theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="theme-list">
+                            <i class="fa fa-paint-brush"></i>
+                        </button>
+                        <ul id="theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="default_theme">Auto</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="ayu">Ayu</button></li>
+                        </ul>
+                        <button id="search-toggle" class="icon-button" type="button" title="Search (`/`)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="/ s" aria-controls="searchbar">
+                            <i class="fa fa-search"></i>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">camayoc</h1>
+
+                    <div class="right-buttons">
+                        <a href="../print.html" title="Print this book" aria-label="Print this book">
+                            <i id="print-button" class="fa fa-print"></i>
+                        </a>
+                        <a href="https://github.com/intigraph/camayoc" title="Git repository" aria-label="Git repository">
+                            <i id="git-repository-button" class="fa fa-github"></i>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="search-wrapper" class="hidden">
+                    <form id="searchbar-outer" class="searchbar-outer">
+                        <div class="search-wrapper">
+                            <input type="search" id="searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="searchresults-outer" aria-describedby="searchresults-header">
+                            <div class="spinner-wrapper">
+                                <i class="fa fa-spinner fa-spin"></i>
+                            </div>
+                        </div>
+                    </form>
+                    <div id="searchresults-outer" class="searchresults-outer hidden">
+                        <div id="searchresults-header" class="searchresults-header"></div>
+                        <ul id="searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="content" class="content">
+                    <main>
+                        <h1 id="stack-inventory"><a class="header" href="#stack-inventory">Stack inventory</a></h1>
+<p>Implementation status: source only. The vocabulary, shapes, requirement
+producer and stored query are here and tested. No host reporter exists yet, and
+nothing here loads the shapes, the requirements or a report into a Quipu store.</p>
+<p>A host can run an old release of a stack member for weeks without anyone being
+told. This slice records what the stack requires and what each host has, so the
+difference is one read: <code>stack_install_gap</code>. The questions it answers are in
+<code>competency/stack-inventory.md</code>.</p>
+<h2 id="required-state"><a class="header" href="#required-state">Required state</a></h2>
+<p><code>scripts/stack_requirements.py</code> prints one <code>StackMember</code> and one
+<code>StackRequirement</code> per member. It types no version. It reads:</p>
+<ul>
+<li>the reviewed map <code>mappings/stack-members.json</code>: the program to look for, the
+repository, the tag format, where the pin is, and the host roles that need the
+member;</li>
+<li>Tambo's reviewed pins, from a full git checkout. <code>requiredFrom</code> is the commit
+that set this member's pin to its present version, not the last commit that
+touched the file;</li>
+<li>the latest release, through the forge provider (<code>CAMAYOC_FORGE</code>).</li>
+</ul>
+<p>The required version is the reviewed pin. A member with no pin is required at
+its latest release. If any source cannot be read, the script prints nothing and
+exits 1.</p>
+<pre><code class="language-bash">python3 scripts/stack_requirements.py --pins ../tambo &gt; requirements.ttl
+</code></pre>
+<p>Records are never edited. A new release, pin or role list gives a new record,
+and the one with the latest <code>sourcedAt</code> is in force. The same sources always
+give the same bytes, so repeating a load adds nothing.</p>
+<p>A host needs a member when one of its <code>aegis:stackRole</code> values matches the
+requirement's <code>requiredOnRole</code>. Which host has which role is deployment data and
+does not belong in this repository. The map uses three roles:
+<code>agent-workstation</code>, <code>graph-server</code> and <code>brief-server</code>.</p>
+<h2 id="installed-state"><a class="header" href="#installed-state">Installed state</a></h2>
+<p>Each (host, member) pair is a <code>StackInstallation</code>, and its <code>installState</code> is a
+Quipu fluent with policy <code>latest</code>. The report's fields are held in two places:</p>
+<div class="table-wrapper"><table><thead><tr><th>Field</th><th>Where</th></tr></thead><tbody>
+<tr><td>host, member</td><td>the <code>StackInstallation</code></td></tr>
+<tr><td>version, path, order on PATH</td><td>the <code>InstalledCopy</code> nodes of the <code>InstallState</code></td></tr>
+<tr><td>observed at</td><td><code>qp:asOf</code> on the fluent observation, from the host's clock</td></tr>
+<tr><td>received at</td><td><code>qp:recordedOn</code> on the fluent observation, set by Quipu from its own clock</td></tr>
+<tr><td>reporter</td><td><code>qp:writer</code> on the fluent observation, set by Quipu from the credential</td></tr>
+</tbody></table>
+</div>
+<p>The fluent's value is the <code>InstallState</code> node, not a bare version. One value has
+to carry every copy on PATH, or a duplicate and its path would be lost. Name the
+node by a digest of the host, member and copies. An unchanged host then reports
+the same value again, and a subscriber to the fluent hears only real changes.</p>
+<p>A reporter does this for each member its host needs:</p>
+<ol>
+<li>Find every copy of <code>memberProgram</code> along PATH, in order, and ask each for its
+version. Leave <code>installedVersion</code> out when a copy does not answer.</li>
+<li>Write the <code>StackInstallation</code> and <code>InstallState</code> to the inventory graph as an
+ordinary governed write. When nothing is installed, write <code>copiesFound 0</code>.</li>
+<li>Append the observation with <code>POST /fluent/observations</code>, using property shape
+<code>aegis:StackInstallStateFluent</code>.</li>
+</ol>
+<p>The inventory graph must be a named graph of its own, because Quipu grants no
+fluent writer access to ROOT. The store must have the <code>quipu-fluents-v1</code> shapes
+loaded, and the reporter needs a named credential.</p>
+<h2 id="reading-the-gap"><a class="header" href="#reading-the-gap">Reading the gap</a></h2>
+<p><code>stack_install_gap</code> takes <code>inventory</code> (the graph) and <code>reported_since</code> (now
+minus the reporting interval).</p>
+<p>The query needs Quipu 0.16.1 or later. Version 0.14.1 compares <code>xsd:dateTime</code>
+values as text, so a report in another time zone can read as fresh when it is
+stale.</p>
+<div class="table-wrapper"><table><thead><tr><th>status</th><th>reason</th><th>meaning</th></tr></thead><tbody>
+<tr><td>gap</td><td><code>behind</code>, <code>ahead</code></td><td>the copy that runs is older or newer than required</td></tr>
+<tr><td>gap</td><td><code>missing</code></td><td>the host reported that no copy is installed</td></tr>
+<tr><td>gap</td><td><code>duplicate</code></td><td>an extra copy on PATH; one row for each</td></tr>
+<tr><td>unknown</td><td><code>not_reported</code></td><td>no report both observed and received since <code>reported_since</code>; the last known state is shown</td></tr>
+<tr><td>unknown</td><td><code>version_unknown</code></td><td>the version was not read, or is not three dotted numbers</td></tr>
+<tr><td>unknown</td><td><code>nothing_to_compare</code></td><td>no requirement in force matches the role of any host</td></tr>
+</tbody></table>
+</div>
+<p>No rows means that every required pair reported in time and is current. A bad
+<code>reported_since</code> makes every pair <code>not_reported</code>, so it cannot pass as current.</p>
+<p>Both times must be inside the interval. A host whose clock is ahead could
+otherwise send one report and then read as current for as long as its clock was
+wrong. A recent receipt does not help an old observation either.</p>
+<p><code>since</code> is the start of the gap: the later of when the version became required
+and when this state was first reported. Each report counts from the earlier of
+its observation and its receipt, so a clock that is ahead cannot move the start
+into the future, and a repeated report does not reset it. A lagging clock is not
+corrected. The gap's age is now minus <code>since</code>. If a host returns to an earlier
+state, <code>since</code> counts from the first time it was in that state, so the age can
+be too long but not too short.</p>
+<h2 id="limits"><a class="header" href="#limits">Limits</a></h2>
+<ul>
+<li>Versions compare as three numbers. A source build that reports a commit is
+<code>version_unknown</code>.</li>
+<li>Quipu keeps every fluent observation and has no roll-up. Choose the reporting
+interval with that in mind. With 104 pairs and 7,488 observations, the query
+took about 1 to 2 seconds on Quipu 0.19.28.</li>
+<li>Quipu refuses fluent records from anything but its native writer. The engine
+tests therefore use stand-in fluent terms, and one test drives the real writer
+over HTTP.</li>
+</ul>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="../design/python-command-bodies.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <i class="fa fa-angle-left"></i>
+                            </a>
+
+                            <a rel="next prefetch" href="../design/lemmas.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <i class="fa fa-angle-right"></i>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="../design/python-command-bodies.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <i class="fa fa-angle-left"></i>
+                    </a>
+
+                    <a rel="next prefetch" href="../design/lemmas.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <i class="fa fa-angle-right"></i>
+                    </a>
+            </nav>
+
+        </div>
+
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="../elasticlunr.min.js"></script>
+        <script src="../mark.min.js"></script>
+        <script src="../searcher.js"></script>
+
+        <script src="../clipboard.min.js"></script>
+        <script src="../highlight.js"></script>
+        <script src="../book.js"></script>
+
+        <!-- Custom JS scripts -->
+
+
+
+    </div>
+    </body>
+</html>

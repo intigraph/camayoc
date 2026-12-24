@@ -490,7 +490,9 @@ JSON request with <code>now</code> and either <code>discover: true</code>, <code
 <p><code>pr-merged</code> and <code>ci-green</code> blockers are read through the forge provider in
 <code>scripts/forge_provider.py</code>. <code>CAMAYOC_FORGE</code> selects it and defaults to
 <code>github</code>, the only one implemented. Any other value makes those blockers
-UNKNOWN, with the reason on stderr, and queries no forge.</p>
+UNKNOWN, with the reason on stderr, and queries no forge.
+<code>scripts/stack_requirements.py</code> reads releases through the same provider and
+refuses to run with an unsupported one.</p>
 <p>Routing follows changed observations to their WorkItems, then reverse blocker
 edges to dependent work. Review routing follows verification links, including
 retracted <code>old_value</code> links. Existing graph-plane and legacy/public vocabulary
@@ -6019,6 +6021,103 @@ browser start is the median of 7 and each process figure the median of 30 or 40.
 Ranges come from separate runs.</p>
 <p>The probe reproduces the CPython and Pyodide results. The Monty and RustPython
 comparisons used throwaway scripts that are not in the repository.</p>
+<div style="break-before: page; page-break-before: always;"></div><h1 id="stack-inventory"><a class="header" href="#stack-inventory">Stack inventory</a></h1>
+<p>Implementation status: source only. The vocabulary, shapes, requirement
+producer and stored query are here and tested. No host reporter exists yet, and
+nothing here loads the shapes, the requirements or a report into a Quipu store.</p>
+<p>A host can run an old release of a stack member for weeks without anyone being
+told. This slice records what the stack requires and what each host has, so the
+difference is one read: <code>stack_install_gap</code>. The questions it answers are in
+<code>competency/stack-inventory.md</code>.</p>
+<h2 id="required-state"><a class="header" href="#required-state">Required state</a></h2>
+<p><code>scripts/stack_requirements.py</code> prints one <code>StackMember</code> and one
+<code>StackRequirement</code> per member. It types no version. It reads:</p>
+<ul>
+<li>the reviewed map <code>mappings/stack-members.json</code>: the program to look for, the
+repository, the tag format, where the pin is, and the host roles that need the
+member;</li>
+<li>Tambo's reviewed pins, from a full git checkout. <code>requiredFrom</code> is the commit
+that set this member's pin to its present version, not the last commit that
+touched the file;</li>
+<li>the latest release, through the forge provider (<code>CAMAYOC_FORGE</code>).</li>
+</ul>
+<p>The required version is the reviewed pin. A member with no pin is required at
+its latest release. If any source cannot be read, the script prints nothing and
+exits 1.</p>
+<pre><code class="language-bash">python3 scripts/stack_requirements.py --pins ../tambo &gt; requirements.ttl
+</code></pre>
+<p>Records are never edited. A new release, pin or role list gives a new record,
+and the one with the latest <code>sourcedAt</code> is in force. The same sources always
+give the same bytes, so repeating a load adds nothing.</p>
+<p>A host needs a member when one of its <code>aegis:stackRole</code> values matches the
+requirement's <code>requiredOnRole</code>. Which host has which role is deployment data and
+does not belong in this repository. The map uses three roles:
+<code>agent-workstation</code>, <code>graph-server</code> and <code>brief-server</code>.</p>
+<h2 id="installed-state"><a class="header" href="#installed-state">Installed state</a></h2>
+<p>Each (host, member) pair is a <code>StackInstallation</code>, and its <code>installState</code> is a
+Quipu fluent with policy <code>latest</code>. The report's fields are held in two places:</p>
+<div class="table-wrapper"><table><thead><tr><th>Field</th><th>Where</th></tr></thead><tbody>
+<tr><td>host, member</td><td>the <code>StackInstallation</code></td></tr>
+<tr><td>version, path, order on PATH</td><td>the <code>InstalledCopy</code> nodes of the <code>InstallState</code></td></tr>
+<tr><td>observed at</td><td><code>qp:asOf</code> on the fluent observation, from the host's clock</td></tr>
+<tr><td>received at</td><td><code>qp:recordedOn</code> on the fluent observation, set by Quipu from its own clock</td></tr>
+<tr><td>reporter</td><td><code>qp:writer</code> on the fluent observation, set by Quipu from the credential</td></tr>
+</tbody></table>
+</div>
+<p>The fluent's value is the <code>InstallState</code> node, not a bare version. One value has
+to carry every copy on PATH, or a duplicate and its path would be lost. Name the
+node by a digest of the host, member and copies. An unchanged host then reports
+the same value again, and a subscriber to the fluent hears only real changes.</p>
+<p>A reporter does this for each member its host needs:</p>
+<ol>
+<li>Find every copy of <code>memberProgram</code> along PATH, in order, and ask each for its
+version. Leave <code>installedVersion</code> out when a copy does not answer.</li>
+<li>Write the <code>StackInstallation</code> and <code>InstallState</code> to the inventory graph as an
+ordinary governed write. When nothing is installed, write <code>copiesFound 0</code>.</li>
+<li>Append the observation with <code>POST /fluent/observations</code>, using property shape
+<code>aegis:StackInstallStateFluent</code>.</li>
+</ol>
+<p>The inventory graph must be a named graph of its own, because Quipu grants no
+fluent writer access to ROOT. The store must have the <code>quipu-fluents-v1</code> shapes
+loaded, and the reporter needs a named credential.</p>
+<h2 id="reading-the-gap"><a class="header" href="#reading-the-gap">Reading the gap</a></h2>
+<p><code>stack_install_gap</code> takes <code>inventory</code> (the graph) and <code>reported_since</code> (now
+minus the reporting interval).</p>
+<p>The query needs Quipu 0.16.1 or later. Version 0.14.1 compares <code>xsd:dateTime</code>
+values as text, so a report in another time zone can read as fresh when it is
+stale.</p>
+<div class="table-wrapper"><table><thead><tr><th>status</th><th>reason</th><th>meaning</th></tr></thead><tbody>
+<tr><td>gap</td><td><code>behind</code>, <code>ahead</code></td><td>the copy that runs is older or newer than required</td></tr>
+<tr><td>gap</td><td><code>missing</code></td><td>the host reported that no copy is installed</td></tr>
+<tr><td>gap</td><td><code>duplicate</code></td><td>an extra copy on PATH; one row for each</td></tr>
+<tr><td>unknown</td><td><code>not_reported</code></td><td>no report both observed and received since <code>reported_since</code>; the last known state is shown</td></tr>
+<tr><td>unknown</td><td><code>version_unknown</code></td><td>the version was not read, or is not three dotted numbers</td></tr>
+<tr><td>unknown</td><td><code>nothing_to_compare</code></td><td>no requirement in force matches the role of any host</td></tr>
+</tbody></table>
+</div>
+<p>No rows means that every required pair reported in time and is current. A bad
+<code>reported_since</code> makes every pair <code>not_reported</code>, so it cannot pass as current.</p>
+<p>Both times must be inside the interval. A host whose clock is ahead could
+otherwise send one report and then read as current for as long as its clock was
+wrong. A recent receipt does not help an old observation either.</p>
+<p><code>since</code> is the start of the gap: the later of when the version became required
+and when this state was first reported. Each report counts from the earlier of
+its observation and its receipt, so a clock that is ahead cannot move the start
+into the future, and a repeated report does not reset it. A lagging clock is not
+corrected. The gap's age is now minus <code>since</code>. If a host returns to an earlier
+state, <code>since</code> counts from the first time it was in that state, so the age can
+be too long but not too short.</p>
+<h2 id="limits"><a class="header" href="#limits">Limits</a></h2>
+<ul>
+<li>Versions compare as three numbers. A source build that reports a commit is
+<code>version_unknown</code>.</li>
+<li>Quipu keeps every fluent observation and has no roll-up. Choose the reporting
+interval with that in mind. With 104 pairs and 7,488 observations, the query
+took about 1 to 2 seconds on Quipu 0.19.28.</li>
+<li>Quipu refuses fluent records from anything but its native writer. The engine
+tests therefore use stand-in fluent terms, and one test drives the real writer
+over HTTP.</li>
+</ul>
 <div style="break-before: page; page-break-before: always;"></div><h1 id="design-lemmas-from-question-to-enforcing-shape"><a class="header" href="#design-lemmas-from-question-to-enforcing-shape">Design: lemmas, from question to enforcing shape</a></h1>
 <p><strong>Status: source slice built (2026-12-23) for the memory pack. Its vocabulary
 is shared, so it belongs to Quechua, which has not published it. No lemma is
