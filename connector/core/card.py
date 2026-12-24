@@ -3,12 +3,12 @@
 The connector neither signs nor publishes. A decision becomes a card only through
 the designated curator, the one publisher of Rikuy requests
 (https://github.com/intigraph/rikuy, docs/deck/contract.md). The connector hands
-the curator three things: the proposed decision, its content-bound request ID and
-the exact revision of the open board item. The curator validates that binding
-itself and publishes under its own custody. Then the connector reads the card back.
+the curator the proposed decision, its content-bound request ID and the open board
+item with its exact revision. The curator validates that binding itself and
+publishes under its own custody. Then the connector reads the card back.
 
-There is no curator handoff in this version, and no setting adds one. So an
-ordinary connector refuses every decision before it writes anything.
+The handoff (``handoff.py``) is off by default. Without it the connector refuses
+every decision before it writes anything.
 
 The operator's passkey tap goes from the card to Quipu's ``/attest/challenge`` and
 ``/attest/commit``. This module calls neither route. It only reads
@@ -34,10 +34,12 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
+import handoff as contract
 from camayoc_cli import definitions, memory, quipu
 
 NS = "https://intigraph.github.io/rikuy/ns#"
@@ -48,7 +50,6 @@ OPTIONS = [APPROVE, REJECT]
 ACTIONS = ["choose", "later", "comment"]
 MAX_TITLE = 4096
 MAX_MANIFEST = 16384
-MAX_INT = 2 ** 53 - 1
 MAX_ANSWERS = 20
 BOUNDARY = ("requestGraph", "answerGraph", "itemGraph", "itemPrefix",
             "revisionPredicate", "statusPredicate", "openStatus")
@@ -61,6 +62,14 @@ _ITEM = re.compile(r"^[A-Za-z0-9_.-]{1,256}$")
 
 class CardError(Exception):
     """The card can't be published or read. The message is for the operator."""
+
+
+class NotProposed(CardError):
+    """No proposed decision is stored under that IRI."""
+
+
+class NotPublished(CardError):
+    """The proposal is stored, and this attempt certainly gave it no usable card."""
 
 
 class Unknown(CardError):
@@ -76,8 +85,7 @@ def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def _int(value) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= MAX_INT
+_int = contract.is_int
 
 
 # ---- configuration ------------------------------------------------------------------
@@ -180,12 +188,13 @@ def answer_proposal(request: dict, boundary: dict, signer: str, *, operation_id:
 class CardDesk:
     """Hands proposed decisions to the curator and reads whether they were signed.
 
-    ``curator`` takes one handoff: ``{"decision", "request", "seed", "itemRevision"}``.
-    Its return value is not evidence. Only the card in the request graph is.
+    ``curator`` is a ``handoff.Curator``. Its answer is not evidence. Only the card
+    in the request graph is.
     """
 
     def __init__(self, config: CardConfig, client_factory, *, curator=None, clock=time.time):
         self.config, self.client_factory, self.curator, self.clock = config, client_factory, curator, clock
+        self._handing = threading.Lock()  # one handoff at a time: the next one sees how the last one ended
 
     # -- reads ------------------------------------------------------------------------
 
@@ -223,7 +232,7 @@ class CardDesk:
         for row in rows:
             facts.setdefault(row["p"], []).append(str(row["o"]))
         if facts.get(memory.WORK_STATUS) != ["proposed"]:
-            raise CardError("that IRI is not a decision proposed through this connector")
+            raise NotProposed("that IRI is not a decision proposed through this connector")
         fields = {}
         for f in definitions.load()["entities"]["decision"]["fields"]:
             values = facts.get(definitions.expand(f["path"]))
@@ -320,37 +329,61 @@ class CardDesk:
         """proposed, deferred, rejected or approved. Raises Unknown rather than guess."""
         return self.read(iri)[1]
 
-    def read(self, iri: str) -> tuple[dict[str, list[str]], dict]:
-        """The stored fields and the status of exactly those fields, from one read."""
+    def look(self, iri: str) -> tuple[dict[str, list[str]], bool, dict | None, dict]:
+        """The stored fields, whether they were replaced, their current card and its status."""
         fields, replaced = self.decision(iri)
         who = self.operator(fields["by"][0])
         request = self._head(iri, fields)
-        out = self._settled(request, who) if request else {"status": "proposed", "signed": False}
-        return fields, {"iri": iri, **out, "card": request["id"] if request else None, "superseded": replaced}
+        state = self._settled(request, who) if request else {"status": "proposed", "signed": False}
+        return fields, replaced, request, state
+
+    def read(self, iri: str) -> tuple[dict[str, list[str]], dict]:
+        """The stored fields and the status of exactly those fields, from one read."""
+        fields, replaced, request, state = self.look(iri)
+        return fields, {"iri": iri, **state, "card": request["id"] if request else None, "superseded": replaced}
 
     # -- the handoff ------------------------------------------------------------------
 
     def hand_over(self, iri: str, seed: str, item_revision: int) -> dict:
         """Ask the curator for a card, then accept only the card that is really there."""
-        fields, _ = self.decision(iri)
-        who = self.operator(fields["by"][0])
-        if seed != fields["decidedIn"][0]:
+        with self._handing:
+            return self._hand_over(iri, seed, item_revision)
+
+    def _hand_over(self, iri: str, seed: str, item_revision: int) -> dict:
+        fields, _, before, state = self.look(iri)
+        if fields["decidedIn"] != [seed]:
             raise Unknown("the stored decision names its board item differently")
-        previous = self._head(iri, fields)
-        state = self._settled(previous, who) if previous else {"status": "proposed", "signed": False}
-        if state["status"] in ("approved", "rejected"):
-            return {**state, "card": previous["id"], "published": False}
+        handoff = {"decision": iri, "request": request_id(iri, fields), "seed": seed, "itemRevision": item_revision}
+        if before:
+            ended = state["status"] != "proposed"
+            if not ended and before["expiresAt"] <= int(self.clock()):
+                ended, state = True, {"status": "expired", "signed": False}
+            if ended or before["itemRevision"] == item_revision:
+                # An earlier handoff may have ended without an answer. This card is the answer.
+                if before["itemRevision"] == item_revision:
+                    self.curator.settle(handoff)
+                return {**state, "card": before["id"], "published": False}
+        answer = None
         try:
-            self.curator({"decision": iri, "request": request_id(iri, fields), "seed": seed,
-                          "itemRevision": item_revision})
-        except Exception:  # The request may have arrived. Whatever went wrong, only the read below counts.
-            pass
-        card = self._head(iri, fields)
-        fresh = card is not None and card != previous
-        if card is None or card["itemRevision"] != item_revision or card["expiresAt"] <= int(self.clock()) \
-                or (state["status"] == "deferred" and not fresh):
-            raise Unknown("no card for this decision and item revision was found after the handoff")
-        return {"status": "proposed", "signed": False, "card": card["id"], "published": fresh}
+            answer = self.curator.send(handoff)
+        except contract.NotSent as exc:
+            raise NotPublished(f"{exc}, so nothing was sent") from None
+        except contract.Refused as exc:
+            raise NotPublished(f"the curator refused it ({exc})") from None
+        except contract.Unresolved as exc:
+            reason = str(exc)
+        now, _, after, state = self.look(iri)
+        if now != fields:
+            raise Unknown("the stored decision changed during the handoff")
+        if after is None or after["itemRevision"] != item_revision:
+            raise Unknown("the curator reported a card that is not there" if answer else reason)
+        if answer and (answer["requestRevision"], answer["expiresAt"]) != (after["revision"], after["expiresAt"]):
+            raise Unknown("the curator's answer and the card do not match")
+        if state["status"] == "proposed" and (after["expiresAt"] <= int(self.clock())
+                                              or self.item(seed) != (seed, item_revision)):
+            raise Unknown("the card can no longer be signed: it expired or its board item changed")
+        self.curator.settle(handoff)
+        return {**state, "card": after["id"], "published": True}
 
 
 def check_text(arguments: dict) -> str | None:
