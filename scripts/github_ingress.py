@@ -84,6 +84,7 @@ RETAIN_DAYS = 14  # minimum settled evidence window (aegis-ov41 / aegis-i76h)
 BODY_REPLAY_TTL = 2 * 86400  # independent bounded in-memory replay cache
 RUN_SCAN_LIMIT = 100  # maximum mappings or supersessions per SQLite transaction
 RUN_SCAN_SECONDS = 10.0
+INDEX_PAUSE_SECONDS = 5.0  # pause of `drain --loop` while the run index is incomplete; no write can happen then
 CHECK_SCAN_LIMIT = 1000  # stored check runs read per transaction, once per spool or changed rules
 CHECK_HISTORY_DAYS = 90  # GitHub reruns for 30 days; the rest is run time, delivery and drain lag
 MAX_PENDING = 10000  # above this the receiver answers 503 instead of filling the disk
@@ -1258,6 +1259,30 @@ class Spool:
                     # No insert, hydration or retry can race the completeness check.
                     return self._due(now, limit, ("ping", *mapping["events"])), changed
         return None, changed
+
+    def index_progress(self, now: float) -> dict:
+        """How far the run index is: its step, and rows read of rows to read.
+
+        ``map`` reads the due pending runs, ``history`` every stored delivery in
+        ID order, and ``settle`` drops superseded states and proven passes. Only
+        keys are counted, never bodies, so this stays cheap on a large spool."""
+        def one(sql, *args):
+            return self.conn.execute(sql, args).fetchone()[0]
+
+        with self.lock:
+            dirty = one("SELECT COUNT(*) FROM run_index WHERE dirty=1 AND next_at<=?", now)
+            if dirty:
+                total = one("SELECT COUNT(*) FROM run_index")
+                return {"step": "map", "read": total - dirty, "total": total}
+            # The same conditions, in the same order, as select_due.
+            scan = self.conn.execute(
+                "SELECT last_id FROM check_scan WHERE complete_since IS NULL AND EXISTS (SELECT 1 FROM check_passes) "
+                "AND NOT EXISTS (SELECT 1 FROM run_groups)").fetchone()
+            if scan:
+                return {"step": "history", "read": one("SELECT COUNT(*) FROM deliveries WHERE id<=?", scan[0]),
+                        "total": one("SELECT COUNT(*) FROM deliveries")}
+            total = one("SELECT COUNT(*) FROM run_index")
+            return {"step": "settle", "read": total, "total": total}
 
     def settle(self, delivery: str, state: str, *, reason: str | None = None, activity: str | None = None) -> None:
         with self.lock:
@@ -2859,14 +2884,19 @@ def main(argv: list[str] | None = None) -> int:
         spool = Spool(args.spool, group_shared=args.spool_group_shared)
         writer = Writer() if args.post else print_writer
         while True:
-            print(json.dumps(drain_once(spool, actor=args.actor, writer=writer, repos=repos, batch_limit=args.batch_limit),
-                             sort_keys=True), flush=True)
+            counts = drain_once(spool, actor=args.actor, writer=writer, repos=repos, batch_limit=args.batch_limit)
+            # A pass that ended inside the index wrote nothing and called no store.
+            index = spool.index_progress(time.time()) if counts.get("coalescing") else {}
+            print(json.dumps({**counts, "index": index} if index else counts, sort_keys=True), flush=True)
             if args.loop is None:
-                publish_spool_metrics(spool, args.spool_metrics_file)
+                publish_spool_metrics(spool, args.spool_metrics_file, index=index)
                 return 0
             spool.purge(args.retain_days, time.time())
-            publish_spool_metrics(spool, args.spool_metrics_file)
-            time.sleep(max(args.loop, 1.0))
+            publish_spool_metrics(spool, args.spool_metrics_file, index=index)
+            pause = max(args.loop, 1.0)
+            # Only the index may go on early. Every pass that could write keeps the
+            # full pause after it, so two writing passes are never closer than --loop.
+            time.sleep(min(pause, INDEX_PAUSE_SECONDS) if index else pause)
 
     for full in args.repo:
         if not _REPO.match(full):
