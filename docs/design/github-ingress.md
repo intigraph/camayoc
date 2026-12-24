@@ -719,9 +719,10 @@ skipped only when the spool can show that no such failure exists:
   with another conclusion, whatever happened to that delivery. The key
   ignores the app and the workflow, so it can only keep too many passes. A
   `rerequested` check counts too: it would otherwise stay queued.
-- `run_created` remembers when each workflow run was created. A rerun keeps
-  its run ID and creation time. A pass is written if its run is unknown, or
-  was created before the spool's history is complete.
+- `run_created` remembers when each workflow run was created, read from its
+  first attempt: a later one can report a new time. A rerun keeps its run ID.
+  A pass is written if its run is unknown, or was created before the spool's
+  history is complete.
 - On first use, and when the mapping or repository filter changes, one paged
   scan reads the stored runs in every state. History counts as complete from
   the later of the first stored delivery and 14 days before the scan ended.

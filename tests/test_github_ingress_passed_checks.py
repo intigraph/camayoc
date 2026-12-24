@@ -445,6 +445,19 @@ class PassedChecks(unittest.TestCase):
         self.assertNotIn("skipped", self.drain(NOW + 100))
         self.assertEqual("written", self.state("pass"))
 
+    def test_a_later_attempt_does_not_date_a_run(self):
+        """Seen on GitHub: approving a held run gave its second attempt a new created_at."""
+        rerun = workflow(created=NOW)
+        rerun["workflow_run"]["run_attempt"] = 2
+        self.add("rerun", rerun)
+        self.add("pass", check())
+        self.assertNotIn("skipped", self.drain(NOW + 1))
+        self.setUp()
+        self.add("run", workflow(created=NOW - 120))
+        self.add("rerun", rerun)
+        self.add("pass", check())
+        self.assertEqual(1, self.drain(NOW + 1)["skipped"])
+
     def test_the_first_creation_time_of_a_run_wins(self):
         self.add("run", workflow(created=NOW - 25 * DAY))
         self.add("rerun", workflow(created=NOW, conclusion="success"))

@@ -657,7 +657,7 @@ END;
 -- Checks seen ending in anything but a pass. Kept apart from deliveries, so a
 -- written, retried, superseded or purged failure still protects its reruns.
 CREATE TABLE IF NOT EXISTS check_bad (check_key TEXT PRIMARY KEY, seen_at REAL NOT NULL) WITHOUT ROWID;
--- When each workflow run was first created. A rerun keeps its run ID and this time.
+-- When each workflow run was first created. Read from its first attempt.
 CREATE TABLE IF NOT EXISTS run_created (run_id INTEGER PRIMARY KEY, created_at REAL NOT NULL);
 -- Passes to judge (skipped=0) and passes settled without a write (skipped=1).
 CREATE TABLE IF NOT EXISTS check_passes (id TEXT PRIMARY KEY, check_key TEXT NOT NULL,
@@ -810,9 +810,13 @@ def check_outcome(raw) -> tuple[str, bool, str | None, int | None] | None:
 
 
 def run_creation(raw) -> tuple[int, float] | None:
-    """(run ID, first creation time) of a workflow run delivery."""
+    """(run ID, first creation time) of a workflow run delivery.
+
+    Only a first attempt is trusted: GitHub can give a later one a new created_at."""
     try:
         run = json.loads(raw)["workflow_run"]
+        if run["run_attempt"] != 1:
+            return None
         created = datetime.fromisoformat(run["created_at"].replace("Z", "+00:00"))
         if type(run["id"]) is not int or not 0 < run["id"] < 2**63 or created.tzinfo is None:
             return None
