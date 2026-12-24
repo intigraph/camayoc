@@ -1,0 +1,740 @@
+"""Redelivery of lost webhook deliveries: fake gh, fake lookup, no network."""
+import contextlib
+import fcntl
+import io
+import json
+import os
+from pathlib import Path
+import sqlite3
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+import urllib.parse
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import github_ingress as gi
+import github_redelivery as gr
+
+NOW = 1_800_000_000.0
+MINUTE, HOUR = 60, 3600
+URL = "https://receiver.example/hook"
+SECRET = "SECRET-CANARY"  # planted in every field that must never be repeated
+LOOKUP = ["fake-lookup", "--flag"]
+
+
+def guid(number):
+    return f"00000000-0000-4000-8000-{number:012d}"
+
+
+def delivery(number, age, status=503, *, ident=None, event="issues", action="opened", redelivery=False):
+    """One entry of GitHub's delivery list, `age` seconds old."""
+    return {"id": ident or 1000 + number, "guid": guid(number), "delivered_at": gr.iso(NOW - age),
+            "redelivery": redelivery, "duration": 0.1, "status": SECRET, "status_code": status,
+            "event": event, "action": action, "url": SECRET, "request": {"payload": SECRET}}
+
+
+class FakeGitHub:
+    """Answers `gh api -i -X METHOD PATH`. Any other command fails the test."""
+
+    def __init__(self, test):
+        self.test, self.calls = test, []
+        self.hooks, self.pages = {}, {}
+        self.status, self.post_status, self.on_post = {}, 202, None
+        self.remaining, self.resource = 400, "webhook_deliveries"
+        self.posts_allowed = False
+
+    def repo(self, name, *pages, hook=None, urls=(URL,)):
+        hook = hook or 7 + len(self.hooks)
+        self.hooks[name] = [{"id": hook + 100 * n, "config": {"url": url, "secret": SECRET}}
+                            for n, url in enumerate(urls)]
+        self.pages[name] = pages or ([],)
+
+    def __call__(self, argv):
+        self.test.assertEqual(argv[:4], ["gh", "api", "-i", "-X"])
+        method, path = argv[4:]
+        self.calls.append((method, path))
+        if method != "GET":
+            self.test.assertTrue(self.posts_allowed and method == "POST", f"{method} {path}")
+            if self.on_post:
+                self.on_post(path)
+            return self.reply(self.post_status, {"message": SECRET})
+        name = "/".join(path.split("/")[1:3])
+        if name in self.status:
+            return self.reply(self.status[name], {"message": SECRET})
+        if path.endswith("/hooks?per_page=100"):
+            return self.reply(200, self.hooks[name])
+        query = urllib.parse.parse_qs(path.partition("?")[2])
+        self.test.assertEqual(query["per_page"], ["100"])
+        self.test.assertRegex(path, r"/hooks/\d+/deliveries\?")  # never the single delivery
+        cursor = query.get("cursor", ["v1_opaque_0"])[0]
+        self.test.assertRegex(cursor, r"^v1_opaque_\d+$", "only the Link cursor may page")
+        number = int(cursor.rpartition("_")[2])
+        pages = self.pages[name]
+        link = (f'<https://api.github.com/x?per_page=100&cursor=v1_opaque_{number + 1}>; rel="next"'
+                if number + 1 < len(pages) else '<https://api.github.com/x?per_page=100>; rel="prev"')
+        return self.reply(200, pages[number], link)
+
+    def reply(self, status, body, link=""):
+        if status == 0:
+            return -1, b""
+        remaining = self.remaining() if callable(self.remaining) else self.remaining
+        head = [f"HTTP/2.0 {status} X", f"X-Ratelimit-Resource: {self.resource}", f"Set-Cookie: {SECRET}"]
+        head += [f"X-Ratelimit-Remaining: {remaining}"] if remaining is not None else []
+        head += [f"Link: {link}"] if link else []
+        return int(status >= 400), ("\r\n".join(head) + "\r\n\r\n" + json.dumps(body)).encode()
+
+    @property
+    def posts(self):
+        return [path for method, path in self.calls if method == "POST"]
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        # Hundreds of passes: do not wait for the disk. FileTests checks the order.
+        fsync = mock.patch.object(gr.os, "fsync")
+        fsync.start()
+        self.addCleanup(fsync.stop)
+        self.state_dir = self.root / "state"
+        self.now = NOW
+        self.gh = FakeGitHub(self)
+        self.stored, self.pending = {}, 0
+        self.asked, self.lookup_reply = [], None
+        self.sleeps = []
+        self.series = {"count(": [6], "increase(": [], " unless ": []}
+        self.queries = []
+
+    # --- fakes
+    def execute(self, argv, data, timeout):
+        if argv[0] == "gh":
+            return self.gh(argv)
+        self.assertEqual(argv, LOOKUP)
+        guids = data.decode().splitlines()
+        self.asked.append(guids)
+        if self.lookup_reply is not None:
+            return self.lookup_reply
+        return 0, json.dumps({"schema": gr.LOOKUP_SCHEMA, "asked": len(guids), "pending": self.pending,
+                              "stored": {g: "written" for g in guids if g in self.stored}}).encode()
+
+    def fetch(self, url, timeout):
+        self.assertTrue(url.startswith("http://metrics.example/api/v1/query?query="), url)
+        query = urllib.parse.parse_qs(url.partition("?")[2])["query"][0]
+        self.queries.append(query)
+        kind = next(kind for kind in (" unless ", "increase(", "count(") if kind in query)
+        answer = self.series[kind]
+        if isinstance(answer, Exception):
+            raise answer
+        if isinstance(answer, bytes):
+            return answer
+        return json.dumps({"status": "success", "data": {"resultType": "vector", "result": [
+            {"metric": {}, "value": [NOW, str(value)]} for value in answer]}}).encode()
+
+    def run_pass(self, mode="report", *extra, code=None):
+        self.gh.posts_allowed = mode == "send"
+        repos = self.root / "repos"
+        repos.write_text("# watched\n" + "".join(f"{name}\n" for name in self.gh.hooks))
+        argv = ["run", "--mode", mode, "--url", URL, "--repos", str(repos), "--state", str(self.state_dir),
+                "--prometheus", "http://metrics.example", "--max-pending", "100",
+                "--metrics-file", str(self.root / "m.prom"), "--report-file", str(self.root / "report.json"),
+                *extra, "--lookup-command", *LOOKUP]
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            result = gr.main(argv, run=self.execute, get=self.fetch, clock=lambda: self.now,
+                             sleep=self.sleeps.append)
+        self.out, self.err = out.getvalue(), err.getvalue()
+        self.assertEqual(self.out.count("\n"), 1, self.out)
+        if code is not None:
+            self.assertEqual(result, code, self.out + self.err)
+        return json.loads(self.out)
+
+    # --- readers
+    def state(self):
+        return json.loads((self.state_dir / "state.json").read_text())
+
+    def result(self, number):
+        return self.state()["guids"][guid(number)]["result"]
+
+    def gaps(self):
+        return json.loads((self.root / "report.json").read_text())["gaps"]
+
+    def metric(self, name):
+        for line in (self.root / "m.prom").read_text().splitlines():
+            if line.startswith(f"camayoc_github_redelivery_{name} "):
+                return float(line.split()[1])
+        self.fail(f"no metric {name}")
+
+
+class ReadingTests(Base):
+    def test_opaque_cursor_is_followed_over_three_pages(self):
+        self.gh.repo("o/a", [delivery(1, HOUR)], [delivery(2, 2 * HOUR)], [delivery(3, 3 * HOUR)])
+        summary = self.run_pass(code=gr.COMPLETE)
+        self.assertEqual(summary["failed_attempts"], 3)
+        self.assertEqual([gap["guid"] for gap in self.gaps()], [guid(3), guid(2), guid(1)])
+        self.assertEqual([path.partition("cursor=")[2] for _, path in self.gh.calls[1:]],
+                         ["", "v1_opaque_1", "v1_opaque_2"])
+        for number in (1, 2, 3):  # a delivery id is never the cursor
+            self.assertFalse([path for _, path in self.gh.calls if str(1000 + number) in path])
+
+    def test_a_next_link_without_a_cursor_or_a_repeated_one_is_no_complete_read(self):
+        for link in ("<https://api.github.com/x?per_page=100>", "<https://api.github.com/x?cursor=same>"):
+            with self.subTest(link=link):
+                body = [delivery(1, HOUR)]
+                self.gh.repo("o/a", body)
+                normal = self.gh.reply
+                with mock.patch.object(self.gh, "reply", lambda status, page, _="": normal(
+                        status, page, f'{link}; rel="next"' if page == body else "")):
+                    with mock.patch.object(FakeGitHub, "__call__", lambda fake, argv: fake.reply(
+                            200, fake.hooks["o/a"] if argv[-1].endswith("hooks?per_page=100") else body)):
+                        summary = self.run_pass(code=gr.UNKNOWN)
+                self.assertEqual(summary["repository_errors"], 1)
+                self.assertIn("deliveries_cursor", self.err)
+                self.assertEqual(self.state()["hooks"], {})
+
+    def test_first_run_reads_72_hours_then_two_hours_behind_the_high_water(self):
+        self.gh.repo("o/a", [delivery(1, HOUR)], [delivery(2, 73 * HOUR)], [delivery(3, 80 * HOUR)])
+        self.run_pass(code=gr.COMPLETE)
+        self.assertEqual(len(self.gh.calls), 3)  # hooks, page 1, page 2
+        self.assertEqual(set(self.state()["guids"]), {guid(1)})
+        self.assertEqual(self.state()["hooks"], {"7": NOW - HOUR})
+        self.gh.calls.clear()
+        self.gh.pages["o/a"] = ([delivery(4, 2.5 * HOUR)], [delivery(5, 3.5 * HOUR)], [delivery(6, 4 * HOUR)])
+        self.run_pass(code=gr.COMPLETE)
+        self.assertEqual(len(self.gh.calls), 3)
+        self.assertEqual(set(self.state()["guids"]), {guid(1), guid(4)})
+
+    def test_a_failed_page_keeps_the_high_water_and_the_other_repository_goes_on(self):
+        self.gh.repo("o/bad", [delivery(1, HOUR)])
+        self.gh.repo("o/good", [delivery(2, HOUR)])
+        self.run_pass(code=gr.COMPLETE)
+        before = self.state()["hooks"]
+        self.gh.pages = {"o/bad": ([delivery(3, 30 * MINUTE)], [{"id": "broken", "note": SECRET}]),
+                         "o/good": ([delivery(4, 30 * MINUTE)],)}
+        summary = self.run_pass("send", code=gr.PARTIAL)
+        self.assertEqual((summary["repositories_read"], summary["repository_errors"]), (1, 1))
+        self.assertEqual(self.metric("repository_errors"), 1)
+        after = self.state()["hooks"]
+        self.assertEqual(after["7"], before["7"])
+        self.assertEqual(after["8"], NOW - 30 * MINUTE)
+        self.assertNotIn(guid(3), self.state()["guids"])
+        # Nothing is sent for the unread hook: a 2xx there would have been missed.
+        self.assertEqual(self.gh.posts, ["repos/o/good/hooks/8/deliveries/1002/attempts",
+                                         "repos/o/good/hooks/8/deliveries/1004/attempts"])
+
+    def test_http_errors_and_timeouts_are_repository_errors(self):
+        for status in (0, 404, 500, 502):
+            with self.subTest(status=status):
+                self.gh.repo("o/bad", hook=7)
+                self.gh.repo("o/good", hook=8)
+                self.gh.status = {"o/bad": status}
+                self.assertEqual(self.run_pass(code=gr.PARTIAL)["repository_errors"], 1)
+                self.assertIn(f"repository=o/bad error=hooks_http_{status}", self.err)
+
+    def test_the_hook_url_must_match_exactly_once(self):
+        self.gh.repo("o/two", [delivery(1, HOUR)], urls=(URL, URL))
+        self.gh.repo("o/none", [delivery(2, HOUR)], urls=(URL + "/", URL.upper()))
+        self.gh.repo("o/good", [delivery(3, HOUR)], urls=("https://other.example/x", URL))
+        self.run_pass(code=gr.PARTIAL)
+        self.assertIn("repository=o/two error=hook_ambiguous", self.err)
+        self.assertIn("repository=o/none error=hook_not_found", self.err)
+        self.assertEqual([gap["hook_id"] for gap in self.gaps()], [109])
+
+    def test_quota_floor_while_reading_stops_and_keeps_the_high_water(self):
+        for resource in ("webhook_deliveries", "another_name"):
+            with self.subTest(resource=resource):
+                self.gh.repo("o/a", [delivery(1, HOUR)], [delivery(2, 2 * HOUR)], hook=7)
+                self.gh.repo("o/b", [delivery(3, HOUR)], hook=8)
+                self.gh.calls.clear()
+                self.gh.resource = resource
+                self.gh.remaining = lambda: 101 - len(self.gh.calls)  # second reply says 99
+                summary = self.run_pass("send", code=gr.UNKNOWN)
+                self.assertIn("stopped_quota_floor", summary["reasons"])
+                self.assertEqual(len(self.gh.calls), 2)
+                self.assertEqual(self.state()["hooks"], {})
+                self.assertEqual(self.gh.posts, [])
+
+    def test_a_reply_without_quota_stops(self):
+        self.gh.repo("o/a", [delivery(1, HOUR)])
+        self.gh.remaining = None
+        self.assertIn("stopped_quota_unknown", self.run_pass(code=gr.UNKNOWN)["reasons"])
+        self.assertEqual(len(self.gh.calls), 1)
+
+    def test_403_and_429_stop_the_reading_pass(self):
+        for status in (403, 429):
+            with self.subTest(status=status):
+                self.gh.repo("o/a", [delivery(1, HOUR)], hook=7)
+                self.gh.repo("o/b", hook=8)
+                self.gh.repo("o/c", hook=9)
+                self.gh.status = {"o/b": status}
+                self.gh.calls.clear()
+                summary = self.run_pass("send", code=gr.PARTIAL)
+                self.assertEqual(summary["reasons"], [f"stopped_http_{status}"])
+                self.assertEqual(len(self.gh.calls), 3)  # o/a twice, o/b once, never o/c
+                self.assertEqual(self.gh.posts, [])
+
+
+class VerdictTests(Base):
+    def test_a_later_2xx_closes_the_guid(self):
+        self.gh.repo("o/a", [delivery(1, HOUR, 202, ident=9, redelivery=True), delivery(1, 2 * HOUR, 0),
+                             delivery(2, 2 * HOUR, 200)])
+        summary = self.run_pass("send", code=gr.COMPLETE)
+        self.assertEqual(self.result(1), "delivered")
+        self.assertEqual((summary["failed_attempts"], summary["open_gaps"]), (1, 0))
+        self.assertNotIn(guid(2), self.state()["guids"])
+        self.assertEqual((self.asked, self.gh.posts), ([], []))
+
+    def test_everything_outside_2xx_is_a_failure(self):
+        codes = (0, None, 199, 302, 409, 500, 503, 504)
+        self.gh.repo("o/a", [delivery(n, HOUR, code) for n, code in enumerate(codes)])
+        self.assertEqual(self.run_pass(code=gr.COMPLETE)["open_gaps"], len(codes))
+
+    def test_stored_although_cut_is_not_sent(self):
+        self.gh.repo("o/a", [delivery(1, HOUR, 0), delivery(2, HOUR)])
+        self.stored = {guid(1)}
+        self.run_pass("send", code=gr.COMPLETE)
+        self.assertEqual((self.result(1), self.result(2)), ("stored", "sent"))
+        self.assertEqual(self.gh.posts, ["repos/o/a/hooks/7/deliveries/1002/attempts"])
+
+    def test_an_attempt_younger_than_15_minutes_is_left_out_but_not_forgotten(self):
+        self.gh.repo("o/a", [delivery(1, 14 * MINUTE)])
+        summary = self.run_pass("send", code=gr.COMPLETE)
+        self.assertEqual((summary["open_gaps"], summary["results"]["waiting"]), (0, 1))
+        self.assertEqual((self.asked, self.gh.posts), ([], []))
+        self.now += 2 * MINUTE
+        self.gh.pages["o/a"] = ([],)  # even if GitHub no longer lists it
+        self.run_pass("send", code=gr.COMPLETE)
+        self.assertEqual(len(self.gh.posts), 1)
+
+    def test_a_failed_or_short_lookup_is_unknown_and_sends_nothing(self):
+        good = {"schema": gr.LOOKUP_SCHEMA, "asked": 2, "stored": {}, "pending": 0}
+        replies = [(255, json.dumps(good).encode()), (0, b""), (0, b"{"), (0, b"[]"), (-1, b"")]
+        replies += [(0, json.dumps({**good, **change}).encode()) for change in (
+            {"asked": 1}, {"asked": None}, {"schema": "other"}, {"pending": None}, {"pending": -1},
+            {"stored": [guid(1)]}, {"stored": {guid(9): "written"}}, {"stored": {guid(1): None}})]
+        for number, reply in enumerate(replies):
+            with self.subTest(reply=reply):
+                self.state_dir = self.root / f"state{number}"
+                self.gh.repo("o/a", [delivery(1, HOUR), delivery(2, HOUR)], hook=7)
+                self.lookup_reply = reply
+                summary = self.run_pass("send", code=gr.UNKNOWN)
+                self.assertEqual(summary["reasons"], ["lookup_unknown"])
+                self.assertEqual(self.result(1), "unknown")
+                self.assertEqual(self.gh.posts, [])
+        self.lookup_reply = None  # the open GUIDs were kept: a good lookup resolves them
+        self.gh.pages["o/a"] = ([],)
+        self.run_pass("send", code=gr.COMPLETE)
+        self.assertEqual(len(self.gh.posts), 2)
+
+    def test_lookups_are_split_and_one_failed_part_fails_all(self):
+        self.gh.repo("o/a", [delivery(n, HOUR) for n in range(5)])
+        self.run_pass("report", "--lookup-batch", "2", code=gr.COMPLETE)
+        self.assertEqual([len(part) for part in self.asked], [2, 2, 1])
+
+    def test_only_what_event_and_action_prove_is_ignored(self):
+        cases = {("ping", None): "ignored", ("workflow_run", "in_progress"): "ignored",
+                 ("pull_request", "enqueued"): "ignored", ("release", "created"): "ignored",
+                 ("check_run", "created"): "gap", ("workflow_run", "completed"): "gap",
+                 ("push", None): "gap", ("unheard_of", "x"): "gap", ("repository_dispatch", "Free text"): "gap"}
+        self.gh.repo("o/a", [delivery(n, HOUR, event=event, action=action)
+                             for n, (event, action) in enumerate(cases)])
+        self.run_pass(code=gr.COMPLETE)
+        for number, (case, expected) in enumerate(cases.items()):
+            with self.subTest(case=case):
+                self.assertEqual(self.result(number), expected)
+        self.assertNotIn("Free text", (self.root / "report.json").read_text())
+
+    def test_older_than_72_hours_is_expired_and_not_sent(self):
+        self.gh.repo("o/a", [delivery(1, 71 * HOUR)])
+        self.run_pass(code=gr.COMPLETE)
+        self.now += 2 * HOUR
+        self.run_pass("send", code=gr.COMPLETE)
+        self.assertEqual((self.result(1), self.gh.posts), ("expired", []))
+        self.assertEqual(self.metric("expired"), 1)
+        self.now += 5 * 24 * HOUR  # past 7 days: forgotten
+        self.run_pass("send", code=gr.COMPLETE)
+        self.assertEqual((self.state()["guids"], self.gh.posts), ({}, []))
+
+    def test_the_original_delivery_is_the_one_sent_again(self):
+        self.gh.repo("o/a", [delivery(1, HOUR, ident=99, redelivery=True), delivery(1, 2 * HOUR, ident=11),
+                             delivery(2, HOUR, ident=98, redelivery=True)])  # original not listed
+        self.run_pass("send", code=gr.COMPLETE)
+        self.assertEqual(self.gh.posts, ["repos/o/a/hooks/7/deliveries/11/attempts"])
+        self.assertEqual(self.result(2), "gap")
+
+
+class SendingTests(Base):
+    def test_25_per_pass_oldest_first_12_seconds_apart(self):
+        self.gh.repo("o/a", [delivery(n, HOUR + n * MINUTE) for n in range(30)])
+        summary = self.run_pass("send", code=gr.COMPLETE)
+        self.assertEqual([int(path.split("/")[-2]) - 1000 for path in self.gh.posts], list(range(29, 4, -1)))
+        self.assertEqual(self.sleeps, [12] * 24)
+        self.assertEqual((summary["posted"], summary["accepted"], summary["open_gaps"]), (25, 25, 30))
+        self.assertEqual(self.metric("sent"), 25)
+
+    def test_two_tries_over_several_passes_then_gave_up(self):
+        self.gh.repo("o/a", [delivery(1, HOUR)])
+        for answer in (202, 502, 202, 202):
+            self.gh.post_status = answer
+            self.run_pass("send", code=gr.COMPLETE)
+            self.run_pass("send", code=gr.COMPLETE)  # at once again: the last try has not settled
+            self.now += HOUR
+        self.assertEqual(len(self.gh.posts), 2)
+        self.assertEqual(self.result(1), "gave_up")
+        self.assertEqual(self.metric("gave_up"), 1)
+        self.stored = {guid(1)}  # proof that arrives late still closes it
+        self.run_pass("send", code=gr.COMPLETE)
+        self.assertEqual(self.result(1), "stored")
+
+    def test_an_unclear_answer_counts_as_a_try(self):
+        for answer in (0, 500, 409, 422):
+            with self.subTest(answer=answer):
+                self.state_dir = self.root / f"state{answer}"
+                self.gh.repo("o/a", [delivery(1, HOUR)], hook=7)
+                self.gh.post_status = answer
+                self.assertEqual(self.run_pass("send", code=gr.COMPLETE)["accepted"], 0)
+                self.assertEqual(self.state()["guids"][guid(1)]["tries"], 1)
+
+    def test_a_crash_between_intent_and_post_uses_a_try(self):
+        class Crash(BaseException):
+            pass
+
+        def crash(path):
+            self.assertEqual(self.state()["guids"][guid(1)]["tries"], len(self.gh.posts))  # durable first
+            raise Crash
+        self.gh.repo("o/a", [delivery(1, HOUR)])
+        self.gh.on_post = crash
+        for _ in range(2):
+            with self.assertRaises(Crash):
+                self.run_pass("send")
+            self.now += HOUR
+        self.run_pass("send", code=gr.COMPLETE)
+        self.assertEqual((len(self.gh.posts), self.result(1)), (2, "gave_up"))
+
+    def test_nothing_is_posted_when_the_intent_cannot_be_written(self):
+        self.gh.repo("o/a", [delivery(1, HOUR)])
+        self.run_pass(code=gr.COMPLETE)
+        normal = gr.State.save
+
+        def full_disk(state):
+            if any(entry["tries"] for entry in state.guids.values()):
+                raise OSError(28, SECRET)
+            normal(state)
+        with mock.patch.object(gr.State, "save", full_disk):
+            with contextlib.suppress(AssertionError):  # an internal error prints no summary line
+                self.run_pass("send")
+        self.assertEqual(self.gh.posts, [])
+        self.assertIn("internal error: OSError", self.err)
+        self.assertNotIn(SECRET, self.err)
+
+    def test_the_post_answer_is_no_proof_a_later_pass_is(self):
+        self.gh.repo("o/a", [delivery(1, HOUR), delivery(2, HOUR)])
+        summary = self.run_pass("send", code=gr.COMPLETE)
+        self.assertEqual((summary["results"]["sent"], summary["open_gaps"]), (2, 2))
+        self.now += HOUR
+        self.gh.pages["o/a"] = ([{**delivery(1, 0, 202, ident=50, redelivery=True)},
+                                 {**delivery(2, 0, 409, ident=51, redelivery=True)}],)
+        self.run_pass("send", code=gr.COMPLETE)
+        self.assertEqual((self.result(1), self.result(2)), ("delivered", "sent"))
+        self.assertEqual(len(self.gh.posts), 3)
+
+    def test_403_and_429_stop_sending_without_a_retry(self):
+        for status in (403, 429):
+            with self.subTest(status=status):
+                self.state_dir = self.root / f"state{status}"
+                self.gh.repo("o/a", [delivery(1, HOUR), delivery(2, 2 * HOUR)], hook=7)
+                self.gh.post_status = status
+                self.gh.calls.clear()
+                summary = self.run_pass("send", code=gr.PARTIAL)
+                self.assertEqual(summary["reasons"], [f"stopped_http_{status}"])
+                self.assertEqual(len(self.gh.posts), 1)
+
+    def test_quota_floor_stops_sending_before_a_try_is_used(self):
+        self.gh.repo("o/a", [delivery(1, HOUR), delivery(2, 2 * HOUR)])
+        self.gh.remaining = lambda: 102 - len(self.gh.calls)  # the first POST answers 99
+        summary = self.run_pass("send", code=gr.PARTIAL)
+        self.assertEqual(summary["reasons"], ["stopped_quota_floor"])
+        self.assertEqual(len(self.gh.posts), 1)
+        self.assertEqual([self.state()["guids"][guid(n)]["tries"] for n in (1, 2)], [0, 1])
+
+
+class GateTests(Base):
+    def blocked(self, code, reason):
+        self.state_dir = Path(tempfile.mkdtemp(dir=self.root)) / "state"
+        self.gh.repo("o/a", [delivery(1, HOUR)], hook=7)
+        summary = self.run_pass("send", code=code)
+        self.assertEqual(summary["reasons"], [reason])
+        self.assertEqual(self.gh.posts, [])
+        self.assertEqual(self.state()["guids"][guid(1)]["tries"], 0)
+        self.assertEqual(self.metric("last_success_timestamp_seconds"), 0)
+
+    def test_pending_must_be_below_the_limit(self):
+        self.pending = 100
+        self.blocked(gr.PARTIAL, "gate_pending")
+        self.pending = 99
+        self.run_pass("send", code=gr.COMPLETE)
+        self.assertEqual(len(self.gh.posts), 1)
+
+    def test_recent_receiver_trouble_closes_the_gate(self):
+        self.series["increase("] = [0, 1.02]
+        self.blocked(gr.PARTIAL, "gate_receiver")
+
+    def test_a_series_that_began_inside_the_window_closes_the_gate(self):
+        self.series[" unless "] = [1]  # increase() has no result for it
+        self.blocked(gr.PARTIAL, "gate_receiver")
+
+    def test_the_queries_name_every_trouble_verdict(self):
+        self.gh.repo("o/a", [delivery(1, HOUR)])
+        self.run_pass("send", code=gr.COMPLETE)
+        selector = ('camayoc_github_ingress_requests_total'
+                    '{verdict=~"deadline|busy|spool_full|spool_error|spool_uncertain"}')
+        self.assertEqual(self.queries, ["count(camayoc_github_ingress_requests_total)",
+                                        f"increase({selector}[5m])", f"{selector} unless {selector} offset 5m"])
+
+    def test_a_missing_verdict_is_zero_only_if_the_metric_exists(self):
+        self.series["count("] = []
+        self.blocked(gr.UNKNOWN, "receiver_metric_unknown")
+
+    def test_every_unreadable_gate_is_unknown(self):
+        def answer(**change):
+            return json.dumps({"status": "success", "data": {"resultType": "vector", "result": []}, **change}).encode()
+        broken = [OSError(SECRET), TimeoutError(), b"", b"not json", b"[]", answer(status="error"),
+                  answer(warnings=["partial"]), answer(data={"resultType": "matrix", "result": []}),
+                  answer(data={"resultType": "vector", "result": [{"value": [0, "NaN"]}]}),
+                  answer(data={"resultType": "vector", "result": [{"value": []}]})]
+        for kind in self.series:
+            for reply in broken:
+                with self.subTest(kind=kind, reply=reply):
+                    with mock.patch.dict(self.series, {kind: reply}):
+                        self.blocked(gr.UNKNOWN, "prometheus_unknown")
+
+
+class SafetyTests(Base):
+    def test_off_does_nothing_at_all(self):
+        def forbidden(*args, **kwargs):
+            self.fail("mode off must not act")
+        for argv in (["run"], ["run", "--state", str(self.state_dir), "--metrics-file", str(self.root / "m"),
+                               "--report-file", str(self.root / "r"), "--lookup-command", "x"]):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                code = gr.main(argv, run=forbidden, get=forbidden, clock=forbidden, sleep=forbidden)
+            self.assertEqual((code, json.loads(out.getvalue())), (0, {"mode": "off", "outcome": "off"}))
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_report_mode_cannot_post(self):
+        self.gh.repo("o/a", [delivery(n, HOUR) for n in range(3)])
+        self.run_pass("report", code=gr.COMPLETE)  # the fake fails the test at any call but GET
+        self.assertEqual({method for method, _ in self.gh.calls}, {"GET"})
+        self.assertEqual(self.queries, [])
+        reader = gr.GitHub(self.execute, 100, 60)
+        self.assertFalse(hasattr(reader, "redeliver"))
+        self.gh.calls.clear()
+        for method in ("POST", "PUT", "PATCH", "DELETE", "post"):
+            with self.assertRaises(PermissionError):
+                reader.request(method, "repos/o/a/hooks/7/deliveries/1/attempts")
+        with mock.patch.object(gr, "SendingGitHub", side_effect=AssertionError("built in report mode")):
+            self.run_pass("report", code=gr.COMPLETE)
+
+    def test_send_mode_posts_only_redelivery_requests(self):
+        sender = gr.SendingGitHub(self.execute, 100, 60)
+        for method, path in (("POST", "repos/o/a/hooks"), ("DELETE", "repos/o/a/hooks/7/deliveries/1/attempts"),
+                             ("POST", "repos/o/a/hooks/7/deliveries/1/attempts?x=1")):
+            with self.assertRaises(PermissionError):
+                sender.request(method, path)
+        self.assertEqual(self.gh.calls, [])
+
+    def test_a_second_process_changes_nothing(self):
+        self.gh.repo("o/a", [delivery(1, HOUR)])
+        self.run_pass(code=gr.COMPLETE)
+        before = {path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()}
+        self.gh.calls.clear()
+        with open(self.state_dir / "lock") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.assertEqual(self.run_pass("send", code=gr.REFUSED)["outcome"], "refused")
+        self.assertIn("another pass holds the lock", self.err)
+        self.assertEqual(self.gh.calls, [])
+        self.assertEqual({path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()}, before)
+
+    def test_a_corrupt_unknown_or_missing_state_is_refused(self):
+        self.gh.repo("o/a", [delivery(1, HOUR)])
+        self.run_pass("send", code=gr.COMPLETE)
+        path = self.state_dir / "state.json"
+        good, posts = self.state(), len(self.gh.posts)
+        entry = good["guids"][guid(1)]
+        bad = ["", "{", "[]", "{}", json.dumps({**good, "schema": "other/2"}), json.dumps({**good, "guids": []}),
+               json.dumps({**good, "hooks": {"7": "x"}}), json.dumps({**good, "guids": {"x": entry}})]
+        bad += [json.dumps({**good, "guids": {guid(1): {**entry, **change}}}) for change in (
+            {"tries": "1"}, {"tries": 0}, {"result": "new"}, {"repo": "../x"}, {"delivery": "1"}, {"extra": 1})]
+        self.gh.calls.clear()
+        self.now += HOUR
+        for text in bad:
+            with self.subTest(text=text[:60]):
+                path.write_text(text)
+                self.run_pass("send", code=gr.REFUSED)
+                self.assertEqual(path.read_text(), text)
+        path.unlink()
+        self.run_pass("send", code=gr.REFUSED)
+        self.assertFalse(path.exists())
+        self.assertEqual((self.gh.calls, posts), ([], 1))
+
+    def test_a_failed_pass_does_not_renew_the_success_time(self):
+        self.gh.repo("o/a", [delivery(1, HOUR)])
+        self.run_pass(code=gr.COMPLETE)
+        self.now += HOUR
+        self.lookup_reply = (1, b"")
+        self.run_pass(code=gr.UNKNOWN)
+        self.assertEqual(self.metric("last_success_timestamp_seconds"), NOW)
+        self.assertEqual(self.metric("open_gaps"), 1)
+        self.assertEqual(self.metric("oldest_open_gap_age_seconds"), 2 * HOUR)
+
+    def test_no_output_repeats_a_body_a_header_or_a_guid_out_of_place(self):
+        self.gh.repo("o/a", [delivery(1, HOUR)])
+        self.gh.repo("o/b")
+        self.gh.status = {"o/b": 500}
+        self.run_pass("send", code=gr.PARTIAL)
+        files = {path.name: path.read_text() for path in self.root.rglob("*") if path.is_file()}
+        for name, text in {**files, "stdout": self.out, "stderr": self.err}.items():
+            with self.subTest(name=name):
+                self.assertNotIn(SECRET, text)
+                self.assertNotIn(URL, text)
+                if name in ("stdout", "stderr", "m.prom"):
+                    self.assertNotIn(guid(1), text)
+        self.assertEqual(self.gaps(), [{
+            "guid": guid(1), "repo": "o/a", "hook_id": 7, "delivery_id": 1001, "event": "issues",
+            "action": "opened", "status": 503, "delivered_at": gr.iso(NOW - HOUR), "result": "sent"}])
+        self.assertIn('camayoc_github_redelivery_mode{mode="send"} 1', files["m.prom"])
+
+    def test_file_modes(self):
+        self.gh.repo("o/a", [delivery(1, HOUR)])
+        old = os.umask(0)
+        try:
+            self.run_pass(code=gr.COMPLETE)
+        finally:
+            os.umask(old)
+        for path, mode in ((self.state_dir / "state.json", 0o600), (self.root / "report.json", 0o600),
+                           (self.root / "m.prom", 0o644), (self.state_dir, 0o700)):
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), mode, path)
+        self.assertEqual([path for path in self.root.rglob("*.tmp")], [])
+
+    def test_missing_arguments_and_bad_input_files(self):
+        base = ["run", "--url", URL, "--repos", str(self.root / "repos"), "--state", str(self.state_dir)]
+        command = ["--lookup-command", "x"]
+        for argv in (["run", "--mode", "report"], [*base, "--mode", "report"], [*base, "--mode", "send", *command],
+                     [*base, "--mode", "report", "--keep-days", "3", *command],
+                     [*base, "--mode", "report", "--max-tries", "0", *command],
+                     [*base, "--mode", "report", "--prometheus", "http://u:p@metrics.example", *command]):
+            with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as caught:
+                    gr.main(argv)
+                self.assertEqual(caught.exception.code, 2)
+        for text in ("", "# none\n", "o/a\nO/A\n", "../a/b\n", "../a\n", "o/..\n", "o/a?x\n"):
+            (self.root / "repos").write_text(text)
+            with self.subTest(text=text), contextlib.redirect_stderr(io.StringIO()), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(gr.main([*base, "--mode", "report", *command]), gr.REFUSED)
+        self.assertFalse(self.state_dir.exists())
+
+
+class FileTests(unittest.TestCase):
+    def test_a_write_is_synced_before_and_after_the_replace(self):
+        steps, real = [], {name: getattr(os, name) for name in ("fsync", "replace")}
+
+        def step(name):
+            return lambda *args: (steps.append(name), real[name](*args))[1]
+        with tempfile.TemporaryDirectory() as root:
+            with mock.patch.object(gr.os, "fsync", step("fsync")), mock.patch.object(gr.os, "replace", step("replace")):
+                gr.atomic_write(Path(root) / "x", "data", 0o600)
+            self.assertEqual((Path(root) / "x").read_text(), "data")
+        self.assertEqual(steps, ["fsync", "replace", "fsync"])
+
+
+class LookupTests(unittest.TestCase):
+    """The receiver host's half, as its own process against a real spool."""
+
+    @classmethod
+    def setUpClass(cls):
+        temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temp.cleanup)
+        cls.root = Path(temp.name)
+        cls.path = cls.root / "spool #1.sqlite"
+        spool = gi.Spool(str(cls.path))
+        cls.addClassCleanup(spool.conn.close)
+        for number, state in ((1, "pending"), (2, "written"), (3, "hydrate"), (4, "quarantined")):
+            spool.add(guid(number), "issues", {"action": SECRET}, state=state)
+        spool.add(guid(5), "issues", {}, verified_webhook=True)
+        spool.conn.execute("DELETE FROM deliveries WHERE id=?", (guid(5),))
+        cls.spool = spool
+
+    def ask(self, text, path=None):
+        return subprocess.run([sys.executable, gr.__file__, "lookup", "--spool", str(path or self.path)],
+                              input=text.encode(), capture_output=True)
+
+    def test_states_pending_and_no_body(self):
+        before = self.spool.conn.execute("SELECT * FROM deliveries ORDER BY id").fetchall()
+        done = self.ask("".join(f"{guid(n)}\n" for n in range(1, 7)))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout), {
+            "schema": gr.LOOKUP_SCHEMA, "asked": 6, "pending": 2,
+            "stored": {guid(1): "pending", guid(2): "written", guid(3): "hydrate", guid(4): "quarantined",
+                       guid(5): "purged"}})
+        self.assertNotIn(SECRET.encode(), done.stdout + done.stderr)
+        self.assertEqual(self.spool.conn.execute("SELECT * FROM deliveries ORDER BY id").fetchall(), before)
+
+    def test_it_answers_while_the_receiver_writes(self):
+        self.spool.conn.execute("BEGIN IMMEDIATE")
+        self.addCleanup(self.spool.conn.execute, "ROLLBACK")
+        self.assertEqual(self.ask(guid(2) + "\n").returncode, 0)
+
+    def test_invalid_input_prints_no_json(self):
+        many = "".join(f"{guid(n)}\n" for n in range(gr.MAX_GUIDS + 1))
+        for text in ("x\n", f"{guid(1)}\n\n", f"{guid(1)}\n{guid(1)}\n", f"{guid(1)} {guid(2)}\n",
+                     "' OR 1=1 --\n", "\u00e9\n", many):
+            with self.subTest(text=text[:50]):
+                done = self.ask(text)
+                self.assertEqual((done.returncode, done.stdout), (gr.REFUSED, b""))
+        self.assertEqual(self.ask(many[:-len(guid(1)) - 1]).returncode, 0)
+
+    def test_an_unreadable_spool_prints_no_json_and_is_not_created(self):
+        garbage = self.root / "garbage"
+        garbage.write_bytes(b"not a database" * 100)
+        empty = self.root / "empty.sqlite"
+        with contextlib.closing(sqlite3.connect(empty)) as db:
+            db.execute("CREATE TABLE other (x)")
+        for path in (self.root / "missing", garbage, empty):
+            done = self.ask(guid(1) + "\n", path)
+            self.assertEqual((done.returncode, done.stdout), (gr.UNKNOWN, b""), path)
+        self.assertFalse((self.root / "missing").exists())
+
+    def test_both_halves_as_processes(self):
+        """The real command line: a `gh` program on PATH and the real lookup."""
+        (self.root / "bin").mkdir()
+        gh = self.root / "bin" / "gh"
+        gh.write_text(f"""#!{sys.executable}
+import json, sys, time
+assert sys.argv[1:5] == ["api", "-i", "-X", "GET"], sys.argv
+sys.stderr.write({SECRET!r})
+at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 3600))
+page = [dict(id=n, guid="00000000-0000-4000-8000-%012d" % n, delivered_at=at, redelivery=False,
+             status_code=503, event="issues", action="opened") for n in (2, 9)]
+body = [dict(id=7, config=dict(url={URL!r}))] if "deliveries" not in sys.argv[5] else page
+print("HTTP/2.0 200 OK\\r\\nX-Ratelimit-Remaining: 400\\r\\nX-Ratelimit-Resource: webhook_deliveries\\r\\n\\r")
+print(json.dumps(body))
+""")
+        gh.chmod(0o755)
+        (self.root / "repos").write_text("o/a\n")
+        done = subprocess.run(
+            [sys.executable, gr.__file__, "run", "--mode", "report", "--url", URL, "--repos", self.root / "repos",
+             "--state", self.root / "state", "--report-file", self.root / "report.json", "--lookup-command",
+             sys.executable, gr.__file__, "lookup", "--spool", self.path],
+            env={**os.environ, "PATH": f"{self.root / 'bin'}:{os.environ['PATH']}"}, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(json.loads(done.stdout)["results"]["stored"], 1)
+        self.assertEqual([gap["guid"] for gap in json.loads((self.root / "report.json").read_text())["gaps"]],
+                         [guid(9)])
+        self.assertEqual(done.stderr, "")
+
+
+if __name__ == "__main__":
+    unittest.main()
