@@ -8,3 +8,5 @@ Executable checks live in the brief interface and recipe tests.
 3. Does a changed recipe, ambiguous lookup or mismatched receipt refuse before
    execution or evidence reuse?
 4. Can a graph command carry its stored query or shaped write without a shell?
+5. Which reaction and event caused an asserted or rejected call, or was the
+   call made directly?

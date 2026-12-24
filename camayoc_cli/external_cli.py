@@ -19,12 +19,26 @@ from .recipes import Q
 
 RDF = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type'
 XSD = 'http://www.w3.org/2001/XMLSchema#dateTime'
+# Attribution supplied by an event-driven caller, never authority or payload.
+CALLER_REACTION = 'https://w3id.org/intigraph/camayoc/core/ns#callerReaction'
+CALLER_EVENT = Q + 'eventId'
+CALLER_TOKEN = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/#@?&=+,~%-]{0,255}')
 
 
 class Refused(ValueError):
     def __init__(self, message, reason='validation'):
         super().__init__(message)
         self.reason = reason
+
+
+def check_caller(caller):
+    """Return a caller's complete (reaction label, event ID) pair, or None for a direct call."""
+    if caller is None:
+        return None
+    if (not isinstance(caller, (tuple, list)) or len(caller) != 2
+            or not all(isinstance(v, str) and CALLER_TOKEN.fullmatch(v) for v in caller)):
+        raise Refused('invalid caller context')
+    return tuple(caller)
 
 
 def check_config(config, allowed_url_keys):
@@ -56,7 +70,7 @@ def argv(template, values):
     return result
 
 
-def receipt(path, declaration, hashes, arguments, started, outcome, reason=None, evidence=None, namespace=None):
+def receipt(path, declaration, hashes, arguments, started, outcome, reason=None, evidence=None, namespace=None, caller=None):
     """Arguments remain digested; only declared structured evidence is retained."""
     call = 'urn:uuid:' + str(uuid.uuid4())
     rec = 'urn:uuid:' + str(uuid.uuid4())
@@ -83,6 +97,10 @@ def receipt(path, declaration, hashes, arguments, started, outcome, reason=None,
         triples.append((rec, Q+'programSha256', json.dumps(sha)))
     for key, value in (evidence or {}).items():
         triples.append((rec, namespace+key, json.dumps(value)))
+    if caller:
+        # On the Receipt: the CommandCall envelope is closed.
+        triples.append((rec, CALLER_REACTION, json.dumps(caller[0])))
+        triples.append((rec, CALLER_EVENT, json.dumps(caller[1])))
     if reason:
         triples.append((rec, Q+'callRejectionReason', json.dumps(reason)))
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -136,13 +154,18 @@ def previous_evidence(path, command, arguments, namespace, hashes):
     return None
 
 
-def call(declaration, command, arguments, config_path):
+def call(declaration, command, arguments, config_path, caller=None):
     started = datetime.now(timezone.utc).isoformat()
     # Even missing/broken config gets a local rejected receipt.
     receipt_path = config_path.parent / (declaration['name'] + '.receipts.nt')
     evidence = {}
     hashes = []
     reason, lines, code = None, [], 0
+    context, context_error = None, None
+    try:
+        context = check_caller(caller)
+    except Refused as exc:
+        context_error = exc
     try:
         from .interfaces import tomllib
         if tomllib is None:
@@ -156,6 +179,9 @@ def call(declaration, command, arguments, config_path):
             if not configured_path.is_absolute():
                 raise Refused('receipts must be an absolute local path')
             receipt_path = configured_path
+        # Refused only once the receipt sink is known, so the refusal lands there.
+        if context_error:
+            raise context_error
         if 'commands' in cfg:
             raise Refused('replace local recipes with program bindings')
         kind, body = recipes.resolve(command)
@@ -204,7 +230,7 @@ def call(declaration, command, arguments, config_path):
         lines = ['REFUSED: '+(str(exc) if isinstance(exc, Refused) else 'host-local recipe unavailable or failed')]
         code = 2
     try:
-        receipt(receipt_path, command, hashes, arguments, started, 'rejected' if code else 'asserted', reason, evidence if not code else None, declaration.get('namespace'))
+        receipt(receipt_path, command, hashes, arguments, started, 'rejected' if code else 'asserted', reason, evidence if not code else None, declaration.get('namespace'), context)
     except (OSError, ValueError):
         return Outcome(2, ['REFUSED: local receipt could not be recorded; external outcome may be uncertain'])
     return Outcome(code, lines)

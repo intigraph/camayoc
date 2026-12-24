@@ -12,12 +12,14 @@ from unittest.mock import patch
 
 from scripts import interface_tools
 from pyshacl import validate
-from rdflib import Dataset, Graph, Namespace, Literal
+from rdflib import Dataset, Graph, Namespace, Literal, URIRef
 from camayoc_cli import cli, external_cli, interfaces, mcp
 
 ROOT = Path(__file__).resolve().parents[1]
 Q = Namespace(external_cli.Q)
 B = Namespace('urn:local:brief#')
+C = Namespace('https://w3id.org/intigraph/camayoc/core/ns#')
+CALLER = ('rikuy-release-pin', 'resolved-0f3c:intigraph/rikuy#7')
 
 
 class BriefTests(unittest.TestCase):
@@ -196,3 +198,102 @@ class BriefTests(unittest.TestCase):
         with patch.object(external_cli.subprocess, 'run') as run:
             self.assertEqual(2, interfaces.call('brief.rikuy-pin', self.args).code)
             run.assert_not_called()
+
+    def cy(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.main(['brief', *argv])
+        return code, out.getvalue(), err.getvalue()
+
+    def contexts(self, graph):
+        """(outcome, reaction, event) per receipt reached from the declared command."""
+        rows = []
+        for call in graph.subjects(Q.callsCommand, URIRef('urn:camayoc:command:brief.rikuy-pin')):
+            rec = graph.value(predicate=Q.receiptFor, object=call)
+            rows.append(tuple(None if v is None else str(v) for v in (
+                graph.value(rec, Q.callOutcome), graph.value(rec, C.callerReaction), graph.value(rec, Q.eventId))))
+        return sorted(rows, key=str)
+
+    def test_caller_context_on_asserted_noop_and_rejected_receipts(self):
+        flags = ('--caller-reaction', CALLER[0], '--caller-event', CALLER[1])
+        self.assertEqual(0, self.cy(*flags, 'rikuy-pin', self.args['tag'])[0])
+        self.assertEqual(0, self.cy(*flags, 'rikuy-pin', self.args['tag'])[0])
+        self.assertEqual(2, self.cy(*flags, 'rikuy-pin', 'bad-tag')[0])
+        self.configure('not JSON')
+        self.assertEqual(2, self.cy(*flags, 'rikuy-pin', 'rikuy-v2.0.0')[0])
+        self.config.unlink()
+        self.assertEqual(2, self.cy(*flags, 'rikuy-pin', self.args['tag'])[0])
+        self.assertEqual([('asserted', *CALLER)] * 2 + [('rejected', *CALLER)] * 3, self.contexts(self.graph()))
+
+    def test_direct_calls_carry_no_caller_context(self):
+        self.assertEqual(0, self.cy('rikuy-pin', self.args['tag'])[0])
+        self.assertEqual(2, self.cy('rikuy-pin', 'bad-tag')[0])
+        self.assertEqual(0, mcp.call('brief_rikuy_pin', self.args).code)
+        self.assertEqual([('asserted', None, None)] * 2 + [('rejected', None, None)], self.contexts(self.graph()))
+
+    def test_invalid_caller_context_never_runs_or_is_stored(self):
+        good = CALLER[0]
+        bad = [(good, None), (None, good), ('', good), (good, ''), (good, 'a b'), (good, 'x\n'), (good, 'x" .\n<urn:x>'),
+               (good, '-x'), (good, '{tag}'), (good, 'caf\u00e9'), (good, '\U0001f600'), (good, 'x' * 257),
+               (good, 1), (good, [good]), (good,), (good, good, good), good, {}, ()]
+        with patch.object(external_cli.subprocess, 'run') as run:
+            for caller in bad:
+                with self.subTest(caller=caller):
+                    self.receipts.unlink(missing_ok=True)
+                    self.lookup.reset_mock()
+                    result = interfaces.call('brief.rikuy-pin', self.args, caller)
+                    self.assertEqual((2, ['REFUSED: invalid caller context']), (result.code, result.lines))
+                    self.lookup.assert_not_called()
+                    graph = self.graph()
+                    self.assertEqual([('rejected', None, None)], self.contexts(graph))
+                    self.assertEqual([Literal('validation')], list(graph.objects(None, Q.callRejectionReason)))
+            run.assert_not_called()
+        for flags in (('--caller-reaction', good), ('--caller-event', good), ('--caller-reaction', good, '--caller-event=')):
+            with self.subTest(flags=flags):
+                code, _, err = self.cy(*flags, 'rikuy-pin', self.args['tag'])
+                self.assertEqual((2, 'REFUSED: invalid caller context\n'), (code, err))
+        self.assertFalse(self.counter.exists())
+        accepted = interfaces.call('brief.rikuy-pin', self.args, ('r' * 256, 'e' * 256))
+        self.assertEqual(0, accepted.code, accepted.lines)
+        self.graph()
+
+    def test_caller_context_changes_nothing_but_the_receipt(self):
+        seen = []
+        real = external_cli.subprocess.run
+
+        def run(vector, **kwargs):
+            seen.append((vector, kwargs['env']))
+            return real(vector, **kwargs)
+
+        observed = []
+        with patch.object(external_cli.subprocess, 'run', side_effect=run), \
+                patch('camayoc_cli.grant.observe', side_effect=lambda *a: observed.append(a) or a[1]):
+            receipts, outputs = [], []
+            for caller in (None, CALLER):
+                self.receipts.unlink(missing_ok=True)
+                outcome = interfaces.call('brief.rikuy-pin', self.args, caller)
+                outputs.append((outcome.code, outcome.lines, outcome.data))
+                self.assertEqual(0o600, self.receipts.stat().st_mode & 0o777)
+                receipts.append(sorted((str(p), str(o)) for _, p, o in Graph().parse(self.receipts, format='nt')
+                                       if p not in (Q.receiptFor, Q.assertedAt, Q.receivedAt)))
+        self.assertEqual(outputs[0], outputs[1])
+        self.assertEqual(seen[0], seen[1])
+        self.assertEqual([('brief.rikuy-pin', self.args)] * 2, observed)
+        extra = [(str(C.callerReaction), CALLER[0]), (str(Q.eventId), CALLER[1])]
+        self.assertEqual(receipts[1], sorted(receipts[0] + extra))
+
+    def test_evidence_reuse_ignores_the_event(self):
+        for event in ('event-1', 'event-2'):
+            result = interfaces.call('brief.rikuy-pin', self.args, (CALLER[0], event))
+            self.assertEqual(event == 'event-2', json.loads(result.lines[0])['noOp'])
+        self.assertEqual(1, len(self.counter.read_text().split()))
+        self.assertEqual([('asserted', CALLER[0], 'event-1'), ('asserted', CALLER[0], 'event-2')],
+                         self.contexts(self.graph()))
+
+    def test_shape_refuses_half_a_pair(self):
+        for predicate in (C.callerReaction, Q.eventId):
+            self.receipts.unlink(missing_ok=True)
+            interfaces.call('brief.rikuy-pin', self.args, CALLER)
+            graph = self.graph()
+            graph.remove((None, predicate, None))
+            self.assertFalse(validate(graph, shacl_graph=self.shapes())[0])

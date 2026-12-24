@@ -151,5 +151,50 @@ bindings or unavailable recipes can therefore produce rejected receipts
 without program evidence. Verify receipts alongside the corresponding
 command bundle. Host paths, secrets and receipt files stay local.
 
+## Caller context
+
+An event-driven caller can name the firing that caused a call. Both options go
+between the interface and the verb, so they never mix with command parameters:
+
+```bash
+cy brief --caller-reaction rikuy-release-pin --caller-event EVENT_ID \
+  rikuy-pin rikuy-v1.2.3
+```
+
+| Option | Value | Recorded on the Receipt as |
+| --- | --- | --- |
+| `--caller-reaction` | Reaction label | `https://w3id.org/intigraph/camayoc/core/ns#callerReaction` |
+| `--caller-event` | Stable event ID of the firing | `https://scbrown.github.io/quechua/ns#eventId` |
+
+The Receipt already names its CommandCall, and the call names the command, so
+one receipt links reaction, firing and command. The reaction label and event ID
+together identify the firing. `eventId` is the existing term for a producer
+event identity. `callerReaction` is new, and its namespace document does not
+publish it yet. Both sit on the Receipt because the CommandCall shape is closed.
+
+- **Pairing.** Supply both options or neither. Each value is 1 to 256
+  characters: an ASCII letter or digit, then letters, digits or
+  `._:/#@?&=+,~%-`. Half a pair or an invalid value is refused with exit 2 and
+  `REFUSED: invalid caller context` before any lookup or program runs. The
+  rejected Receipt has reason `validation` and never stores the refused value.
+- **Outcomes.** Asserted, no-op and rejected Receipts all carry a valid pair.
+  A usage error from argument parsing still writes no Receipt.
+- **Attribution only.** The pair is the caller's unverified statement. It is
+  not a warrant, and it is absent from the grant observation, argument digest,
+  recipe arguments, program environment and command output.
+- **No event deduplication here.** A replay under another event reuses evidence
+  by command and arguments as before, and its new Receipt names the new event.
+  One delivery per reaction and event stays the caller's responsibility.
+- **Scope.** Commands that run via `external-cli` or `quipu` accept it.
+  Local-graph commands write no Receipt and refuse it. MCP tools do not offer
+  it. No environment variable sets it.
+
+Direct calls need no change, and their Receipts carry neither property. Older
+`cy` versions reject the options as a usage error, also with exit 2. A caller
+must therefore confirm that `cy <interface> --help` lists `--caller-reaction`
+before passing them, and call without them otherwise. To roll back, stop the
+caller from passing the options, then install the earlier version. It reads
+Receipts that carry the pair.
+
 The shipped example is `interfaces/brief.toml`. For personal domains see
 [the public scope review](../public-scope-review.md).

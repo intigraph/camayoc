@@ -195,11 +195,11 @@ class SuiteTotalTests(unittest.TestCase):
         # Finished workflow-run metadata adds one expressible, unwritten query.
         # Branch identity and label membership add two profile and query gaps.
         # Agent memory adds seven questions, all answered by generated queries.
-        self.assertEqual(155, figures["total"])
+        self.assertEqual(156, figures["total"])
         self.assertEqual(55, figures["covered"])
         # Brief adds four offline command questions, without installed receipt queries.
-        # Recipes add four offline questions without installed queries.
-        self.assertEqual(50, figures["unwritten"])
+        # Recipes add five offline questions without installed queries.
+        self.assertEqual(51, figures["unwritten"])
         self.assertEqual(50, figures["gaps"])
 
     def test_the_three_states_account_for_every_question(self):
