@@ -101,7 +101,6 @@ REJECT_BURST = 30  # rejected requests allowed back to back ...
 REJECT_RATE = 1.0  # ... then this many per second; beyond that, 429 before reading
 _EVENT = re.compile(r"[a-z_]{1,64}")
 _DELIVERY = re.compile(r"[0-9A-Fa-f-]{8,64}")
-_GUID = re.compile(r"[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")  # whole, never cut short
 API = "https://api.github.com"
 ZERO_SHA = "0" * 40
 OPEN_PAGE = 100  # one page of open PRs per repo per cycle; a full page is treated as truncated
@@ -111,6 +110,7 @@ _NODE = re.compile(r"^[A-Za-z0-9_-]+$")
 _REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _FENCE = re.compile(r"```.*?```|`[^`\n]*`", re.S)
 _MENTION = re.compile(r"(?<![A-Za-z0-9_`/.@-])@([A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38})(?![A-Za-z0-9_/-])")
+_GUID = re.compile(r"[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")  # whole, never cut short
 _REVIEW_STATES = {"approved", "changes_requested", "commented", "dismissed"}
 _STATUSES = {"queued", "in_progress", "completed", "requested", "waiting", "pending"}
 #: Deliveries acknowledged without a write (aegis-n0wc): a second non-terminal
