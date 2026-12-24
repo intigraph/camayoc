@@ -12,6 +12,7 @@ A delivery is a gap only when no attempt was answered 2xx, its newest attempt
 has settled, the event is not one the receiver ignores, and its GUID is not in
 the receiver's spool. A 409 is not a gap but a `replay`: the receiver had the same
 body before. Whatever cannot be read is UNKNOWN, and nothing is sent.
+Sending starts with one probe; the rest follows only when something arrived.
 
 Only delivery metadata is read. The single-delivery endpoint, which returns the
 body, is never called. `gh` holds the credential; nothing here reads it, and the
@@ -20,7 +21,7 @@ error output of `gh` and of the lookup command is discarded, not repeated.
 Exit codes: 0 complete (or mode off), 1 internal error, 2 usage, 3 refused
 (lock taken, state or input file not usable), 4 unknown (the spool or a gate
 could not be read, or no repository could), 5 partial (a repository failed, the
-pass was stopped, or a gate is closed).
+pass was stopped, a gate is closed, or the probe did not arrive).
 """
 
 from __future__ import annotations
@@ -58,6 +59,10 @@ REPLAY = 409  # the receiver had this GUID, or the same body under another GUID
 
 REQUESTS = "camayoc_github_ingress_requests_total"
 TROUBLE = REQUESTS + '{verdict=~"deadline|busy|spool_full|spool_error|spool_uncertain"}'
+ACCEPTED = REQUESTS + '{verdict="accepted"}'
+LAST_ACCEPTED = "camayoc_github_ingress_last_accepted_timestamp_seconds"
+MAX_CLOCK_AHEAD = 60  # seconds the receiver's clock may be ahead of ours
+PROBE_POLL, PROBE_CALL = 5, 10  # seconds between two looks for the probe, and for one question
 
 _GUID = re.compile(r"[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}")
 _REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}/(?!\.\.?$)[A-Za-z0-9_.-]{1,100}")  # no path steps
@@ -366,7 +371,9 @@ class State:
         data = self.data
         if not isinstance(data, dict) or data.get("schema") != STATE_SCHEMA:
             raise Refused("state file has an unknown version")
-        if (set(data) != {"schema", "last_success", "hooks", "guids"} or not is_time(data["last_success"])
+        # send_not_before is there only while a silence is waited out.
+        if (set(data) - {"send_not_before"} != {"schema", "last_success", "hooks", "guids"}
+                or not is_time(data["last_success"]) or not is_time(data.get("send_not_before", 0))
                 or not isinstance(data["hooks"], dict) or not isinstance(data["guids"], dict)
                 or not all(key.isdigit() and is_time(high) for key, high in data["hooks"].items())
                 or not all(valid_entry(guid, entry) for guid, entry in data["guids"].items())):
@@ -432,28 +439,59 @@ def ask_spool(run, command: list[str], guids: list[str], batch: int, timeout: fl
     return stored, pending
 
 
-def prometheus(get, base: str, query: str, timeout: float) -> list[float]:
+def prometheus_rows(get, base: str, query: str, timeout: float) -> list[tuple[dict, float]]:
     try:
         raw = get(base.rstrip("/") + "/api/v1/query?" + urllib.parse.urlencode({"query": query}), timeout)
         answer = json.loads(raw)
         if answer["status"] != "success" or answer.get("warnings") or answer["data"]["resultType"] != "vector":
             raise ValueError
-        values = [float(row["value"][1]) for row in answer["data"]["result"]]
+        rows = [(dict(row["metric"]), float(row["value"][1])) for row in answer["data"]["result"]]
     except Exception:  # noqa: BLE001 - any failure to read a gate has one meaning
         raise Unreadable("prometheus") from None
-    if any(not math.isfinite(value) or value < 0 for value in values):
+    if any(not math.isfinite(value) or value < 0 for _, value in rows):
         raise Unreadable("prometheus")
-    return values
+    return rows
 
 
-def closed_gate(get, args, pending: int) -> str | None:
+def prometheus(get, base: str, query: str, timeout: float) -> list[float]:
+    return [value for _, value in prometheus_rows(get, base, query, timeout)]
+
+
+def last_accepted(get, args, now: float, timeout: float) -> float:
+    """When the one receiver last accepted a delivery, or its start if none since."""
+    rows = prometheus_rows(get, args.prometheus, LAST_ACCEPTED, timeout)
+    receivers = {labels.get("instance", number) for number, (labels, _) in enumerate(rows)}
+    newest = max((value for _, value in rows), default=0)
+    if len(receivers) != 1 or newest > now + MAX_CLOCK_AHEAD:
+        raise Unreadable("last_accepted")
+    return newest
+
+
+def hold_sending(state: State, args, now: float) -> None:
+    """Nothing reaches the receiver: later passes wait too, also one started by hand."""
+    state.data["send_not_before"] = now + args.silence_wait_minutes * 60
+
+
+def closed_gate(get, args, state: State, pending: int, now: float, counts: dict) -> str | None:
     """The gate that forbids sending, or None. Raises Unreadable."""
+    if "send_not_before" in state.data:
+        return "wait_after_silence"
     if pending >= args.max_pending:
         return "gate_pending"
     window = f"{args.verdict_window_minutes}m"
     # No series for a verdict means zero only when the metric itself is there.
     if not any(prometheus(get, args.prometheus, f"count({REQUESTS})", args.timeout)):
         raise Unreadable("receiver_metric")
+    # A receiver that nothing reaches counts no trouble. Its silence is the sign.
+    age = max(0, now - last_accepted(get, args, now, args.timeout))
+    counts["seconds_since_accepted"] = int(age)
+    silence = f"{args.max_silence_minutes}m"
+    # After a restart that time is the start time, so ask for an accepted one too.
+    accepted = [value for query in (f"increase({ACCEPTED}[{silence}])", f"{ACCEPTED} unless {ACCEPTED} offset {silence}")
+                for value in prometheus(get, args.prometheus, query, args.timeout)]
+    if age > args.max_silence_minutes * 60 or not any(accepted):
+        hold_sending(state, args, now)
+        return "gate_silent"
     # increase() sees nothing in a series that began inside the window, which is
     # how the first cut after a receiver restart looks. The second query does.
     for query in (f"increase({TROUBLE}[{window}])", f"{TROUBLE} unless {TROUBLE} offset {window}"):
@@ -520,18 +558,62 @@ def send_order(item: tuple[str, dict]) -> tuple:
     return (entry["event"], entry["action"]) != ("pull_request", "closed"), entry["first_at"], guid
 
 
-def send(github: SendingGitHub, state: State, guids: list[str], args, clock, sleep, counts: dict) -> None:
-    for number, guid in enumerate(guids):
-        github.guard()  # before the intent: a stop must not use up a try
-        if number:
+def request_again(github: SendingGitHub, state: State, guid: str, clock, counts: dict) -> None:
+    entry = state.guids[guid]
+    entry.update(result="sent", tries=entry["tries"] + 1, tried_at=clock())
+    state.save()  # durable first: after a crash the try still counts
+    counts["posted"] += 1
+    # The answer proves nothing. A later pass looks for a 2xx or a spool row.
+    status = github.redeliver(entry)
+    counts["accepted"] += 200 <= status < 300
+
+
+def probe_arrived(run, get, args, guid: str, sent_at: float, clock, sleep) -> bool:
+    """Wait until the probe is in the spool, or the receiver accepted anything after it."""
+    deadline = clock() + args.probe_wait
+
+    def limit() -> float:
+        return min(args.timeout, PROBE_CALL, max(0.1, deadline - clock()))
+
+    for _ in range(args.probe_wait // PROBE_POLL):  # ends also if the clock is set back
+        if deadline - clock() <= PROBE_POLL:
+            break
+        sleep(PROBE_POLL)
+        try:  # the receiver rounds this time to a full second
+            if last_accepted(get, args, clock(), limit()) > sent_at + 1:
+                return True
+        except Unreadable:
+            pass
+        try:
+            if ask_spool(run, args.lookup_command, [guid], 1, limit())[0]:
+                return True
+        except Unreadable:
+            pass
+    return False
+
+
+def send(github: SendingGitHub, state: State, guids: list[str], args, run, get, clock, sleep,
+         counts: dict) -> str | None:
+    """Send one probe, then the rest if it arrived. Return the reason to stop, or None."""
+    # Fewest tries first: a delivery that was the probe in one silence is not the
+    # probe again in the next one while there is another.
+    probe = min(guids, key=lambda guid: state.guids[guid]["tries"])
+    github.guard()  # before the intent: a stop must not use up a try
+    hold_sending(state, args, clock())  # saved with the intent: a crash while waiting holds too
+    try:
+        request_again(github, state, probe, clock, counts)
+    except Stop:  # GitHub refused; that says nothing about the receiver
+        del state.data["send_not_before"]
+        raise
+    if not probe_arrived(run, get, args, probe, state.guids[probe]["tried_at"], clock, sleep):
+        return "probe_not_arrived"
+    del state.data["send_not_before"]
+    for guid in guids:
+        if guid != probe:
+            github.guard()
             sleep(args.send_spacing)
-        entry = state.guids[guid]
-        entry.update(result="sent", tries=entry["tries"] + 1, tried_at=clock())
-        state.save()  # durable first: after a crash the try still counts
-        counts["posted"] += 1
-        # The answer proves nothing. A later pass looks for a 2xx or a spool row.
-        status = github.redeliver(entry)
-        counts["accepted"] += 200 <= status < 300
+            request_again(github, state, guid, clock, counts)
+    return None
 
 
 def one_pass(args, state: State, repos: list[str], run, get, clock, sleep) -> tuple[dict, dict, float]:
@@ -539,8 +621,11 @@ def one_pass(args, state: State, repos: list[str], run, get, clock, sleep) -> tu
     guids, hooks = state.guids, state.data["hooks"]
     kind = SendingGitHub if args.mode == "send" else GitHub
     github = kind(run, args.quota_floor, args.timeout)
-    counts = {"posted": 0, "accepted": 0}
+    counts = {"posted": 0, "accepted": 0, "seconds_since_accepted": None}
     errors, read, failed, stopped, unknown, reasons = {}, set(), 0, None, False, []
+    newest_attempt = None
+    if state.data.get("send_not_before", 0) <= now:
+        state.data.pop("send_not_before", None)
 
     for repo in repos:
         try:
@@ -558,7 +643,9 @@ def one_pass(args, state: State, repos: list[str], run, get, clock, sleep) -> tu
         # All pages are here. Only now may the high-water time move.
         failed += merge(guids, repo, hook, attempts, since)
         if attempts:
-            hooks[str(hook)] = max(high or 0, max(item["at"] for item in attempts))
+            newest = max(item["at"] for item in attempts)
+            hooks[str(hook)] = max(high or 0, newest)
+            newest_attempt = max(newest_attempt or 0, newest)
         read.add((repo, hook))
     if not read:
         unknown = True
@@ -581,11 +668,10 @@ def one_pass(args, state: State, repos: list[str], run, get, clock, sleep) -> tu
                and settled(entry, now, args)][:args.max_sends]
         if due:
             try:
-                gate = closed_gate(get, args, pending)
-                if gate:
-                    reasons.append(gate)
-                else:
-                    send(github, state, due, args, clock, sleep, counts)
+                reason = (closed_gate(get, args, state, pending, clock(), counts)
+                          or send(github, state, due, args, run, get, clock, sleep, counts))
+                if reason:
+                    reasons.append(reason)
             except Unreadable as exc:
                 unknown = True
                 reasons.append(f"{exc}_unknown")
@@ -604,7 +690,8 @@ def one_pass(args, state: State, repos: list[str], run, get, clock, sleep) -> tu
             "mode": args.mode, "repositories": len(repos), "repositories_read": len(read),
             "repository_errors": len(errors), "failed_attempts": failed, "results": results,
             "open_gaps": sum(results[name] for name in OPEN_GAPS),
-            "oldest_gap_seconds": int(max(0, now - oldest)), **counts}, errors, now
+            "oldest_gap_seconds": int(max(0, now - oldest)), "newest_attempt": newest_attempt,
+            **counts}, errors, now
 
 
 def report(summary: dict, errors: dict, guids: dict, now: float) -> str:
@@ -615,6 +702,7 @@ def report(summary: dict, errors: dict, guids: dict, now: float) -> str:
               if entry["result"] in ("gap", "sent", "replay", "gave_up", "expired", "unknown")]
     return json.dumps({"schema": REPORT_SCHEMA, "at": iso(now), "mode": summary["mode"],
                        "outcome": summary["outcome"], "reasons": summary["reasons"],
+                       "seconds_since_accepted": summary["seconds_since_accepted"],
                        "repository_errors": errors, "gaps": listed}, indent=1, sort_keys=True) + "\n"
 
 
@@ -632,10 +720,19 @@ def metrics(summary: dict, last_success: float) -> str:
             ("gave_up", "Tracked deliveries still missing after the last allowed try.", results["gave_up"]),
             ("expired", "Tracked deliveries too old for GitHub to send again.", results["expired"]),
             ("repository_errors", "Repositories the last pass could not read.", summary["repository_errors"]),
-            ("last_success_timestamp_seconds", "Last complete pass, 0 if there was none.", f"{last_success:.0f}")):
-        lines += [f"# HELP {prefix}{name} {text}", f"# TYPE {prefix}{name} gauge", f"{prefix}{name} {value}"]
+            ("newest_attempt_timestamp_seconds", "Newest delivery attempt GitHub listed to the last pass, any status.",
+             summary["newest_attempt"]),
+            ("seconds_since_accepted", "Age of the receiver's last accepted delivery when the last pass read it.",
+             summary["seconds_since_accepted"]),
+            ("last_success_timestamp_seconds", "Last complete pass, 0 if there was none.", last_success)):
+        if value is None:  # not read: no number is better than a wrong one
+            continue
+        lines += [f"# HELP {prefix}{name} {text}", f"# TYPE {prefix}{name} gauge", f"{prefix}{name} {int(value)}"]
     lines += [f"# HELP {prefix}mode 1 for the mode of the last pass.", f"# TYPE {prefix}mode gauge"]
     lines += [f'{prefix}mode{{mode="{mode}"}} {int(mode == summary["mode"])}' for mode in ("report", "send")]
+    if summary["reasons"]:
+        lines += [f"# HELP {prefix}reason Why the last pass was not complete.", f"# TYPE {prefix}reason gauge"]
+        lines += [f'{prefix}reason{{reason="{reason}"}} 1' for reason in summary["reasons"]]
     return "\n".join(lines) + "\n"
 
 
@@ -682,6 +779,9 @@ def parser() -> argparse.ArgumentParser:
             ("--max-tries", 1, 2, "redelivery requests per GUID over all passes"),
             ("--quota-floor", 0, 100, "stop below this remaining GitHub quota"),
             ("--verdict-window-minutes", 1, 5, "how long the receiver must have been healthy"),
+            ("--max-silence-minutes", 1, 10, "send only if the receiver accepted a delivery this recently"),
+            ("--probe-wait", 10, 60, "seconds to wait for the first request of a pass to arrive"),
+            ("--silence-wait-minutes", 1, 20, "send nothing for this long after a silence"),
             ("--keep-days", 1, 7, "forget deliveries older than this"),
             ("--timeout", 1, 60, "seconds for one command or HTTP request")):
         run.add_argument(flag, type=whole(low), default=default, metavar="N", help=f"{text} (default {default})")

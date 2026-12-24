@@ -106,7 +106,9 @@ class Base(unittest.TestCase):
         self.stored, self.pending = {}, 0
         self.asked, self.lookup_reply = [], None
         self.sleeps = []
-        self.series = {"count(": [6], "increase(": [], " unless ": []}
+        # A healthy receiver with traffic: it accepted something this second.
+        self.series = {"count(": [6], "increase(": [], " unless ": [], "last_accepted": lambda: [self.now],
+                       "accepted increase(": [3], "accepted unless ": []}
         self.queries = []
 
     # --- fakes
@@ -125,14 +127,22 @@ class Base(unittest.TestCase):
         self.assertTrue(url.startswith("http://metrics.example/api/v1/query?query="), url)
         query = urllib.parse.parse_qs(url.partition("?")[2])["query"][0]
         self.queries.append(query)
-        kind = next(kind for kind in (" unless ", "increase(", "count(") if kind in query)
+        kind = next(kind for kind in ("last_accepted", " unless ", "increase(", "count(") if kind in query)
+        if 'verdict="accepted"' in query:
+            kind = f"accepted {kind.lstrip()}"
         answer = self.series[kind]
+        answer = answer() if callable(answer) else answer
         if isinstance(answer, Exception):
             raise answer
         if isinstance(answer, bytes):
             return answer
         return json.dumps({"status": "success", "data": {"resultType": "vector", "result": [
-            {"metric": {}, "value": [NOW, str(value)]} for value in answer]}}).encode()
+            {"metric": labels, "value": [NOW, str(value)]} for labels, value in
+            (item if isinstance(item, tuple) else ({}, item) for item in answer)]}}).encode()
+
+    def wait(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
 
     def run_pass(self, mode="report", *extra, code=None):
         self.gh.posts_allowed = mode == "send"
@@ -145,7 +155,7 @@ class Base(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             result = gr.main(argv, run=self.execute, get=self.fetch, clock=lambda: self.now,
-                             sleep=self.sleeps.append)
+                             sleep=self.wait)
         self.out, self.err = out.getvalue(), err.getvalue()
         self.assertEqual(self.out.count("\n"), 1, self.out)
         if code is not None:
@@ -395,7 +405,7 @@ class SendingTests(Base):
         self.gh.repo("o/a", [delivery(n, HOUR + n * MINUTE) for n in range(30)])
         summary = self.run_pass("send", code=gr.COMPLETE)
         self.assertEqual([int(path.split("/")[-2]) - 1000 for path in self.gh.posts], list(range(29, 4, -1)))
-        self.assertEqual(self.sleeps, [12] * 24)
+        self.assertEqual(self.sleeps, [gr.PROBE_POLL] + [12] * 24)
         self.assertEqual((summary["posted"], summary["accepted"], summary["open_gaps"]), (25, 25, 30))
         self.assertEqual(self.metric("sent"), 25)
 
@@ -515,8 +525,12 @@ class GateTests(Base):
         self.run_pass("send", code=gr.COMPLETE)
         selector = ('camayoc_github_ingress_requests_total'
                     '{verdict=~"deadline|busy|spool_full|spool_error|spool_uncertain"}')
+        accepted = 'camayoc_github_ingress_requests_total{verdict="accepted"}'
         self.assertEqual(self.queries, ["count(camayoc_github_ingress_requests_total)",
-                                        f"increase({selector}[5m])", f"{selector} unless {selector} offset 5m"])
+                                        "camayoc_github_ingress_last_accepted_timestamp_seconds",
+                                        f"increase({accepted}[10m])", f"{accepted} unless {accepted} offset 10m",
+                                        f"increase({selector}[5m])", f"{selector} unless {selector} offset 5m",
+                                        "camayoc_github_ingress_last_accepted_timestamp_seconds"])  # the probe
 
     def test_a_missing_verdict_is_zero_only_if_the_metric_exists(self):
         self.series["count("] = []
@@ -527,13 +541,178 @@ class GateTests(Base):
             return json.dumps({"status": "success", "data": {"resultType": "vector", "result": []}, **change}).encode()
         broken = [OSError(SECRET), TimeoutError(), b"", b"not json", b"[]", answer(status="error"),
                   answer(warnings=["partial"]), answer(data={"resultType": "matrix", "result": []}),
-                  answer(data={"resultType": "vector", "result": [{"value": [0, "NaN"]}]}),
-                  answer(data={"resultType": "vector", "result": [{"value": []}]})]
+                  answer(data={"resultType": "vector", "result": [{"metric": {}, "value": [0, "NaN"]}]}),
+                  answer(data={"resultType": "vector", "result": [{"metric": {}, "value": []}]}),
+                  answer(data={"resultType": "vector", "result": [{"metric": None, "value": [0, "1"]}]})]
         for kind in self.series:
             for reply in broken:
                 with self.subTest(kind=kind, reply=reply):
                     with mock.patch.dict(self.series, {kind: reply}):
                         self.blocked(gr.UNKNOWN, "prometheus_unknown")
+
+
+class SilenceTests(Base):
+    """Nothing reaches the receiver, so it counts no trouble either."""
+
+    def setUp(self):
+        super().setUp()
+        self.gh.repo("o/a", [delivery(n, HOUR + n * MINUTE) for n in range(3)], hook=7)
+
+    def tries(self):
+        return [self.state()["guids"][guid(n)]["tries"] for n in range(3)]
+
+    def refused(self, code, reason):
+        summary = self.run_pass("send", code=code)
+        self.assertEqual((summary["reasons"], self.gh.posts, self.tries()), ([reason], [], [0, 0, 0]))
+        self.assertIn(f'camayoc_github_redelivery_reason{{reason="{reason}"}} 1', (self.root / "m.prom").read_text())
+        self.assertEqual(json.loads((self.root / "report.json").read_text())["reasons"], [reason])
+
+    def test_a_silent_receiver_closes_the_gate(self):
+        self.series["last_accepted"] = [NOW - 10 * MINUTE - 1]
+        self.refused(gr.PARTIAL, "gate_silent")
+        self.assertEqual(self.metric("seconds_since_accepted"), 601)
+        self.assertEqual(json.loads((self.root / "report.json").read_text())["seconds_since_accepted"], 601)
+        self.assertEqual(self.state()["send_not_before"], NOW + 20 * MINUTE)
+
+    def test_the_limit_is_an_argument_and_the_newest_value_of_one_receiver_counts(self):
+        one = {"instance": "a"}
+        self.series["last_accepted"] = lambda: [({**one, "job": "x"}, NOW - HOUR), ({**one, "job": "y"}, self.now - 90)]
+        self.assertEqual(self.run_pass("send", "--max-silence-minutes", "1", code=gr.PARTIAL)["reasons"], ["gate_silent"])
+        self.assertIn("[1m]", self.queries[2])
+        self.now += 20 * MINUTE
+        self.series["last_accepted"] = lambda: [({**one, "job": "x"}, NOW - HOUR), ({**one, "job": "y"}, self.now)]
+        self.run_pass("send", "--max-silence-minutes", "1", code=gr.COMPLETE)
+        self.assertEqual(self.tries(), [1, 1, 1])
+
+    def test_a_restarted_receiver_that_accepted_nothing_is_silent(self):
+        self.series["last_accepted"] = [NOW - 5]  # its start time
+        for increase, began in (([], []), ([0], [0])):
+            with self.subTest(increase=increase):
+                self.series.update({"accepted increase(": increase, "accepted unless ": began})
+                self.state_dir = self.root / f"state{len(increase)}"
+                self.refused(gr.PARTIAL, "gate_silent")
+
+    def test_a_restarted_receiver_that_accepted_one_is_open(self):
+        self.series.update({"accepted increase(": [], "accepted unless ": [1]})
+        self.run_pass("send", code=gr.COMPLETE)
+        self.assertEqual(self.tries(), [1, 1, 1])
+
+    def test_no_two_or_future_values_are_unknown(self):
+        for number, answer in enumerate(([], [NOW, NOW], [({"instance": "a"}, NOW), ({"instance": "b"}, NOW)],
+                                         [NOW + 61], [NOW + 1e6])):
+            with self.subTest(answer=answer):
+                self.state_dir = self.root / f"state{number}"
+                self.series["last_accepted"] = answer
+                self.refused(gr.UNKNOWN, "last_accepted_unknown")
+                self.assertNotIn("seconds_since_accepted", (self.root / "m.prom").read_text())
+                self.assertNotIn("send_not_before", self.state())
+        self.series["last_accepted"] = lambda: [self.now + 60]  # a clock slightly ahead
+        self.run_pass("send", code=gr.COMPLETE)
+        self.assertEqual(self.metric("seconds_since_accepted"), 0)
+
+    def test_the_rest_waits_until_the_probe_is_in_the_spool(self):
+        self.series["last_accepted"] = [NOW - MINUTE]
+        self.gh.on_post = lambda path: self.assertEqual(
+            self.state().get("send_not_before"), NOW + 20 * MINUTE if len(self.gh.posts) == 1 else None)
+        asked = self.execute
+
+        def execute(argv, data, timeout):
+            if argv[0] != "gh" and self.gh.posts:
+                self.assertEqual((len(self.gh.posts), data.decode()), (1, guid(2) + "\n"))
+                self.assertLessEqual(timeout, gr.PROBE_CALL)
+                self.stored = {guid(2)} if self.now >= NOW + 30 else {}
+            return asked(argv, data, timeout)
+        with mock.patch.object(self, "execute", execute):
+            self.run_pass("send", code=gr.COMPLETE)
+        self.assertEqual(self.sleeps, [gr.PROBE_POLL] * 6 + [12] * 2)
+        self.assertEqual(self.tries(), [1, 1, 1])
+        self.assertNotIn("send_not_before", self.state())
+
+    def test_an_accepted_delivery_after_the_probe_is_proof_of_a_way(self):
+        for offset, code in ((1, gr.PARTIAL), (2, gr.COMPLETE)):  # the receiver rounds up
+            with self.subTest(offset=offset):
+                self.state_dir = self.root / f"state{offset}"
+                self.now = NOW
+                self.series["last_accepted"] = [NOW + offset]
+                self.run_pass("send", code=code)
+
+    def test_a_probe_that_does_not_arrive_uses_exactly_one_try(self):
+        self.series["last_accepted"] = [NOW - MINUTE]
+        summary = self.run_pass("send", code=gr.PARTIAL)
+        self.assertEqual((summary["reasons"], summary["posted"]), (["probe_not_arrived"], 1))
+        self.assertEqual(self.tries(), [0, 0, 1])
+        self.assertLessEqual(self.now - NOW, 60)
+        self.assertEqual(self.metric("last_success_timestamp_seconds"), 0)
+        self.assertIn('reason{reason="probe_not_arrived"} 1', (self.root / "m.prom").read_text())
+
+    def test_answers_that_cannot_be_read_are_no_arrival_and_the_wait_is_bounded(self):
+        def post(path):
+            self.lookup_reply, self.series["last_accepted"] = (255, b""), OSError(SECRET)
+        self.gh.on_post = post
+        slow, fetch = self.execute, self.fetch
+
+        def execute(argv, data, timeout):
+            self.now += timeout if self.gh.posts and argv[0] != "gh" else 0
+            return slow(argv, data, timeout)
+
+        def slow_fetch(url, timeout):
+            self.now += timeout if self.gh.posts else 0
+            return fetch(url, timeout)
+        with mock.patch.object(self, "execute", execute), mock.patch.object(self, "fetch", slow_fetch):
+            self.assertEqual(self.run_pass("send", code=gr.PARTIAL)["reasons"], ["probe_not_arrived"])
+        self.assertLessEqual(self.now - NOW, 61)
+        self.assertEqual(self.tries(), [0, 0, 1])
+
+    def test_a_refusal_by_github_is_no_silence(self):
+        self.gh.post_status = 429
+        self.run_pass("send", code=gr.PARTIAL)
+        self.assertNotIn("send_not_before", self.state())
+
+    def test_an_outage_that_begins_shortly_before_the_pass(self):
+        """The line breaks at minute 0; nothing arrives from minute 6 to 19."""
+        def minute():
+            return (self.now - NOW) / MINUTE
+
+        def accepted():  # one accepted delivery each second, outside the silence
+            return [NOW + 6 * MINUTE if 6 <= minute() < 19 else self.now]
+        self.series["last_accepted"] = accepted
+
+        self.now = NOW + 8 * MINUTE  # the last accepted delivery is 2 minutes old: the gate is open
+        self.assertEqual(self.run_pass("send", code=gr.PARTIAL)["reasons"], ["probe_not_arrived"])
+        self.assertEqual((len(self.gh.posts), self.tries()), (1, [0, 0, 1]))
+
+        self.now, self.queries = NOW + 12 * MINUTE, []
+        self.assertEqual(self.run_pass("send", code=gr.PARTIAL)["reasons"], ["wait_after_silence"])
+        self.assertEqual((len(self.gh.posts), self.tries(), self.queries), (1, [0, 0, 1], []))
+
+        self.now = NOW + 30 * MINUTE
+        self.run_pass("send", code=gr.COMPLETE)
+        self.assertEqual(self.tries(), [1, 1, 2])
+        # The delivery that lost a try to the silence is not the probe again.
+        self.assertEqual([int(path.split("/")[-2]) - 1000 for path in self.gh.posts], [2, 1, 2, 0])
+        self.assertNotIn("send_not_before", self.state())
+
+    def test_the_wait_ends_after_20_minutes_and_does_not_touch_report_mode(self):
+        self.series["last_accepted"] = [NOW - HOUR]
+        self.run_pass("send", code=gr.PARTIAL)
+        self.series["last_accepted"] = lambda: [self.now]
+        self.now = NOW + 20 * MINUTE - 1
+        self.run_pass("report", code=gr.COMPLETE)
+        self.refused(gr.PARTIAL, "wait_after_silence")
+        self.now = NOW + 20 * MINUTE
+        self.run_pass("send", code=gr.COMPLETE)
+        self.assertEqual(self.tries(), [1, 1, 1])
+
+    def test_the_newest_attempt_of_any_status_and_repository_is_a_metric(self):
+        self.gh.repo("o/b", [delivery(8, 5, 200), delivery(9, HOUR)])
+        self.gh.repo("o/c", [delivery(10, 1)])
+        self.gh.repo("o/d", [delivery(11, HOUR)])
+        self.gh.status = {"o/c": 500}
+        self.run_pass(code=gr.PARTIAL)
+        self.assertEqual(self.metric("newest_attempt_timestamp_seconds"), NOW - 5)
+        self.gh.status = dict.fromkeys(self.gh.hooks, 500)
+        self.run_pass(code=gr.UNKNOWN)
+        self.assertNotIn("newest_attempt", (self.root / "m.prom").read_text())
 
 
 class SafetyTests(Base):
@@ -588,7 +767,8 @@ class SafetyTests(Base):
         good, posts = self.state(), len(self.gh.posts)
         entry = good["guids"][guid(1)]
         bad = ["", "{", "[]", "{}", json.dumps({**good, "schema": "other/2"}), json.dumps({**good, "guids": []}),
-               json.dumps({**good, "hooks": {"7": "x"}}), json.dumps({**good, "guids": {"x": entry}})]
+               json.dumps({**good, "hooks": {"7": "x"}}), json.dumps({**good, "guids": {"x": entry}}),
+               json.dumps({**good, "send_not_before": "soon"}), json.dumps({**good, "other": 1})]
         bad += [json.dumps({**good, "guids": {guid(1): {**entry, **change}}}) for change in (
             {"tries": "1"}, {"tries": 0}, {"result": "new"}, {"repo": "../x"}, {"delivery": "1"}, {"extra": 1})]
         self.gh.calls.clear()

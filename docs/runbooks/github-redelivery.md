@@ -56,7 +56,7 @@ because of the lock. `run --help` lists every limit and its default.
 | 2 | wrong arguments |
 | 3 | refused: the lock is taken, or the state or repository file is not usable |
 | 4 | unknown: the lookup or a gate could not be read, or no repository could |
-| 5 | partial: a repository failed, GitHub or the quota stopped the pass, or a gate is closed |
+| 5 | partial: a repository failed, GitHub or the quota stopped the pass, a gate is closed, or the probe did not arrive |
 
 Standard output is one JSON line with counts. Standard error names each
 repository that failed and why. `hook_not_found` and `hook_ambiguous` mean that
@@ -103,9 +103,18 @@ Before its first request, a pass reads the gates. It sends only if all are open:
 
 - fewer pending spool rows than `--max-pending`;
 - no `deadline`, `busy`, `spool_full`, `spool_error` or `spool_uncertain`
-  verdict from the receiver in the last 5 minutes.
+  verdict from the receiver in the last 5 minutes;
+- the receiver accepted a delivery in the last 10 minutes
+  (`--max-silence-minutes`).
 
-A gate that cannot be read counts as unknown and nothing is sent. A pass sends
+A gate that cannot be read counts as unknown and nothing is sent. This includes
+a last accepted time that is missing, comes from more than one `instance`, or is
+more than 60 seconds in the future.
+
+The first request of each pass is a probe. The pass waits up to 60 seconds until
+the probe is in the spool, or until the receiver has accepted any delivery after
+it. Only then does it send the rest. The clocks of both hosts must agree to
+about a second for the second sign. A pass sends
 at most 25 requests, 12 seconds apart, and at most two per GUID over all passes.
 Closed pull requests go first, then all others, oldest first. Only failures
 without an answer from the receiver are sent: status 0 and 5xx. GitHub's answer to a request is not taken as proof.
@@ -114,9 +123,41 @@ A later pass closes the GUID when it sees a 2xx attempt or a spool row.
 A pass ends at the first 403 or 429 from GitHub and when the remaining quota
 falls below 100. The next pass continues from the stored state.
 
-The gates see a receiver that is in trouble, not one that is down: a dead
-receiver counts no verdicts, and its last metrics can stay visible. Set the mode
-to `report` during a planned stop, or requests made then use up tries.
+## When nothing reaches the receiver
+
+A receiver that is down or cut off counts no trouble, and its last metrics can
+stay visible. The silence itself is the sign. These reasons appear in `reasons`
+on standard output and in the report file, and as
+`camayoc_github_redelivery_reason{reason="..."} 1`:
+
+| reason | meaning | tries used |
+|---|---|---|
+| `gate_silent` | the receiver accepted nothing in the last 10 minutes, or only started and accepted nothing yet | none |
+| `probe_not_arrived` | the first request was made, and no sign of an arrival came within 60 seconds | one, for one delivery |
+| `wait_after_silence` | one of the two above happened less than 20 minutes ago | none |
+
+The probe is needed because the silence gate is late: in the first 10 minutes of
+an outage, the last accepted delivery is still recent enough.
+
+After `gate_silent` or `probe_not_arrived`, nothing is sent for 20 minutes
+(`--silence-wait-minutes`). The time is in the state file, so a pass started by
+hand waits too. It still reads and reports. Do not edit the state file to skip
+the wait. Find out first why nothing arrives: the receiver's process, its public
+address, and the hook's **Recent Deliveries** page.
+
+Known limits:
+
+- An outage that begins after the probe arrived is not seen in that pass. The
+  rest of its requests, at most 24 in about 5 minutes, can each lose one try.
+- A delivery that is the probe in two outages has used both tries. The next
+  probe is therefore the delivery with the fewest tries.
+- In a quiet time, when GitHub has nothing to send for 10 minutes, the gate is
+  closed as well. The gaps wait for the next pass with traffic.
+- The receiver answers some deliveries without storing them. Such a probe counts
+  as arrived only if the receiver accepts another delivery after it. If not, the
+  next pass sees the 2xx answer in GitHub's list.
+
+Set the mode to `report` during a planned stop, so that no probe is wasted.
 
 ## Switch off
 
@@ -126,12 +167,34 @@ silence the alarms or remove the metrics file, which `off` leaves as it is.
 
 ## Alarms
 
-Install these two rules where the metrics are collected:
+Install these rules where the metrics are collected. The numbers fit an hourly
+pass:
 
 - a lost delivery is older than 3 hours:
   `camayoc_github_redelivery_oldest_open_gap_age_seconds > 3 * 3600`
-- no complete pass for 3 hours:
-  `time() - camayoc_github_redelivery_last_success_timestamp_seconds > 3 * 3600`
+- GitHub sent events, but the receiver accepted nothing for 10 minutes:
+  `max(camayoc_github_redelivery_newest_attempt_timestamp_seconds) - max(camayoc_github_ingress_last_accepted_timestamp_seconds) > 600`
+- the rule above is blind, because no pass was complete for two intervals or a
+  metric is missing:
+  `time() - max(camayoc_github_redelivery_last_success_timestamp_seconds) > 2 * 3600 or absent(camayoc_github_redelivery_last_success_timestamp_seconds) or absent(camayoc_github_redelivery_newest_attempt_timestamp_seconds) or absent(camayoc_github_ingress_last_accepted_timestamp_seconds)`
+
+The second rule compares the newest attempt that GitHub lists, with any status,
+with the receiver's own time. In a quiet night there is no new attempt, so it
+does not fire. Its limits:
+
+- It knows only what the last pass read, so it fires up to one pass interval
+  late. An outage that begins and ends between two passes does not fire it; the
+  gaps it left are still found.
+- It fires only if GitHub tried something more than 10 minutes after the last
+  accepted delivery. A pass in the first 10 minutes of an outage is too early.
+- Deliveries that the receiver ignores are attempts, but are not accepted. If
+  only such events come for 10 minutes, the rule fires although nothing is lost.
+- Without a newest attempt or a last accepted time the expression is empty,
+  which looks healthy. That is why the third rule is needed.
+
+`camayoc_github_redelivery_seconds_since_accepted` is the age of the last
+accepted delivery as a sending pass read it. It is missing when the pass did not
+read it: in report mode, when nothing was due, or when an earlier gate closed.
 
 In report mode nothing closes a gap, so the first rule fires for each real loss.
 Add `and on (instance) camayoc_github_redelivery_mode{mode="send"} == 1` to it to
@@ -154,9 +217,14 @@ Both counts fall again when the deliveries are 7 days old and are forgotten.
 ## State
 
 The state directory holds a lock and `state.json`: the high-water time of each
-hook, and the GUIDs with their tries. A pass refuses a state file that is
+hook, the GUIDs with their tries, and, only during a wait after a silence, the
+time `send_not_before`. A pass refuses a state file that is
 corrupt, has an unknown version, or is missing from a directory used before,
 because a fresh start forgets which GUIDs were already sent twice.
+
+A revision of the script from before the silence gate refuses a state file with
+`send_not_before`. To go back to one, first run a pass with this revision after
+the wait has ended, in `report` mode; it removes the field.
 
 Restore the file from a backup if there is one. To start again from nothing,
 wait until 72 hours after the last request, when GitHub no longer accepts the
