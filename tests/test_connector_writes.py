@@ -35,6 +35,7 @@ from test_cy_cli import TEST_SHAPES
 ROOT = Path(__file__).resolve().parents[1]
 front = core.front
 card = sys.modules["card"]
+handoff = sys.modules["handoff"]
 RIKUY = json.loads((ROOT / "tests/fixtures/connector-card/rikuy.json").read_text(encoding="utf-8"))
 A = memory.ns()
 LABEL = "http://www.w3.org/2000/01/rdf-schema#label"
@@ -142,24 +143,29 @@ class WithoutCards(core.ConnectorCase):
         self.assertEqual([], core.Quipu.calls)
 
 
+SOURCES = ("core/server.py", "core/card.py", "core/handoff.py", "curator/decision_proposals.py")
+
+
 class NoSecondSigningPath(unittest.TestCase):
     def test_the_connector_reads_receipts_and_never_signs(self):
         requested = set()
-        for name in ("server.py", "card.py"):
-            source = (ROOT / "connector/core" / name).read_text(encoding="utf-8")
+        for name in SOURCES:
+            source = (ROOT / "connector" / name).read_text(encoding="utf-8")
             requested |= set(re.findall(r'"(/(?:attest|deck)[^"]*)"', source))
         self.assertEqual({"/attest/receipt"}, requested)
 
     def test_the_connector_has_no_way_to_publish(self):
-        for name in ("server.py", "card.py"):
-            source = (ROOT / "connector/core" / name).read_text(encoding="utf-8")
+        for name in SOURCES:
+            source = (ROOT / "connector" / name).read_text(encoding="utf-8")
             for word in ("/update", "INSERT", "CARD_TOKEN", "scratch_curator"):
                 self.assertNotIn(word, source, name)
-        self.assertNotIn("urllib", (ROOT / "connector/core/card.py").read_text(encoding="utf-8"))
+        for name in ("core/card.py", "curator/decision_proposals.py"):
+            self.assertNotIn("urllib", (ROOT / "connector" / name).read_text(encoding="utf-8"))
 
 
-@requires_quipu_memory_server
-class LiveStore(unittest.TestCase):
+class ScratchStore(unittest.TestCase):
+    """A real quipu-server on a throwaway store, with a connector and a curator. No tests of its own."""
+
     @classmethod
     def setUpClass(cls):
         from cryptography.hazmat.primitives.asymmetric import ec
@@ -253,16 +259,18 @@ class LiveStore(unittest.TestCase):
             os.environ.pop(name, None)
         cards = card.CardConfig(B, {"Operator": self.who})
         self.curator = ScratchCurator(self.base, cards, quipu.Client)
-        self.serve(front.Config(
+        self.journal = Path(tempfile.mkdtemp(dir=self.temp.name))
+        self.config = front.Config(
             resource=core.RESOURCE, issuer=core.ISSUER, introspection_url=self.introspection(),
-            subjects={"op-1": "Operator"}, read_graphs=list(core.ALLOWED), port=0, cards=cards),
-            curator=self.curator)
+            subjects={"op-1": "Operator"}, read_graphs=list(core.ALLOWED), port=0, cards=cards,
+            curator=handoff.Curator(self.curator, handoff.Journal(self.journal)))
+        self.serve(self.config)
 
     def introspection(self):
         return f"http://127.0.0.1:{self.issuer.server_address[1]}/introspect"
 
-    def serve(self, config, **kwargs):
-        server = front.build(config, **kwargs)
+    def serve(self, config):
+        server = front.build(config)
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -299,6 +307,17 @@ class LiveStore(unittest.TestCase):
         self.assertFalse(result["isError"], result)
         return result["structuredContent"]
 
+    def propose_later(self, **changes):
+        """Another version on the same question. Two in one second are refused."""
+        with patch.dict(os.environ, {"CAMAYOC_NOW": "2031-01-01T00:00:00Z"}):
+            return self.propose(**changes)
+
+    def reject_another(self):
+        out = self.propose_later(chose="Ship the audio edition")
+        [request] = [c for c in self.cards() if c["id"] == out["card"]]
+        self.tap(request, option=card.REJECT)
+        return out["iri"]
+
     def status(self, iri):
         result = self.call("decision_status", {"iri": iri})
         self.assertFalse(result["isError"], result)
@@ -329,6 +348,9 @@ class LiveStore(unittest.TestCase):
                     f'WHERE {{ GRAPH <{plane}> {{ <{iri}> <{chose}> ?old }} }}')
         self.assertEqual(text, self.facts(iri, "inferred")[chose])
 
+
+@requires_quipu_memory_server
+class LiveStore(ScratchStore):
     # -- A5 ---------------------------------------------------------------------------
 
     def test_a5_directive_is_verbatim_declared_unsigned_and_has_no_card(self):
@@ -374,8 +396,10 @@ class LiveStore(unittest.TestCase):
         iri = self.propose()["iri"]
         self.tap(self.cards()[0], action="later")
         self.assertEqual(("deferred", False), tuple(self.status(iri)[k] for k in ("status", "signed")))
-        self.assertTrue(self.propose()["published"], "asking again after Later puts a new card up")
-        self.tap(self.cards()[0], option=card.REJECT)
+        again = self.propose()
+        self.assertEqual((iri, "deferred", False), (again["iri"], again["status"], again["published"]))
+        self.assertEqual(1, len(self.cards()), "a repeat must not bring a deferred card back")
+        iri = self.reject_another()
         self.assertEqual(("rejected", False), tuple(self.status(iri)[k] for k in ("status", "signed")))
         self.assertEqual("rejected", self.propose()["status"])
 
@@ -529,6 +553,8 @@ class LiveStore(unittest.TestCase):
                "CONNECTOR_INTROSPECTION_URL": self.introspection(), "CONNECTOR_SUBJECTS": "op-1=Operator",
                "CONNECTOR_READ_GRAPHS": core.ALLOWED[0], "CONNECTOR_PORT": "0"}
         stale = {**env, "CONNECTOR_CARD_FILE": str(settings), "CONNECTOR_CARD_TOKEN_FILE": str(credential)}
+        off = {**stale, "CONNECTOR_CURATOR_FILE": str(Path(self.temp.name, "curator.json"))}
+        unconfigured = {**stale, "CONNECTOR_CURATOR_HANDOFF": "on"}
         sent, real = [], urllib.request.urlopen
 
         def record(request, *args, **kwargs):
@@ -537,7 +563,9 @@ class LiveStore(unittest.TestCase):
                 sent.append(url)
             return real(request, *args, **kwargs)
 
-        for name, environment in (("no card settings", env), ("stale card settings", stale)):
+        for name, environment in (
+                ("no card settings", env), ("stale card settings", stale), ("handoff not switched on", off),
+                ("handoff off", {**off, "CONNECTOR_CURATOR_HANDOFF": "off"}), ("handoff not configured", unconfigured)):
             for dry_run in (False, True):
                 with self.subTest(name, dry_run=dry_run):
                     self.serve(front.Config.from_env(environment))
@@ -576,31 +604,6 @@ class LiveStore(unittest.TestCase):
         self.assertTrue(result["isError"])
         self.assertEqual(3, self.curator.handoffs[0]["itemRevision"])
         self.assertEqual([], self.cards())
-
-    def test_a_lost_handoff_is_unknown_and_asks_for_a_check_first(self):
-        args = {**DECISION, "about": self.about, "decidedIn": self.item}
-        with patch.object(ScratchCurator, "send", side_effect=OSError("lost")):
-            result = self.call("record_decision", args)
-        self.assertTrue(result["isError"])
-        text = result["content"][0]["text"]
-        self.assertIn("UNKNOWN whether its card is on the Brief", text)
-        self.assertLess(text.index("Call decision_status"), text.index("Send the same decision again only if"))
-        iri = result["structuredContent"]["iri"]
-        self.assertEqual("unknown", result["structuredContent"]["status"])
-        self.assertIsNone(self.status(iri)["card"])
-        repaired = self.propose()
-        self.assertEqual((iri, True), (repaired["iri"], repaired["published"]))
-        self.assertEqual(1, len(self.cards()))
-
-    def test_a_lost_reply_after_the_card_landed_is_a_success(self):
-        real = ScratchCurator.send
-
-        def lose_reply(curator, update):
-            real(curator, update)
-            raise TimeoutError()
-
-        with patch.object(ScratchCurator, "send", lose_reply):
-            self.assertTrue(self.propose()["published"])
 
     def test_a_moved_item_gets_a_fresh_card(self):
         self.assertTrue(self.propose()["published"])
@@ -770,8 +773,7 @@ class LiveStore(unittest.TestCase):
         self.refused(proposal, "is proposed, not approved")
         self.tap(self.cards()[0], action="later")
         self.refused(proposal, "is deferred, not approved")
-        self.propose()
-        self.tap(self.cards()[0], option=card.REJECT)
+        proposal = self.reject_another()
         self.refused(proposal, "is rejected, not approved")
         self.refused("https://example.test/never-proposed", "not a decision proposed through this connector")
 

@@ -40,7 +40,7 @@ a chat app's custom connector. It needs only the standard library and
 | Tool | What is stored | Signature |
 |---|---|---|
 | `record_directive` | The rule, plus the operator's own words, unchanged, in `verbatim`. Declared. | None needed, no card |
-| `record_decision` | Nothing in this version. With a curator: a proposal, marked `proposed` | A card on the operator's Brief |
+| `record_decision` | Nothing while the curator handoff is off, the default. When on: a proposal, marked `proposed` | A card on the operator's Brief |
 | `decision_status` | Nothing. It reads the signed receipt | - |
 | `declare_decision` | An approved decision, once, as a declared record | It needs the verified approval receipt |
 
@@ -48,27 +48,27 @@ a chat app's custom connector. It needs only the standard library and
 typed from what the model wrote, so the evidence is that field and the app's
 own approval prompt.
 
-**Decisions are unavailable in this version.** Only the curator that owns the
-Brief may publish a card, and there is no supported way yet to hand it a
-decision. So `record_decision` is refused before anything is read or written.
-No setting changes that, and the connector must not get a credential for the
-request graph.
+**Decisions are unavailable by default.** Only the curator that owns the Brief
+may publish a card. The [handoff](#the-curator-handoff) to it is off until
+`CONNECTOR_CURATOR_HANDOFF` is `on` and configured. Until then `record_decision`
+answers "Unavailable: nothing was recorded", before anything is read or written.
+The connector must not get a credential for the request graph.
 
-The rest of the flow is built and tested against scratch stores:
+With the handoff on:
 
-1. `record_decision` stores the proposal under a key of its own, so it never
-   replaces an earlier ruling. `recall_decision` shows it as `PROPOSED`. The
-   call needs the open board item in `decidedIn`. If that item is missing,
-   closed or can't be verified, the call is refused, nothing is written and the
-   message says how to retry. The connector never creates an item.
+1. `record_decision` checks the operator, the text, the open board item in
+   `decidedIn` and that the curator can be reached. If any of these fails,
+   nothing is written and the message says why. The connector never creates an
+   item. Then it stores the proposal under a key of its own, so it never replaces
+   an earlier ruling. `recall_decision` shows it as `PROPOSED`.
 2. The connector hands the curator the proposal's IRI, its request ID and the
-   exact revision of the board item. The request ID is a hash of the stored
+   board item with its exact revision. The request ID is a hash of the stored
    decision. The curator checks that binding itself and publishes a standard
    [Rikuy request](https://github.com/intigraph/rikuy/blob/main/docs/deck/contract.md)
    with the full text and the options Approve and Reject.
-3. The connector reads the card back. It must match the stored decision and
-   that item revision. If it doesn't, the result is `UNKNOWN`, and the message
-   asks for `decision_status` before another try.
+3. The connector reads the card back, whatever the curator answered. It must
+   match the stored decision, that item revision and the curator's answer. If it
+   doesn't, the result is `UNKNOWN`.
 4. The operator taps the card. The card, not the connector, calls Quipu's
    `/attest/challenge` and `/attest/commit` with their passkey.
 5. `decision_status` answers `proposed`, `deferred`, `rejected` or `approved`.
@@ -80,6 +80,62 @@ For each answer it reads `/attest/receipt` and compares the signed content with
 the one proposal this card allows. A decision edited after the tap has another
 request ID and no longer reads as approved. Evidence that is missing, partial or
 contradictory is an error that says `UNKNOWN`.
+
+### The curator handoff
+
+One private `POST /v1/decision-proposals` over mutual TLS, to one configured
+origin. The body has exactly four keys, and together they are the idempotency key:
+
+```json
+{"decision": "<proposal IRI>", "request": "<request ID>", "seed": "<board item IRI>", "itemRevision": 7}
+```
+
+| Status | `outcome` | Meaning |
+|---|---|---|
+| 201, 200 | `created`, `existing` | The card is up. The body repeats the four keys and adds `requestRevision` and `expiresAt` (Unix seconds) |
+| 400 | `invalid` | Not exactly these four keys with these types |
+| 403 | `forbidden` | The caller is not the connector's service identity |
+| 404 | `missing` | No such proposal |
+| 409 | `conflict` | The item is closed or has another revision, the proposal was replaced or doesn't match, or its card was answered, put off or has expired |
+| 503 | `unavailable` | Nothing was published |
+| 503 | `unknown` | The curator can't tell whether the card was published |
+
+An error has only `outcome`. No answer is an approval: only the receipt is.
+
+**Retries.** The connector sends one attempt and never repeats it by itself. When
+the same decision is sent again:
+
+| The last attempt | What happens |
+|---|---|
+| Its card is there now | That card is used. Nothing is sent |
+| It was refused, or never left | It is sent again under the same checks |
+| Its end is unknown and there is no card | `UNKNOWN`, and nothing is sent |
+
+The last case lasts until the card appears or the board item gets a new revision.
+A new revision makes the old attempt harmless, because the curator publishes only
+at the revision the attempt names. Attempts without a known end are files in the
+`journal` directory. Keep them when the handoff is switched off or the connector
+moves.
+
+A card that was put off or has expired doesn't come back when the same decision is
+sent again. Version 1 has no renewal.
+
+`CONNECTOR_CURATOR_FILE` names a JSON file with exactly these settings:
+
+```json
+{
+  "origin": "https://curator.example.org",
+  "authority": "/etc/connector/curator-ca.pem",
+  "certificate": "/etc/connector/client.pem",
+  "key": "/etc/connector/client.key",
+  "journal": "/var/lib/connector/handoffs"
+}
+```
+
+The curator's half is `connector/curator/decision_proposals.py`. It checks a
+handoff against the store and answers it. It has no listener, credential or
+publisher: the curator's own service supplies them. Nothing here switches the
+handoff on or deploys either side.
 
 ### Declaring an approved decision
 
@@ -108,8 +164,9 @@ A newer proposal does not block this one: only the operator's signature counts.
 ### Card configuration
 
 `CONNECTOR_CARD_FILE` names a JSON file that `decision_status` and
-`declare_decision` need to find cards and check signatures. It does not enable `record_decision`. `boundary` and each
-operator use the exact fields of the Rikuy deployment that shows the cards:
+`declare_decision` need to find cards and check signatures. It does not enable
+`record_decision` by itself. `boundary` and each operator use the exact fields of
+the Rikuy deployment that shows the cards:
 
 ```json
 {
@@ -147,7 +204,9 @@ receipt from Quipu's attest routes is the only proof of approval here.
 
 ## Not in this slice
 
-- The curator handoff. Until it exists, `record_decision` stays unavailable.
+- A curator service that listens for the handoff, its certificates, and switching
+  the handoff on. Until then `record_decision` stays unavailable.
+- Renewing a card that was put off or has expired.
 - Withdrawing a card. When a newer proposal replaces an unsigned one, both cards
   stay up until they expire. `decision_status` says which one was replaced.
 - Calling `declare_decision` when the operator approves. Until something does,

@@ -22,9 +22,9 @@ The connector is only a resource server (RFC 9728). It never issues tokens.
   card.
 - **A decision is only proposed.** ``record_decision`` lands proposed and
   unsigned, and the curator makes it a card on the operator's Brief. Only the
-  operator's passkey tap, through Quipu's attest routes, approves it. This version
-  has no curator handoff, so the tool is unavailable and writes nothing
-  (see ``card.py``).
+  operator's passkey tap, through Quipu's attest routes, approves it. The handoff
+  to the curator is off by default. While it is off, the tool is unavailable and
+  writes nothing (see ``card.py`` and ``handoff.py``).
 - **An approved decision is declared once.** ``declare_decision`` verifies the
   signed receipt again, then writes the approved content as one declared decision
   linked to the proposal and the receipt. The proposal stays. Anything but a
@@ -54,6 +54,9 @@ Configuration (environment):
   CONNECTOR_HOST / CONNECTOR_PORT   listen address                       default 127.0.0.1:3070
   CONNECTOR_CARD_FILE          JSON card configuration, for decision_status and declare_decision
                                (see card.py). It does not enable record_decision    optional
+  CONNECTOR_CURATOR_HANDOFF    on or off: hand proposed decisions to the curator      default off
+  CONNECTOR_CURATOR_FILE       JSON curator configuration (see handoff.py), read only when the
+                               handoff is on                                         optional
   QUIPU_SERVER, QUIPU_AUTH_TOKEN[_FILE], CAMAYOC_*   as for cy
 """
 from __future__ import annotations
@@ -78,6 +81,7 @@ for _path in (str(ROOT), str(Path(__file__).resolve().parent)):
         sys.path.insert(0, _path)
 
 import card  # noqa: E402
+import handoff  # noqa: E402
 from camayoc_cli import definitions, mcp, memory, quipu  # noqa: E402
 
 JOB_SEARCH_GRAPH = "urn:stiwi:graph:job-search"
@@ -112,6 +116,7 @@ class Config:
     host: str = "127.0.0.1"
     port: int = 3070
     cards: card.CardConfig | None = None
+    curator: handoff.Curator | None = None
 
     def __post_init__(self):
         for name in ("resource", "issuer", "introspection_url"):
@@ -153,6 +158,14 @@ class Config:
                 cards = card.CardConfig.load(env["CONNECTOR_CARD_FILE"])
             except ValueError as exc:
                 raise ConfigError(str(exc)) from None
+        curator, switch = None, env.get("CONNECTOR_CURATOR_HANDOFF") or "off"
+        if switch not in ("on", "off"):
+            raise ConfigError("CONNECTOR_CURATOR_HANDOFF must be on or off")
+        if switch == "on" and env.get("CONNECTOR_CURATOR_FILE"):
+            try:
+                curator = handoff.Curator.configured(handoff.HandoffConfig.load(env["CONNECTOR_CURATOR_FILE"]))
+            except ValueError as exc:
+                raise ConfigError(str(exc)) from None
         deny = env.get("CONNECTOR_DENY_GRAPHS")
         origins = env.get("CONNECTOR_ALLOWED_ORIGINS")
         return cls(
@@ -169,6 +182,7 @@ class Config:
             host=env.get("CONNECTOR_HOST", "127.0.0.1"),
             port=int(env.get("CONNECTOR_PORT", "3070")),
             cards=cards,
+            curator=curator,
         )
 
     @property
@@ -365,14 +379,13 @@ def _same_identity(value, operator: str) -> bool:
 
 
 class Connector:
-    def __init__(self, config: Config, introspector=None, client_factory=None, curator=None):
-        # No setting supplies `curator`: only code can, and today only the tests do.
+    def __init__(self, config: Config, introspector=None, client_factory=None):
         self.config = config
         self.introspector = introspector or Introspector(config)
         self.provenance_env = {"QUIPU_AGENT": CONNECTOR_AGENT, "QUIPU_HARNESS": "connector"}
         self.client_factory = client_factory or (lambda: quipu.Client(provenance_env=self.provenance_env))
         self.desk = card.CardDesk(config.cards, lambda: self.client_factory(),
-                                  curator=curator) if config.cards else None
+                                  curator=config.curator) if config.cards else None
 
     # -- writes ---------------------------------------------------------------------
 
@@ -408,8 +421,8 @@ class Connector:
     def _propose(self, entity: dict, tool: str, arguments: dict, principal: Principal) -> memory.Outcome:
         """Store the decision as proposed, then ask for the operator's signature with a card."""
         if self.desk is None or self.desk.curator is None:
-            return _refuse("Unavailable: nothing was recorded. This connector has no curator to put the decision "
-                           "on the operator's Brief, so nobody could approve it.")
+            return _refuse("Unavailable: nothing was recorded. The handoff to the curator, which puts a decision on "
+                           "the operator's Brief, is off or not configured, so nobody could approve it.")
         if arguments.get("supersede"):
             return _refuse("Not recorded: a proposed decision cannot supersede a record.")
         values = {f["name"]: arguments.get(f["name"]) for f in entity["fields"]}
@@ -429,27 +442,50 @@ class Connector:
         except quipu.QuipuError as exc:
             return memory.Outcome(3, [f"Not recorded: the board item could not be checked ({exc}). {retry}"])
         try:
-            out = memory.record("decision", values, dry_run=bool(arguments.get("dry_run")), proposal=True,
-                                client=self.client_factory(), env=self.provenance_env,
-                                source=f"camayoc:connector {tool}")
-        except quipu.Unreachable as exc:
-            return memory.Outcome(3, [f"UNKNOWN whether the proposal was stored: Quipu is unreachable ({exc}). "
-                                      "Nothing was queued and there is no card. When Quipu is back, look for the "
-                                      "decision with recall_decision before you send it again."])
+            self.desk.curator.check()
+        except handoff.NotSent as exc:
+            return memory.Outcome(3, [f"Unavailable: nothing was recorded. {str(exc).capitalize()}, so the decision "
+                                      "could not get a card. Send it again later."])
+
+        def record(dry_run: bool) -> memory.Outcome:
+            return memory.record("decision", values, dry_run=dry_run, proposal=True, client=self.client_factory(),
+                                 env=self.provenance_env, source=f"camayoc:connector {tool}")
+
+        try:
+            out = record(bool(arguments.get("dry_run")))
+        except quipu.QuipuError as exc:  # a refusal comes back as an Outcome, so this is an unclear end
+            try:
+                # The write may have landed. If it did, a dry run finds it and names it.
+                out = record(True)
+            except quipu.QuipuError:
+                out = memory.Outcome(3)
+            if (out.data or {}).get("status") != "unchanged":
+                return memory.Outcome(3, ["UNKNOWN whether the proposal was stored: Quipu gave no clear answer "
+                                          f"({exc}). "
+                                          "Nothing was queued or handed to the curator. When Quipu answers, look for "
+                                          "the decision with recall_decision before you send it again."])
         iri = (out.data or {}).get("iri")
         if out.code == 2 or iri is None or arguments.get("dry_run"):
             return out
         try:
             state = self.desk.hand_over(iri, values["decidedIn"], item_revision)
+        except card.NotPublished as exc:
+            return memory.Outcome(3, [f"Proposed and unsigned: {iri}. This attempt gave it no usable card: {exc}. "
+                                      "The proposal stays. Check the board item, then send the same decision again."],
+                                  {"iri": iri, "status": "proposed", "signed": False, "published": False})
         except (card.CardError, quipu.QuipuError) as exc:
             return memory.Outcome(3, [f"Proposed and unsigned: {iri}. UNKNOWN whether its card is on the Brief: "
                                       f"{exc}. The handoff may still arrive. Call decision_status with this IRI "
-                                      "first. Send the same decision again only if it still shows no card."],
+                                      "first. Sending the same decision again looks for the card and never makes a "
+                                      "second one."],
                                   {"iri": iri, "status": "unknown", "signed": False, "card": None})
         told = {"proposed": "Proposed and unsigned. Its card is on the Brief; it is a ruling only after the "
                             "operator approves it there.",
                 "approved": "Already approved with a verified signature.",
-                "rejected": "The operator already rejected this decision."}[state["status"]]
+                "rejected": "The operator already rejected this decision.",
+                "deferred": "The operator put this decision off. It is not approved, and it gets no new card.",
+                "expired": "The card of this decision expired without an answer. It is not approved, and it gets "
+                           "no new card."}[state["status"]]
         return memory.Outcome(0, [f"{told} {iri}"], {"iri": iri, **state})
 
     def _declare_decision(self, arguments: dict, principal: Principal) -> memory.Outcome:

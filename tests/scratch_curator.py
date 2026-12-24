@@ -1,21 +1,29 @@
 """A stand-in for the curator, for throwaway stores only.
 
 The real curator belongs to the Rikuy deployment. This one lets the connector's
-tests go through a whole decision, so it does what the connector asks of a
-curator: check the handoff against the store itself, then publish under the
-guards of Rikuy's ``publicationPlan``. It refuses any store that isn't on
-loopback, and nothing outside ``tests/`` can load it.
+tests go through a whole decision: the shipped curator half checks the handoff,
+and this file adds what only a curator may have, a publisher with the guards of
+Rikuy's ``publicationPlan``. It refuses any store that isn't on loopback, and
+nothing outside ``tests/`` can load it.
 """
+import importlib.util
+import json
 import sys
-import time
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
 from camayoc_cli import memory
 
 import test_connector_core  # noqa: F401  (puts connector/core on the path)
 
 card = sys.modules["card"]
+CONNECTOR = "urn:x:connector"
+_spec = importlib.util.spec_from_file_location(
+    "decision_proposals", Path(__file__).resolve().parents[1] / "connector/curator/decision_proposals.py")
+decision_proposals = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = decision_proposals
+_spec.loader.exec_module(decision_proposals)
 
 
 def publication(boundary: dict, request: dict, previous: dict | None) -> str:
@@ -55,31 +63,36 @@ WHERE {{
 
 
 class ScratchCurator:
-    """Takes the connector's handoffs. ``handoffs`` keeps them for the tests."""
+    """The curator behind an in-process transport, on a throwaway store.
+
+    It runs the real curator half (``connector/curator``) with a loopback publisher.
+    ``handoffs`` and ``replies`` keep what crossed the transport.
+    """
 
     def __init__(self, base, config, client_factory):
         if urllib.parse.urlsplit(base).hostname != "127.0.0.1":
             raise ValueError("the scratch curator writes only to a loopback store")
-        self.base, self.desk, self.handoffs = base, card.CardDesk(config, client_factory), []
+        self.base, self.handoffs, self.replies, self.sent = base, [], [], 0
+        self.desk = card.CardDesk(config, client_factory)
+        self.service = decision_proposals.DecisionProposals(self.desk, self.publish, connector=CONNECTOR)
+
+    def publish(self, request, previous):
+        self.send(publication(self.desk.config.boundary, request, previous))
 
     def send(self, update):
+        self.sent += 1
         req = urllib.request.Request(self.base + "/update", data=update.encode(), method="POST",
                                      headers={"Content-Type": "application/sparql-update"})
         with urllib.request.urlopen(req, timeout=15) as resp:
             resp.read()
 
-    def __call__(self, handoff):
-        self.handoffs.append(handoff)
-        iri = handoff["decision"]
-        fields, _ = self.desk.decision(iri)
-        seed, item_revision = self.desk.item(handoff["seed"])
-        if handoff["request"] != card.request_id(iri, fields) or fields["decidedIn"] != [seed] or \
-                handoff["itemRevision"] != item_revision:
-            raise ValueError("the handoff does not match the store")
-        previous = self.desk._head(iri, fields)
-        if previous and previous["itemRevision"] == item_revision and \
-                self.desk._settled(previous, self.desk.operator(fields["by"][0]))["status"] == "proposed":
-            return
-        self.send(publication(self.desk.config.boundary, card.build_request(
-            iri, fields, revision=previous["revision"] + 1 if previous else 1,
-            item_revision=item_revision, expires_at=int(time.time()) + 7 * 86400), previous))
+    # -- the transport the connector's half uses ----------------------------------------
+
+    def check(self):
+        pass
+
+    def post(self, body):
+        self.handoffs.append(json.loads(body))
+        status, reply = self.service.post(CONNECTOR, body)
+        self.replies.append((status, json.loads(reply)))
+        return status, reply
