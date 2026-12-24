@@ -702,6 +702,63 @@ those eligible for supersession across the snapshot.
 python3 scripts/github_ingress.py drain --preview-coalescing --spool COPY.db --actor preview
 ```
 
+### Passed Actions jobs settle without a write
+
+Most deliveries are GitHub Actions jobs that passed. The run's
+`workflow_run.completed` already records that outcome, so a passed job
+(`success` or `skipped`) is settled as `skipped`, outside the
+`--batch-limit` rows. It is never counted as `written` and records no activity
+key. Every other conclusion is written, as are all workflow runs and all
+checks from other apps.
+
+A reader takes the newest run of a check name. If a failure was written and
+its passing rerun was not, that check would stay red. A pass is therefore
+skipped only when the spool can show that no such failure exists:
+
+- `check_bad` remembers each check (repository node, head SHA, name) seen
+  with another conclusion, whatever happened to that delivery. The key
+  ignores the app and the workflow, so it can only keep too many passes.
+- `run_created` remembers when each workflow run was created. A rerun keeps
+  its run ID and creation time. A pass is written if its run is unknown, or
+  was created before the spool's history is complete.
+- On first use, and when the mapping or repository filter changes, one paged
+  scan reads the stored runs in every state. History counts as complete from
+  the later of the first stored delivery and 14 days before the scan ended.
+
+Both records are kept for 90 days. GitHub allows [reruns for 30 days][reruns]
+after the first run. The rest covers run time, delivery and drain delay. No
+request goes to Quipu or GitHub for any of this.
+
+If a failure arrives after a pass was skipped, passes of that check that are
+not older return to `pending` and both outcomes are written. They count as
+`restored`. This works while the skipped row exists, at least 14 days after it
+was received. A failure first delivered later than that is written without its
+newer pass. A delivery GitHub never sent, or the receiver refused, is unknown
+to the spool; if it is redelivered it is handled as a late failure.
+
+After an upgrade nothing is written until the index, the groups and the scan
+are complete, as for any mapping change. On a synthetic spool of 57,000 pending
+rows, 36,000 of them passed jobs, that took 13 ten-second passes; the
+previous version needed 9 to rebuild its index. Plan for that many drain
+intervals. Rolling back the drain leaves the added tables unused and does not
+requeue skipped rows. A later upgrade scans the stored rows again.
+
+[reruns]: https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs
+
+### Write log
+
+Each merged `/episode` write, including each half of a split batch, prints
+one line to stderr:
+
+```text
+github-ingress write {"bytes": 48211, "nodes": 97, "result": "written", "rows": 50, "seconds": 4.812}
+```
+
+`result` is `written`, `refused`, `uncertain` (the store may have committed)
+or `failed` (nothing was sent). `bytes` is measured before the writer trims
+repeated repository metadata, and `seconds` includes the writer's own
+follow-up requests. The line never contains names, IDs, payloads or error text.
+
 ### Batched writes: measured throughput
 
 Since #349 the `Writer` advertises `batch = True`, so one drain pass merges

@@ -19,7 +19,7 @@ import github_ingress as gi
 class Before(gi.Spool):
     """Original unbounded plan with selection frozen before supersession."""
 
-    def select_due(self, now, limit, *, actor, repos, mapping, mapping_sha):
+    def select_due(self, now, limit, *, actor, repos, mapping, mapping_sha, counts=None):
         rows = self.due(now, limit, events=("ping", *mapping["events"]))
         plan = self.supersession_plan(now, actor=actor, repos=repos, mapping=mapping,
                                       mapping_sha=mapping_sha)
