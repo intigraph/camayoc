@@ -48,7 +48,8 @@ Quipu fluent with policy `latest`. The report's fields are held in two places:
 | --- | --- |
 | host, member | the `StackInstallation` |
 | version, path, order on PATH | the `InstalledCopy` nodes of the `InstallState` |
-| observed at | `qp:asOf` on the fluent observation |
+| observed at | `qp:asOf` on the fluent observation, from the host's clock |
+| received at | `qp:recordedOn` on the fluent observation, set by Quipu from its own clock |
 | reporter | `qp:writer` on the fluent observation, set by Quipu from the credential |
 
 The fluent's value is the `InstallState` node, not a bare version. One value has
@@ -79,12 +80,16 @@ minus the reporting interval).
 | gap | `behind`, `ahead` | the copy that runs is older or newer than required |
 | gap | `missing` | the host reported that no copy is installed |
 | gap | `duplicate` | an extra copy on PATH; one row for each |
-| unknown | `not_reported` | no report since `reported_since`; the last known state is shown |
+| unknown | `not_reported` | no report both observed and received since `reported_since`; the last known state is shown |
 | unknown | `version_unknown` | the version was not read, or is not three dotted numbers |
 | unknown | `nothing_to_compare` | no requirement in force matches the role of any host |
 
 No rows means that every required pair reported in time and is current. A bad
 `reported_since` makes every pair `not_reported`, so it cannot pass as current.
+
+Both times must be inside the interval. A host whose clock is ahead could
+otherwise send one report and then read as current for as long as its clock was
+wrong. A recent receipt does not help an old observation either.
 
 `since` is the start of the gap: the later of when the version became required
 and when this state was first reported. The gap's age is now minus `since`. If a

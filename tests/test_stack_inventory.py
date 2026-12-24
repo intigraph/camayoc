@@ -18,6 +18,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -72,7 +73,8 @@ def roles(**hosts):
 def reports(host, *seen, member="tool"):
     """Fluent observations as Quipu's native writer stores them.
 
-    Each report is (tx, as_of, [(version or None, path), ...]).
+    Each report is (tx, as_of, [(version or None, path), ...]), and may end with
+    the time Quipu received it: as_of when left out, no recordedOn when None.
     """
     pair = f"{NS}installation/{host}/{member}"
     out = [f"""<{pair}> a aegis:StackInstallation ; rdfs:label "{member} on {host}" ;
@@ -80,7 +82,8 @@ def reports(host, *seen, member="tool"):
 <{pair}/fluent> a qp:Fluent ; qp:slotSubject <{pair}> ; qp:slotPredicate aegis:installState ;
     qp:inGraph <{INVENTORY}> ; qp:propertyShape aegis:StackInstallStateFluent ; qp:currentValuePolicy "latest" .
 """]
-    for tx, as_of, copies in seen:
+    for tx, as_of, copies, *received in seen:
+        received = received[0] if received else as_of
         state = f"{NS}state/{hashlib.sha256(repr((host, member, copies)).encode()).hexdigest()[:16]}"
         out.append(f'<{state}> a aegis:InstallState ; rdfs:label "state" ; aegis:copiesFound {len(copies)} .\n')
         for n, (version, path) in enumerate(copies, 1):
@@ -90,8 +93,10 @@ def reports(host, *seen, member="tool"):
                 out.append(f'<{state}/{n}> aegis:installedVersion "{version}" .\n')
         out.append(f"""<{pair}/seen/{tx}> a qp:FluentObservation ; qp:forFluent <{pair}/fluent> ; qp:originTx {tx} ;
     qp:writer <urn:example:reporter> ; qp:asOf "{as_of}"^^xsd:dateTime ;
-    qp:recordedOn "{as_of}"^^xsd:dateTime ; qp:observationValue <{state}> .
+    qp:observationValue <{state}> .
 """)
+        if received is not None:
+            out.append(f'<{pair}/seen/{tx}> qp:recordedOn "{received}"^^xsd:dateTime .\n')
     return "".join(out)
 
 
@@ -227,6 +232,27 @@ class Gap(unittest.TestCase):
         self.assertEqual(self.run_query(HEADER + requirements(record()) + roles(box="workstation")
                                         + reports("box", (1, FRESH, [("1.10.0", BIN)]))), [])
 
+    def test_current_needs_a_fresh_observation_and_a_fresh_receipt(self):
+        future = "2030-01-01T00:00:00Z"
+        cases = {  # as_of, received, reasons, since
+            "both fresh": (FRESH, FRESH, [], None),
+            "both on the boundary": (SINCE, SINCE, [], None),
+            "clock ahead, received in time": (future, FRESH, [], None),
+            "clock ahead, then silent": (future, STALE, ["not_reported"], STALE),
+            "old observation, received late": (STALE, FRESH, ["not_reported"], STALE),
+            "both stale": (STALE, STALE, ["not_reported"], STALE),
+            "no receipt": (FRESH, None, ["not_reported"], None),
+            "stale in another zone": ("2026-12-23T01:00:00+02:00", FRESH, ["not_reported"], None),
+        }
+        for name, (as_of, received, reasons, since) in cases.items():
+            with self.subTest(name):
+                rows = self.run_query(HEADER + requirements(record()) + roles(box="workstation") + reports(
+                    "box", (1, as_of, [("1.10.0", BIN)], received)))
+                self.assertEqual([r["reason"] for r in rows], reasons)
+                if since:
+                    self.assertEqual((rows[0]["status"], rows[0]["installed"], rows[0]["since"]),
+                                     ("unknown", "1.10.0", since))
+
     def test_a_malformed_interval_never_reads_as_current(self):
         facts = HEADER + requirements(record()) + roles(box="workstation") + reports(
             "box", (1, FRESH, [("1.10.0", BIN)]))
@@ -282,7 +308,7 @@ class NativeFluent(unittest.TestCase):
         except urllib.error.HTTPError as error:
             raise AssertionError(f"{route}: HTTP {error.code} {error.read().decode()[:600]}") from None
 
-    def test_observations_drive_the_gap(self):
+    def load(self, *versions):
         self.post("/graph/create", {"graph": INVENTORY})
         for name, path in (("quipu-fluents-v1", ROOT / "tests/fixtures/quipu-fluents-v1.ttl"),
                            ("camayoc-stack-inventory", SHAPES)):
@@ -297,26 +323,49 @@ class NativeFluent(unittest.TestCase):
     aegis:installedCopy <{NS}state/{v}/1> .
 <{NS}state/{v}/1> a aegis:InstalledCopy ; aegis:installedVersion "{v}" ;
     aegis:installedPath "{BIN}" ; aegis:pathOrder 1 .
-""" for v in ("1.8.0", "1.9.0"))
+""" for v in versions)
         self.post("/knot", {"turtle": facts, "graph": INVENTORY, "actor": "test", "source": "test"})
         self.post("/queries", json.loads(QUERY.read_text()))
 
-        def gap():
-            answer = self.post("/ask", {"name": "stack_install_gap",
-                                        "params": {"inventory": INVENTORY, "reported_since": SINCE}})
-            return [(r["reason"], r.get("installed"), r.get("reporter")) for r in answer["rows"]]
+    def gap(self, since=SINCE):
+        answer = self.post("/ask", {"name": "stack_install_gap",
+                                    "params": {"inventory": INVENTORY, "reported_since": since}})
+        return [(r["reason"], r.get("installed"), r.get("reporter")) for r in answer["rows"]]
 
-        def report(n, version):
-            return self.post("/fluent/observations", {
-                "graph": INVENTORY, "fluent": f"{pair}/fluent", "event": f"{pair}/seen/{n}", "subject": pair,
+    def report(self, n, version, **fields):
+        pair = f"{NS}installation/box/tool"
+        body = {"graph": INVENTORY, "fluent": f"{pair}/fluent", "event": f"{pair}/seen/{n}", "subject": pair,
                 "predicate": AEGIS + "installState", "property_shape": AEGIS + "StackInstallStateFluent",
-                "as_of": FRESH, "value": {"Term": f"<{NS}state/{version}>"}})
+                "as_of": FRESH, "value": {"Term": f"<{NS}state/{version}>"}} | fields
+        return self.post("/fluent/observations", {k: v for k, v in body.items() if v is not None})
 
-        self.assertEqual(gap(), [("not_reported", None, None)])
-        report(1, "1.8.0")
-        self.assertEqual(gap(), [("behind", "1.8.0", self.WRITER)])
-        report(2, "1.9.0")
-        self.assertEqual(gap(), [])
+    def test_observations_drive_the_gap(self):
+        self.load("1.8.0", "1.9.0")
+        self.assertEqual(self.gap(), [("not_reported", None, None)])
+        self.report(1, "1.8.0")
+        self.assertEqual(self.gap(), [("behind", "1.8.0", self.WRITER)])
+        self.report(2, "1.9.0")
+        self.assertEqual(self.gap(), [])
+
+    def test_quipu_dates_the_receipt_and_a_future_report_goes_stale(self):
+        self.load("1.9.0")
+        # The reporter can neither leave out its own time nor choose the receipt.
+        for refused in ({"as_of": None}, {"recordedOn": "2030-01-01T00:00:00Z"}, {"recorded_on": "2030-01-01T00:00:00Z"}):
+            with self.subTest(refused), self.assertRaisesRegex(AssertionError, "HTTP 4"):
+                self.report(1, "1.9.0", **refused)
+        self.assertEqual(self.gap(), [("not_reported", None, None)])
+        before = datetime.now(timezone.utc) - timedelta(seconds=1)
+        self.report(1, "1.9.0", as_of="2030-01-01T00:00:00Z")
+        after = datetime.now(timezone.utc) + timedelta(seconds=1)
+        rows = self.post("/query", {"query": "SELECT ?at FROM <" + INVENTORY + "> WHERE { "
+                                             "?seen <https://w3id.org/intigraph/quipu/ns#recordedOn> ?at }"})["rows"]
+        [received] = [datetime.fromisoformat(re.search(r"\d{4}-[\d:T.Z+-]+", str(r["at"]))[0].replace("Z", "+00:00"))
+                      for r in rows]
+        self.assertTrue(before <= received <= after, received)
+        self.assertEqual(self.gap(f"{before:%Y-%m-%dT%H:%M:%SZ}"), [])
+        # The host says nothing more, and an hour passes.
+        self.assertEqual(self.gap(f"{after + timedelta(hours=1):%Y-%m-%dT%H:%M:%SZ}"),
+                         [("not_reported", "1.9.0", self.WRITER)])
 
 
 @requires_rdflib
@@ -348,6 +397,7 @@ class Shapes(unittest.TestCase):
             "copies found but none listed": (empty, "copiesFound 0", "copiesFound 2"),
             "copy listed but none found": (reported, "copiesFound 1", "copiesFound 0"),
             "no count": (empty, "; aegis:copiesFound 0", ""),
+            "pair without a member": (reported, f"aegis:installMember <{NS}member/tool> .", "aegis:x 1 ."),
             "pair without a host": (reported, f"aegis:installHost <{NS}host/box> ;", ""),
         }
         for name, (good, old, new) in cases.items():
