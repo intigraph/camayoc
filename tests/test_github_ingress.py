@@ -1592,6 +1592,8 @@ class ReceiverTests(unittest.TestCase):
             gi.MAX_PENDING = old
 
     def test_the_pending_cap_is_bounded(self):
+        self.assertEqual(150000, gi.MAX_PENDING_CEILING)
+        gi.make_handler(self.spool, SECRET, set(), "/h", self.wake, max_pending=gi.MAX_PENDING_CEILING)
         for bad in (0, -1, gi.MAX_PENDING_CEILING + 1):
             with self.assertRaises(ValueError):
                 gi.make_handler(self.spool, SECRET, set(), "/h", self.wake, max_pending=bad)
