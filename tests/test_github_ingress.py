@@ -412,13 +412,13 @@ class PendingCoalescingTests(unittest.TestCase):
         self.assertEqual({"foreign": 2}, gi.drain_once(spool, actor="t", writer=Collect(),
                                                        repos={"other/repo"}, now=3))
 
-    def test_completed_checks_across_batches_require_same_name_and_head(self):
-        for change in ({}, {"name": "different-check"}, {"head_sha": "a" * 40}):
+    def test_completed_checks_across_batches_require_the_same_check_run(self):
+        for change in ({}, {"name": "different-check"}, {"head_sha": "a" * 40}, {"node_id": "CR_other"}):
             with self.subTest(change=change):
                 spool = gi.Spool(":memory:")
                 old = copy.deepcopy(delivery("check_run.completed")["body"])
                 new = copy.deepcopy(old)
-                new["check_run"].update(node_id="CR_other", completed_at="2026-11-01T02:00:00Z", **change)
+                new["check_run"].update(completed_at="2026-11-01T02:00:00Z", **change)
                 spool.add("old", "check_run", old, now=0)
                 spool.add("new", "check_run", new, now=1)
                 result = gi.drain_once(spool, actor="t", writer=Collect(), now=2, batch_limit=1)
@@ -569,7 +569,7 @@ class PendingCoalescingTests(unittest.TestCase):
                 path = str(Path(tmp) / "spool.db")
                 spool = gi.Spool(path)
                 old = self.run_payload(terminal=True)
-                new = self.run_payload(terminal=True, node_id="WFR_other", run_attempt=2,
+                new = self.run_payload(terminal=True,
                                        stamp="2026-11-01T02:00:00Z")
                 if legacy:
                     for payload in (old, new):

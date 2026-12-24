@@ -109,7 +109,15 @@ One record per distinct change, never updated:
 - State, where the kind has it: `githubState`, `githubMerged`,
   `githubMergeCommitSha`, `githubDraft`, `githubBaseRef`, `reviewState`
   (reused), `githubStatus`, `githubConclusion`, `githubRunAttempt`,
-  `githubMentions`, and `githubPrerelease`.
+  `githubRunStartedAt`, `githubRunPullRequests`, `githubMentions`, and
+  `githubPrerelease`. A workflow run also has `githubCreatedAt` here, because
+  a run held for approval gets a new value when it starts. The earliest is the
+  creation.
+- Run identity, on the check or workflow run itself: `githubAppId`,
+  `githubWorkflowId` and `githubRunEvent`. The run ID is the
+  `githubDatabaseId` of a workflow run and part of the `githubUrl` of an Actions
+  job; a rerun keeps it. An absent value means unknown. `githubRunEvent` and
+  `githubRunPullRequests` need a receiver that stores them.
 
 Activity keys are built from payload fields that both transports carry. The
 same change therefore gets the same key whether a webhook or the poller
@@ -667,15 +675,20 @@ Each reduction reads the current winner and updates strictly older rows
 under the same writer lock. The final completeness check and ordered batch
 selection share a transaction. Arrivals after selection enter the next pass.
 
-Groups match repository full name and node ID, event, head SHA and exact
-name. Workflow IDs and check app IDs must also match when present. Legacy
-rows missing those IDs group only with other such rows. Workflow requests
+Only rows of one check run, or of one attempt of one workflow run, form a
+group. The repository, head SHA, name, workflow ID and app ID must match too.
+An equal name proves nothing: two workflows, two triggers or two jobs of one run
+may share it. A completed row that did not end in `success` or `skipped` is
+never superseded, so every failure is written. Workflow requests
 use creation time and completions use update time. Checks use start or
 creation time for creation and completion time for completion. Receipt and
 poll times never break ties. Equal latest instants survive, including
 equivalent offsets and fractions. The greatest delivery ID at that instant
 is the audit reference for older rows. Invalid or ignored events, hydration
 placeholders and foreign repositories cannot displace another delivery.
+
+Rows an earlier release superseded by name stay superseded. This release does
+not queue them again.
 
 The reason names the replacement. Superseded rows retain their redacted
 bodies indefinitely, so monitor disk usage. The separate recruitment inbox
@@ -731,9 +744,10 @@ Both records are kept for 90 days. GitHub allows [reruns for 30 days][reruns]
 after the first run. The rest covers run time, delivery and drain delay. No
 request goes to Quipu or GitHub for any of this.
 
-If a failure arrives after a pass was skipped, passes of that check that are
-not older return to `pending` and both outcomes are written. They count as
-`restored`. This works while the skipped row exists, at least 14 days after it
+If a failure arrives after passes were skipped, all passes of that check
+return to `pending` and every outcome is written. They count as `restored`.
+Older ones return too, because a reader needs them to see two jobs that share a
+name in one attempt. This works while the skipped row exists, at least 14 days after it
 was received. A failure first delivered later than that is written without its
 newer pass. A delivery GitHub never sent, or the receiver refused, is unknown
 to the spool; if it is redelivered it is handled as a late failure.
