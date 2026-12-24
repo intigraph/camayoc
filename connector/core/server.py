@@ -25,6 +25,10 @@ The connector is only a resource server (RFC 9728). It never issues tokens.
   operator's passkey tap, through Quipu's attest routes, approves it. This version
   has no curator handoff, so the tool is unavailable and writes nothing
   (see ``card.py``).
+- **An approved decision is declared once.** ``declare_decision`` verifies the
+  signed receipt again, then writes the approved content as one declared decision
+  linked to the proposal and the receipt. The proposal stays. Anything but a
+  verified approval writes nothing, and no other record is ever superseded.
 - **Refuse, don't queue.** Writes call ``memory.record`` directly, never
   ``memory.record_or_queue``. When Quipu is unreachable the write fails with a
   plain error and nothing enters the offline queue.
@@ -48,7 +52,7 @@ Configuration (environment):
   CONNECTOR_ALLOWED_ORIGINS    comma list of browser Origins to accept
                                default https://claude.ai,https://claude.com
   CONNECTOR_HOST / CONNECTOR_PORT   listen address                       default 127.0.0.1:3070
-  CONNECTOR_CARD_FILE          JSON card configuration, for decision_status only
+  CONNECTOR_CARD_FILE          JSON card configuration, for decision_status and declare_decision
                                (see card.py). It does not enable record_decision    optional
   QUIPU_SERVER, QUIPU_AUTH_TOKEN[_FILE], CAMAYOC_*   as for cy
 """
@@ -287,6 +291,15 @@ DECISION_STATUS = {
         "iri": {"type": "string", "description": "The IRI record_decision returned."}},
         "required": ["iri"]}}
 
+DECLARE_DECISION = {
+    "name": "declare_decision",
+    "description": "Put a decision the operator has approved into declared memory, so recall shows it as a "
+                   "ruling. Works only when decision_status says approved. Safe to repeat. It never "
+                   "replaces another record.",
+    "inputSchema": {"type": "object", "properties": {
+        "iri": {"type": "string", "description": "The IRI record_decision returned."}},
+        "required": ["iri"]}}
+
 
 def _write_semantics(tool: dict) -> None:
     """What the two ruling tools do here, which differs from cy."""
@@ -335,6 +348,8 @@ def tool_list() -> list[dict]:
         out.append(tool)
     for tool in [*QUIPU_TOOLS, DECISION_STATUS]:
         out.append({**copy.deepcopy(tool), "annotations": {"title": _title(tool["name"]), **READ_ANNOTATIONS}})
+    out.append({**copy.deepcopy(DECLARE_DECISION), "annotations": {
+        "title": _title(DECLARE_DECISION["name"]), **WRITE_ANNOTATIONS, "idempotentHint": True}})
     return out
 
 
@@ -437,6 +452,40 @@ class Connector:
                 "rejected": "The operator already rejected this decision."}[state["status"]]
         return memory.Outcome(0, [f"{told} {iri}"], {"iri": iri, **state})
 
+    def _declare_decision(self, arguments: dict, principal: Principal) -> memory.Outcome:
+        """Write an approved proposal as a declared decision. The receipt decides, never the caller."""
+        iri = arguments.get("iri")
+        if not isinstance(iri, str) or not _GRAPH_IRI.match(iri.strip()):
+            return _refuse("Not recorded: iri must be one full IRI")
+        if self.desk is None:
+            return _refuse("Not recorded: this connector has no decision cards configured")
+        iri = iri.strip()
+        try:
+            fields, state = self.desk.read(iri)
+        except (card.Unknown, quipu.QuipuError) as exc:
+            return memory.Outcome(3, [f"UNKNOWN: {exc}. The approval could not be verified, so nothing was written."])
+        except card.CardError as exc:
+            return _refuse(f"Not recorded: {exc}.")
+        if not _same_identity(fields["by"][0], principal.identity):
+            return _refuse("Not recorded: this decision belongs to another operator.")
+        if state["status"] != "approved" or state["signed"] is not True:
+            return _refuse(f"Not recorded: the decision is {state['status']}, not approved. Nothing was written.")
+        values = {f["name"]: fields.get(f["name"]) for f in definitions.load()["entities"]["decision"]["fields"]}
+        values["over"] = sorted(values["over"] or [])  # the store keeps no order, and a retry must hash the same
+        if values["door"] == ["override"]:
+            values["door"] = None  # derived from doorOverride, which alone is an argument
+        for name in ("door", "doorOverride"):
+            values[name] = values[name][0] if values[name] else None
+        try:
+            out = memory.record("decision", values, client=self.client_factory(), env=self.provenance_env,
+                                source="camayoc:connector declare_decision",
+                                approval=memory.Approval(iri, state["receipt"], state["recorded_at"], fields))
+        except quipu.QuipuError as exc:
+            return memory.Outcome(3, [f"UNKNOWN whether the decision was declared: {exc}. Nothing was queued. "
+                                      "Call declare_decision with the same IRI again; it cannot be recorded twice."])
+        return memory.Outcome(out.code, out.lines, {**out.data, "proposal": iri, "receipt": state["receipt"]}
+                              if out.data else {})
+
     # -- reads ----------------------------------------------------------------------
 
     def _decision_status(self, arguments: dict) -> memory.Outcome:
@@ -512,6 +561,8 @@ class Connector:
                 return self._entity(arguments)
             if name == "decision_status":
                 return self._decision_status(arguments)
+            if name == "declare_decision":
+                return self._declare_decision(arguments, principal)
             route = _routes().get(name)
             if route is None:
                 return _refuse(f"unknown tool {name}")
@@ -549,7 +600,8 @@ class Connector:
                     "Agent memory for the signed-in operator. record_<entity> writes one typed record; "
                     "the operator identity is taken from the sign-in, never from arguments. "
                     "record_directive needs the operator's own words. record_decision only proposes: "
-                    "check decision_status before treating it as approved. "
+                    "check decision_status before treating it as approved, and once it is, call "
+                    "declare_decision so recall shows it as a ruling. "
                     "recall_<entity> and quipu_* read. Writes fail, and are not queued, when the "
                     "store is unreachable.")
             return reply

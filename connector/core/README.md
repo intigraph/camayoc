@@ -42,6 +42,7 @@ a chat app's custom connector. It needs only the standard library and
 | `record_directive` | The rule, plus the operator's own words, unchanged, in `verbatim`. Declared. | None needed, no card |
 | `record_decision` | Nothing in this version. With a curator: a proposal, marked `proposed` | A card on the operator's Brief |
 | `decision_status` | Nothing. It reads the signed receipt | - |
+| `declare_decision` | An approved decision, once, as a declared record | It needs the verified approval receipt |
 
 **Directives.** `verbatim` is required. The server can't tell what the operator
 typed from what the model wrote, so the evidence is that field and the app's
@@ -71,6 +72,8 @@ The rest of the flow is built and tested against scratch stores:
 4. The operator taps the card. The card, not the connector, calls Quipu's
    `/attest/challenge` and `/attest/commit` with their passkey.
 5. `decision_status` answers `proposed`, `deferred`, `rejected` or `approved`.
+6. Once it says `approved`, `declare_decision` puts the decision into declared
+   memory, where `recall_decision` shows it as a ruling.
 
 The connector never signs, never publishes and never stores "signed" as a value.
 For each answer it reads `/attest/receipt` and compares the signed content with
@@ -78,10 +81,34 @@ the one proposal this card allows. A decision edited after the tap has another
 request ID and no longer reads as approved. Evidence that is missing, partial or
 contradictory is an error that says `UNKNOWN`.
 
+### Declaring an approved decision
+
+Nothing calls `declare_decision` by itself. It takes the proposal's IRI, reads the
+receipt again and writes one declared decision with exactly the approved content:
+
+- `prov:wasDerivedFrom` links the proposal, which stays as it was.
+- `prov:hadPrimarySource` links the approval receipt.
+- `decidedIn` links the board item.
+
+The record's IRI comes from the receipt. So after a lost reply, or when the same
+event arrives twice, a repeat finds the first record and writes nothing. If the
+decision has been replaced since, a repeat doesn't bring it back.
+
+| Case | Result |
+|---|---|
+| Proposed, deferred or rejected; content changed after the tap | Refused, nothing written |
+| Receipt missing, unverified or for another signer or request | `UNKNOWN`, nothing written |
+| Another current record has the same subject and topic | Refused. Settle which one stands first |
+| A record from this proposal or receipt has other content | Refused |
+| Another record on the same subject and topic lands during the write | An error that names both. Neither is superseded |
+| The store stops answering during the write | `UNKNOWN`. Call it again with the same IRI |
+
+A newer proposal does not block this one: only the operator's signature counts.
+
 ### Card configuration
 
-`CONNECTOR_CARD_FILE` names a JSON file that `decision_status` needs to find cards
-and check signatures. It does not enable `record_decision`. `boundary` and each
+`CONNECTOR_CARD_FILE` names a JSON file that `decision_status` and
+`declare_decision` need to find cards and check signatures. It does not enable `record_decision`. `boundary` and each
 operator use the exact fields of the Rikuy deployment that shows the cards:
 
 ```json
@@ -123,8 +150,8 @@ receipt from Quipu's attest routes is the only proof of approval here.
 - The curator handoff. Until it exists, `record_decision` stays unavailable.
 - Withdrawing a card. When a newer proposal replaces an unsigned one, both cards
   stay up until they expire. `decision_status` says which one was replaced.
-- Moving an approved decision into the declared plane. Readers that look only
-  at declared records don't see it yet. `decision_status` does.
+- Calling `declare_decision` when the operator approves. Until something does,
+  an approved decision isn't in declared recall.
 - The issuer itself, and exposure on its own hostname on 443.
 - A stored query that names graphs inside its own template isn't narrowed by
   the `graph` override. Keep job-search queries out of the catalog the
