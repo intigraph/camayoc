@@ -675,6 +675,27 @@ Each reduction reads the current winner and updates strictly older rows
 under the same writer lock. The final completeness check and ordered batch
 selection share a transaction. Arrivals after selection enter the next pass.
 
+`drain --loop SECONDS` waits five seconds instead of SECONDS after a pass that
+ended inside the index (`coalescing: 1`). Such a pass wrote nothing and called
+no store. Every other pass keeps the full pause after it, so two writing passes
+are never closer than SECONDS. Each burst of work still ends after ten seconds.
+Within a burst the drain leaves the spool's writer lock free for a moment after
+each second of work, so a receiver does not wait for the whole burst.
+
+While the index is incomplete, the log line carries `index` with `step`, `read`
+and `total`. The steps are `map` (due pending runs), `history` (every stored
+delivery, in ID order) and `settle` (superseded states and proven passes). The
+spool metrics file exports the same as
+`camayoc_github_ingress_index_building`,
+`camayoc_github_ingress_index_read_rows{step}` and
+`camayoc_github_ingress_index_total_rows{step}`. The row gauges are absent once
+the index is complete. No growth of `read` over several passes means the index
+is stuck.
+
+Progress is only a report. If it cannot be read, the log says `"index":
+"unknown"`, the prior metrics snapshot stays, and the drain goes on. The pass
+result alone decides the pause.
+
 Only rows of one check run, or of one attempt of one workflow run, form a
 group. The repository, head SHA, name, workflow ID and app ID must match too.
 An equal name proves nothing: two workflows, two triggers or two jobs of one run

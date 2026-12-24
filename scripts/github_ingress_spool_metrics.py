@@ -10,7 +10,26 @@ import time
 STOPPED_STATE = 'drain_batches_stopped_total:'
 
 
-def publish_spool_metrics(spool, path: Path | None, *, now: float | None = None) -> None:
+def _index_lines(index: dict | None) -> str:
+    """Gauges for the run index: None when the caller does not drain, {} when complete."""
+    if index is None:
+        return ''
+    lines = ('# HELP camayoc_github_ingress_index_building 1 while the drain reads its run index and cannot write.\n'
+             '# TYPE camayoc_github_ingress_index_building gauge\n'
+             f'camayoc_github_ingress_index_building {int(bool(index))}\n')
+    if index:
+        if index['step'] not in ('map', 'history', 'settle'):
+            raise ValueError('invalid index step')
+        for name, text in (('read', 'Rows the current index step has read.'),
+                           ('total', 'Rows the current index step has to read.')):
+            lines += (f'# HELP camayoc_github_ingress_index_{name}_rows {text}\n'
+                      f'# TYPE camayoc_github_ingress_index_{name}_rows gauge\n'
+                      f'camayoc_github_ingress_index_{name}_rows{{step="{index["step"]}"}} {int(index[name])}\n')
+    return lines
+
+
+def publish_spool_metrics(spool, path: Path | None, *, now: float | None = None,
+                          index: dict | None = None) -> None:
     """Preserve the prior snapshot on an unreadable spool; failures are nonfatal."""
     if path is None:
         return
@@ -33,7 +52,7 @@ def publish_spool_metrics(spool, path: Path | None, *, now: float | None = None)
                 f'camayoc_github_ingress_spool_snapshot_timestamp_seconds {stamp:.0f}\n'
                 '# HELP camayoc_github_ingress_drain_batches_stopped_total Drain passes stopped on an indeterminate write.\n'
                 '# TYPE camayoc_github_ingress_drain_batches_stopped_total counter\n'
-                + lines).encode()
+                + lines + _index_lines(index)).encode()
         tmp = path.with_name(path.name + '.tmp')
         try:
             tmp.write_bytes(data)
