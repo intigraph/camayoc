@@ -99,6 +99,9 @@ class NamedQueryIntegrationTests(unittest.TestCase):
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
+        # tearDownClass does not run when setUpClass fails; these do, last one first.
+        cls.addClassCleanup(cls.proc.wait, timeout=5)
+        cls.addClassCleanup(cls.proc.kill)
         for _ in range(50):
             try:
                 cls.request("/health")
