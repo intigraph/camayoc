@@ -122,13 +122,20 @@ def add_caller_options(parser):
                         help='attribution only: label of the reaction making this call (needs --caller-event)')
     parser.add_argument('--caller-event', dest='caller.event', metavar='EVENT_ID',
                         help='attribution only: event ID of the firing (needs --caller-reaction)')
+    parser.add_argument('--caller-attempt', dest='caller.attempt', metavar='UUID4',
+                        help='attribution only: canonical lowercase UUIDv4 the caller made for this one attempt '
+                             '(needs --caller-reaction and --caller-event)')
 
 
 def split_caller(values):
     """Separate parsed caller options from command arguments: (arguments, caller or None)."""
     values = dict(values)
-    caller = (values.pop('caller.reaction', None), values.pop('caller.event', None))
-    return values, None if caller == (None, None) else caller
+    pair = (values.pop('caller.reaction', None), values.pop('caller.event', None))
+    attempt = values.pop('caller.attempt', None)
+    # An attempt without its pair stays visible here, so the call refuses it.
+    if attempt is not None:
+        return values, (*pair, attempt)
+    return values, None if pair == (None, None) else pair
 
 
 def add_parsers(sub):

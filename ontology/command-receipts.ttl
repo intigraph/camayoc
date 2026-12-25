@@ -3,10 +3,15 @@
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
 
-# Reuse the exact declaration in camayoc_cli/data/recipes.shapes.ttl. Keeping it
-# separate documents the term without publishing the private receipt shapes.
-# The term is new, so it has no legacy identifier, mapping pair or alias.
+# Reuse the exact declarations in camayoc_cli/data/recipes.shapes.ttl. Keeping them
+# separate documents the terms without publishing the private receipt shapes.
+# The terms are new, so they have no legacy identifier, mapping pair or alias.
 camayoc:callerReaction a rdf:Property ;
     rdfs:label "caller reaction" ;
     rdfs:comment "Label of the reaction whose firing made the call, as stated by the caller. Attribution only: it authorises nothing. With q:eventId it identifies the firing." ;
+    rdfs:range xsd:string .
+
+camayoc:callerAttempt a rdf:Property ;
+    rdfs:label "caller attempt" ;
+    rdfs:comment "UUIDv4 the caller made for one attempt at a call, as stated by the caller. Attribution only: it authorises nothing, and it is not the receipt's own identity. It separates repeated attempts that share a camayoc:callerReaction and q:eventId." ;
     rdfs:range xsd:string .

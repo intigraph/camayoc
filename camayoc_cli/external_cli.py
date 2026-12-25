@@ -22,7 +22,10 @@ XSD = 'http://www.w3.org/2001/XMLSchema#dateTime'
 # Attribution supplied by an event-driven caller, never authority or payload.
 CALLER_REACTION = 'https://w3id.org/intigraph/camayoc/core/ns#callerReaction'
 CALLER_EVENT = Q + 'eventId'
+CALLER_ATTEMPT = 'https://w3id.org/intigraph/camayoc/core/ns#callerAttempt'
 CALLER_TOKEN = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/#@?&=+,~%-]{0,255}')
+# Canonical lowercase UUIDv4, so one attempt has exactly one spelling.
+CALLER_UUID4 = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}')
 
 
 class Refused(ValueError):
@@ -32,11 +35,13 @@ class Refused(ValueError):
 
 
 def check_caller(caller):
-    """Return a caller's complete (reaction label, event ID) pair, or None for a direct call."""
+    """Return (reaction label, event ID[, attempt UUIDv4]), or None for a direct call."""
     if caller is None:
         return None
-    if (not isinstance(caller, (tuple, list)) or len(caller) != 2
-            or not all(isinstance(v, str) and CALLER_TOKEN.fullmatch(v) for v in caller)):
+    if (not isinstance(caller, (tuple, list)) or len(caller) not in (2, 3)
+            or not all(isinstance(v, str) for v in caller)
+            or not all(CALLER_TOKEN.fullmatch(v) for v in caller[:2])
+            or not all(CALLER_UUID4.fullmatch(v) for v in caller[2:])):
         raise Refused('invalid caller context')
     return tuple(caller)
 
@@ -99,8 +104,8 @@ def receipt(path, declaration, hashes, arguments, started, outcome, reason=None,
         triples.append((rec, namespace+key, json.dumps(value)))
     if caller:
         # On the Receipt: the CommandCall envelope is closed.
-        triples.append((rec, CALLER_REACTION, json.dumps(caller[0])))
-        triples.append((rec, CALLER_EVENT, json.dumps(caller[1])))
+        for predicate, value in zip((CALLER_REACTION, CALLER_EVENT, CALLER_ATTEMPT), caller):
+            triples.append((rec, predicate, json.dumps(value)))
     if reason:
         triples.append((rec, Q+'callRejectionReason', json.dumps(reason)))
     path.parent.mkdir(parents=True, exist_ok=True)

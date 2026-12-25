@@ -55,8 +55,8 @@ existing absolute `receipts` override is supported. It remains private, mode
 Successful Receipts assert the four fields and `noOp` as string literals under
 the declaration's namespace. Rejected Receipts contain a closed rejection
 reason and no pin evidence. Calls retain only their argument digest.
-An event-driven caller can add its reaction label and event ID to every Receipt;
-see [caller context](interfaces-v0.md#caller-context).
+An event-driven caller can add its reaction label, event ID and attempt UUID to
+every Receipt; see [caller context](interfaces-v0.md#caller-context).
 Before executing, the adapter looks for a prior asserted receipt for the same
 command and argument digest. A missing or different recipe IRI, recipe
 SHA-256 or program hash in that evidence refuses reuse and execution. A match returns its validated evidence and writes

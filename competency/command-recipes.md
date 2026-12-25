@@ -10,3 +10,4 @@ Executable checks live in the brief interface and recipe tests.
 4. Can a graph command carry its stored query or shaped write without a shell?
 5. Which reaction and event caused an asserted or rejected call, or was the
    call made directly?
+6. Which of the caller's attempts at one event does each receipt belong to?

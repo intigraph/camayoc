@@ -609,6 +609,7 @@ SLICES["command-recipes"] = {
     3: {"expressible": "Offline tests exercise lookup ambiguity, changed content and receipt mismatches through the adapter and SHACL."},
     4: {"expressible": "The sparql recipe body identifies the stored query or shaped record. Offline tests check dispatch by reach."},
     5: {"expressible": "Private receipts record callerReaction and eventId together, or neither for a direct call. No named receipt query is installed."},
+    6: {"expressible": "Private receipts record callerAttempt beside the pair when the caller supplies it. Offline tests keep repeated attempts apart. No named receipt query is installed."},
 }
 
 SLICES["decision-doors"] = {
