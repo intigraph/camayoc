@@ -54,18 +54,25 @@ class Input(unittest.TestCase):
 class Store(unittest.TestCase):
     free = ("--max-per-hour", 25, "--quiet-minutes", "10-20")
 
-    def setUp(self):
+    @classmethod
+    def setUpClass(cls):
+        """One server for all tests; each test has releases of its own."""
         from test_memory_write_safe_profiles import lab
-        self.enterContext(mock.patch.dict(os.environ, QUIPU_BASE_NS=ONT))
-        self.post = self.enterContext(lab(base_ns=ONT, server=QUIPU_GITHUB_SERVER))
+        cls.enterClassContext(mock.patch.dict(os.environ, QUIPU_BASE_NS=ONT))
+        cls.post = staticmethod(cls.enterClassContext(lab(base_ns=ONT, server=QUIPU_GITHUB_SERVER)))
+        for path, body in (("/shapes", {"action": "load", "name": "github-test",
+                                        "turtle": (ROOT / "shapes/github.shapes.ttl").read_text()}),
+                           ("/graph/create", {"graph": gi.graph_iri()})):
+            if cls.post(path, body)[0] != 200:
+                raise AssertionError(f"{path} refused")
+
+    def setUp(self):
+        self.nodes = [f"RE_{self._testMethodName}_{n}" for n in ("one", "two", "three")]
         self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.updates = 0
         self.clock = 1_800_000_000 // 3600 * 3600 + 1800  # half past, outside the quiet minutes
         self.enterContext(mock.patch.object(repair.time, "time", lambda: self.clock))
-        self.assertEqual(200, self.post("/shapes", {"action": "load", "name": "github-test",
-                         "turtle": (ROOT / "shapes/github.shapes.ttl").read_text()})[0])
-        self.assertEqual(200, self.post("/graph/create", {"graph": gi.graph_iri()})[0])
-        for node in ("RE_one", "RE_two", "RE_three"):
+        for node in self.nodes:
             draft = gi.episode_for("release", payload("edited", node, draft=True), actor="tester")[0]
             release, = [n for n in draft["nodes"] if n["type"] == "GitHubRelease"]
             release["properties"]["githubUrl"] = TEMP
@@ -86,10 +93,10 @@ class Store(unittest.TestCase):
 
     def plan(self) -> tuple[Path, str]:
         source, plan = self.dir / "in.jsonl", self.dir / "plan.json"
-        source.write_text("\n".join(json.dumps(line(n)) for n in ("RE_one", "RE_two", "RE_three", "RE_absent")))
+        source.write_text("\n".join(json.dumps(line(n)) for n in (*self.nodes, "RE_absent")))
         code, text = self.cli("plan", source, "--out", plan, "--pause", 0)
         self.assertEqual(0, code, text)
-        self.assertIn(f"replace\tRE_one\t{TEMP}\t{BASE}v1.2.0\n", text)
+        self.assertIn(f"replace\t{self.nodes[0]}\t{TEMP}\t{BASE}v1.2.0\n", text)
         summary = json.loads(text.splitlines()[-1])
         self.assertEqual({"replace": 3, "not-stored": 1}, summary["states"])
         return plan, summary["sha256"]
@@ -99,12 +106,12 @@ class Store(unittest.TestCase):
                          client="t")["rows"]
         return {(r["s"], r["p"], str(r["o"])) for r in rows}
 
-    def published(self, node="RE_one") -> int:
+    def published(self, node) -> int:
         return self.post("/episode", gi.episode_for("release", payload("published", node), actor="tester")[0])[0]
 
     def test_plan_check_apply_repeat_and_reverse(self):
         before = self.triples()
-        self.assertEqual(400, self.published())
+        self.assertEqual(400, self.published(self.nodes[0]))
         plan, sha = self.plan()
         apply = ("apply", plan, "--expect-sha256", sha, *self.free, "--actor", "tester", "--pause", 0)
         dry = [self.cli(*args) for args in (("check", plan, "--pause", 0), ("check", plan, "--pause", 0), apply)]
@@ -117,7 +124,7 @@ class Store(unittest.TestCase):
         self.assertNotEqual(first["result_sha256"], json.loads(self.cli("check", plan, "--pause", 0)[1])["result_sha256"])
         self.assertEqual({"done": 1, "replaced": 2}, json.loads(self.cli(*apply, "--confirm")[1])["states"])
         after = self.triples()
-        names = ["aegis:github." + n for n in ("RE_one", "RE_two", "RE_three")]
+        names = ["aegis:github." + n for n in self.nodes]
         self.assertEqual({(n, "aegis:githubUrl", TEMP) for n in names}, before - after)
         self.assertEqual({(n, "aegis:githubUrl", BASE + "v1.2.0") for n in names}, after - before)
         self.assertEqual({"done": 3}, json.loads(self.cli(*apply, "--confirm")[1])["states"])
@@ -162,7 +169,7 @@ class Store(unittest.TestCase):
         plan, sha = self.plan()
         self.assertEqual(0, self.cli("apply", plan, "--expect-sha256", sha, *self.free, "--actor", "t",
                                      "--pause", 0, "--confirm")[0])
-        self.assertEqual([200] * 3, [self.published(n) for n in ("RE_one", "RE_two", "RE_three")])
+        self.assertEqual([200] * 3, [self.published(n) for n in self.nodes])
 
     def test_it_stops_when_the_store_or_the_plan_changed(self):
         plan, sha = self.plan()
