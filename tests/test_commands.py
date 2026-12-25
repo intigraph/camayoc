@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+from datetime import datetime, timezone
 import io
 import json
 import os
@@ -14,6 +15,7 @@ import tempfile
 import unittest
 from unittest import mock
 import urllib.error
+import urllib.parse
 import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -124,11 +126,24 @@ class OnServer(unittest.TestCase):
     def approve(self, domain, *extra, answer=None):
         return self.cy('commands', 'approve', domain, *extra, answer=answer)
 
+    def patch(self, turtle, source, **attribution):
+        """Post a change-set file whose header names `source`."""
+        body = (f'# quipu-changeset: v1\n# source: {source}\n{PREFIXES_SPARQL}\n'
+                f'INSERT DATA {{ GRAPH <{commands.APPROVALS}> {{ {turtle} }} }}')
+        request = urllib.request.Request(
+            f'{quipu.server()}/patch?{urllib.parse.urlencode(attribution)}', body.encode(),
+            {'Content-Type': 'application/sparql-update', 'X-Quipu-Agent': 'someone', 'X-Quipu-Harness': 'cli'})
+        try:
+            with urllib.request.urlopen(request) as response:
+                self.assertTrue(json.load(response)['applied'])
+        except urllib.error.HTTPError as exc:
+            self.fail(exc.read().decode())
+
     def current(self, domain):
         """{command: the recipe body that is approved right now}."""
         client = quipu.Client()
         records, _ = commands.read(client, domain)
-        rulings, _ = commands.approvals(client)
+        rulings = commands.approvals(client)[0]
         found = {}
         for name, versions in records.items():
             with contextlib.suppress(commands.Invalid):
@@ -219,7 +234,7 @@ class Approve(OnServer):
     def test_a_changed_shape_help_or_reach_changes_the_evidence(self):
         self.put('hash', people('hash'))
         self.approve('hash', answer='y')
-        rulings, _ = commands.approvals(quipu.Client())
+        rulings = commands.approvals(quipu.Client())[0]
         graph = commands.GRAPH + 'hash'
 
         def replace(old, new):
@@ -353,6 +368,185 @@ class Approve(OnServer):
         self.assertEqual(0, code, err)
         self.assertIn('Revoked 2 command(s) of origin.', out)
         self.assertEqual(2, self.cy('commands', 'revoke', 'origin')[0])
+
+    def one(self, domain, name):
+        """The one version of a command that the store holds."""
+        (record,) = commands.read(quipu.Client(), domain)[0][f'{domain}.{name}'].values()
+        return record
+
+    def test_a_change_set_file_cannot_bring_an_approval(self):
+        self.put('patched', people('patched'))
+        find, source = self.one('patched', 'find'), commands._written_by(commands._store_id(quipu.Client()))
+        subject = 'urn:example:patched'
+        self.patch(ruling(subject, find), source)
+        (write,) = {json.dumps([e['transaction']['source'], e['transaction']['actor'], e['provenance']['state']])
+                    for e in quipu.Client()._request('/entity_history', {
+                        'iri': subject, 'graph': commands.APPROVALS,
+                        'source_store_id': commands._store_id(quipu.Client())})['history']}
+        # Both columns are as `cy` leaves them. Only the actor is missing.
+        self.assertEqual([source, None, 'observed'], json.loads(write))
+        self.patch(ruling(subject + '-other', find), source, actor='another@example')
+        self.assertEqual({}, self.current('patched'))
+        out = self.cy('commands', 'list')[1]
+        self.assertIn('patched.find  READS  not approved', out)
+        for name in (subject, subject + '-other'):
+            self.assertIn(f'{name}  not written by the one it names as approver, does not count', out)
+        self.assertIn('no command of patched is approved', self.cy('commands', 'revoke', 'patched')[2])
+
+    def approve_as(self, domain, who):
+        """Another person approves what is on offer, or the same preview at the same time."""
+        with mock.patch.object(commands, '_actor', return_value=who):
+            versions = commands.read(quipu.Client(), domain)[0].values()
+            commands._rule(quipu.Client(), [(r['recipe_iri'], r['evidence'], 'approve')
+                                            for found in versions for r in found.values()])
+
+    def strip_rejections(self):
+        """What a promoted share can do: take the rejections out of the approvals graph."""
+        ns = 'http://aegis.gastown.local/ontology/'
+        rejected = {s for s, p, o in self.approvals_graph() if (p, o) == (ns + 'outcome', 'reject')}
+        self.assertTrue(rejected)
+        quipu.Client().delete_subjects(sorted(rejected), commands.APPROVALS, 't', 'share-promotion:t')
+
+    def test_revoke_takes_back_the_approval_of_everyone(self):
+        self.put('both2', people('both2'))
+        self.assertEqual(0, self.approve('both2', answer='y')[0])
+        self.approve_as('both2', 'another@example')
+        code, out, err = self.cy('commands', 'revoke', 'both2')
+        self.assertEqual(0, code, err)
+        self.assertIn('Revoked 2 command(s) of both2.', out)
+        self.strip_rejections()
+        self.assertEqual({}, self.current('both2'))
+        self.assertIn('no command of both2 is approved', self.cy('commands', 'revoke', 'both2')[2])
+
+    def test_revoke_leaves_no_fact_of_an_approval(self):
+        for micros in (0, 100000, 123456):
+            with self.subTest(micros):
+                domain = f'whole{micros}'
+                self.put(domain, people(domain))
+                before = {s for s, _, _ in self.approvals_graph()}
+                with mock.patch.object(commands, 'datetime', wraps=datetime) as clock:
+                    clock.now.return_value = datetime(2026, 12, 25, 10, 20, 30, micros, timezone.utc)
+                    self.assertEqual(0, self.approve(domain, answer='y')[0])
+                given = {s for s, _, _ in self.approvals_graph()} - before
+                self.assertEqual(2, len(given))
+                self.assertEqual(0, self.cy('commands', 'revoke', domain)[0])
+                self.assertEqual([], [fact for fact in self.approvals_graph() if fact[0] in given])
+
+    def test_a_stopped_revoke_says_what_is_left_and_can_be_finished(self):
+        self.put('half', people('half'))
+        self.assertEqual(0, self.approve('half', answer='y')[0])
+        real, calls = quipu.Client.delete_subjects, []
+
+        def fails_once(client, *args):
+            calls.append(args)
+            if len(calls) == 1:
+                raise quipu.QuipuError('/update failed: HTTP 503 busy')
+            return real(client, *args)
+
+        with mock.patch.object(quipu.Client, 'delete_subjects', fails_once):
+            code, out, err = self.cy('commands', 'revoke', 'half')
+        self.assertEqual((2, ''), (code, out))
+        self.assertRegex(err, r'not finished, these approvals are still in the store: half\.(find|record) by \S+; '
+                              'run it again to withdraw them. /update failed: HTTP 503 busy')
+        self.assertEqual(2, len(calls))  # the other one is withdrawn all the same
+        self.assertEqual({}, self.current('half'))
+        code, out, err = self.cy('commands', 'revoke', 'half')
+        self.assertEqual(0, code, err)
+        self.assertIn('Revoked 1 command(s) of half.', out)
+        self.strip_rejections()
+        self.assertEqual({}, self.current('half'))
+        self.assertIn('no command of half is approved', self.cy('commands', 'revoke', 'half')[2])
+
+    def test_a_stopped_approval_of_an_update_can_be_finished(self):
+        self.put('update', people('update'))
+        self.assertEqual(0, self.approve('update', answer='y')[0])
+        old = self.one('update', 'find')
+        self.put('update', command('update.find', 'read', 'Find people by name', 'ex:FindInput')
+                 + recipe('update.find', 'read', {'query': FIND.format(field='label')}))
+        real = quipu.Client.delete_subjects
+
+        def fails(client, subjects, graph, *args):
+            if graph == commands.APPROVALS:
+                raise quipu.QuipuError('busy')
+            return real(client, subjects, graph, *args)
+
+        with mock.patch.object(quipu.Client, 'delete_subjects', fails):
+            code, _, err = self.approve('update', answer='y')
+        self.assertEqual(2, code)
+        self.assertIn('not finished, these approvals are still in the store: update.find by ', err)
+        code, out, err = self.approve('update')
+        self.assertEqual(0, code, err)
+        self.assertIn('Finished withdrawing earlier approvals that were already rejected.', out)
+        self.strip_rejections()
+        rulings = commands.approvals(quipu.Client())[0]
+        self.assertNotIn((old['recipe_iri'], old['evidence']), rulings)
+        self.assertEqual({'update.find', 'update.record'}, set(self.current('update')))
+
+    def test_an_approval_by_the_first_version_must_be_given_again(self):
+        self.put('older', people('older'))
+        with mock.patch.object(commands, '_written_by', return_value=commands.OLD_SOURCE):
+            with self.assertRaisesRegex(commands.Refused, 'does not show it as the latest one'):
+                self.approve_as('older', 'someone@example')
+        subjects = [s for s, p, o in self.approvals_graph() if p.endswith('/by') and o == 'someone@example']
+        self.assertEqual(2, len(subjects))
+        self.assertEqual({}, self.current('older'))
+        out = self.cy('commands', 'list')[1]
+        self.assertIn('older.find  READS  not approved', out)
+        for subject in subjects:
+            self.assertIn(f'{subject}  given with an earlier version of cy, does not count; approve the command again', out)
+        # The first version would still count them, so they are withdrawn too.
+        self.assertEqual(0, self.cy('commands', 'revoke', 'older')[0])
+        self.assertFalse(set(subjects) & {s for s, _, _ in self.approvals_graph()})
+        self.assertEqual(0, self.approve('older', answer='y')[0])
+        self.assertEqual({'older.find', 'older.record'}, set(self.current('older')))
+
+    def test_a_revoke_by_the_first_version_counts(self):
+        self.put('oldrevoke', people('oldrevoke'))
+        self.assertEqual(0, self.approve('oldrevoke', answer='y')[0])
+        rulings = commands.approvals(quipu.Client())[0]
+        with mock.patch.object(commands, '_written_by', return_value=commands.OLD_SOURCE):
+            commands._rule(quipu.Client(), [(*about, 'reject') for about, r in rulings.items()
+                                            if r['name'].startswith('oldrevoke.')])
+        self.assertEqual({}, self.current('oldrevoke'))
+        # It did not retract the approvals. They still stand, so this version can.
+        self.assertEqual(0, self.cy('commands', 'revoke', 'oldrevoke')[0])
+        self.strip_rejections()
+        self.assertEqual({}, self.current('oldrevoke'))
+
+    def test_a_history_that_cannot_be_read_never_helps_a_command(self):
+        self.put('blind', people('blind'))
+        self.assertEqual(0, self.approve('blind', answer='y')[0])
+        real = quipu.Client._request
+
+        def blind(outcome):
+            def request(client, path, body=None, timeout=None):
+                if path == '/entity_history':
+                    facts = {o for s, _, o in graph if s == body['iri']}
+                    if outcome in facts and any(':blind.' in o for o in facts):
+                        raise quipu.QuipuError('/entity_history failed: history row cap exceeded')
+                return real(client, path, body, timeout)
+            return mock.patch.object(quipu.Client, '_request', request)
+
+        graph = self.approvals_graph()
+        with blind('approve'):
+            self.assertEqual({}, self.current('blind'))
+            self.assertIn('its history cannot be read, does not count', self.cy('commands', 'list')[1])
+        with mock.patch.object(quipu.Client, 'delete_subjects', side_effect=quipu.QuipuError('busy')):
+            self.assertEqual(2, self.cy('commands', 'revoke', 'blind')[0])
+        graph = self.approvals_graph()
+        with blind('reject'):
+            self.assertEqual({}, self.current('blind'))
+            self.assertIn('its history cannot be read; what it rejects stays not approved', self.cy('commands', 'list')[1])
+        with blind('approve'):  # it may be a real one, so it is withdrawn
+            self.assertEqual(0, self.cy('commands', 'revoke', 'blind')[0])
+        self.strip_rejections()
+        self.assertEqual({}, self.current('blind'))
+
+    def test_the_help_says_that_an_approval_is_a_record(self):
+        code, out, _ = self.cy('commands', '--help')
+        self.assertEqual(0, code)
+        self.assertIn('An approval is a record, not a barrier: a client with write access to the store can imitate it.',
+                      ' '.join(out.split()))
 
     def test_approvals_that_go_to_another_store_are_refused(self):
         self.put('away', people('away'))
