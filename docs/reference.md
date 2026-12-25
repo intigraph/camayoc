@@ -28,3 +28,25 @@ Measured on 2026-11-28: **124 competency questions** across eleven slices —
 that counts query files, not covered questions. Re-run the coverage command
 and count the 66 `queries/*.json` plus one `queries/*.rq` file to refresh
 these figures.
+
+## Approving the commands of a pendant
+
+A pendant can declare questions and commands in its `competency.toml`. Pulling
+one never makes them runnable. `cy pendant enable` is the step that approves
+them.
+
+| command | what it does |
+|---|---|
+| `cy pendant enable <dir> --as <name>` | have Quipu verify the pendant, show each query or template with READS or WRITES and where it came from, and ask once |
+| `cy pendant list` | the approved pendants, their target store and their commands |
+| `cy pendant disable <name>` | remove an approval |
+
+The approved text is kept in `~/.config/camayoc/pendants/<name>.json`, readable
+only by you, with who approved it and when. After an update, run `enable` again:
+it asks only about new or changed commands, and until you agree the earlier text
+stays in force. Without a terminal, `enable` prints the preview and a digest, and
+`--accept <digest>` approves exactly what was shown. That records consent; it
+does not stop an agent that has a shell.
+
+This needs Python 3.11 and quipu 0.18 or newer. This version records approvals
+only; running the commands is not implemented yet.
