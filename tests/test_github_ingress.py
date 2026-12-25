@@ -759,6 +759,52 @@ class BatchTests(unittest.TestCase):
             gi.main(["drain", "--spool", ":memory:", "--actor", "t", "--write-node-limit", "-1"])
         self.assertEqual(2, exc.exception.code)
 
+    def test_node_limit_reaches_the_writes_from_the_drain_command(self):
+        for flags, largest in ((["--write-node-limit", "7"], 7), ([], 17)):
+            with self.subTest(flags=flags), tempfile.TemporaryDirectory() as tmp:
+                path, writer = str(Path(tmp) / "s.db"), self.writer()
+                spool = gi.Spool(path)
+                for delivery_id, body in self.spool().conn.execute("SELECT id, body FROM deliveries"):
+                    spool.add(delivery_id, "check_run", json.loads(body), now=0)
+                spool.conn.close()
+                with patch.object(gi, "Writer", return_value=writer), contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(0, gi.main(["drain", "--spool", path, "--actor", "t", "--post", *flags]))
+                self.assertEqual(8, sum(n["type"] == "GitHubActivity" for b in writer.bodies for n in b["nodes"]))
+                self.assertEqual(largest, max(len(b["nodes"]) for b in writer.bodies))
+
+    def test_node_limit_reaches_the_writes_from_the_loop(self):
+        spool, writer, stop, wake = self.spool(), self.writer(), threading.Event(), threading.Event()
+
+        def write(body):
+            writer(body)
+            stop.set()
+            wake.set()
+
+        write.batch = True
+        gi.run_drain_loop(spool, actor="t", writer=write, repos=None, wake=wake, stop=stop, node_limit=7)
+        self.assertEqual(8, sum(n["type"] == "GitHubActivity" for b in writer.bodies for n in b["nodes"]))
+        self.assertEqual(7, max(len(b["nodes"]) for b in writer.bodies))
+
+    def test_serve_and_poll_hand_the_node_limit_on(self):
+        class Started(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            secret = Path(tmp) / "secret"
+            secret.write_text("fixture")
+            common = ["--spool", ":memory:", "--actor", "t", "--repo", "o/r", "--write-node-limit", "7"]
+            with patch.object(gi, "LimitedServer"), \
+                    patch.object(gi.threading, "Thread", side_effect=Started) as thread:
+                with self.assertRaises(Started):
+                    gi.main(["serve", *common, "--secret-file", str(secret), "--listen", "127.0.0.1:0"])
+            self.assertIs(gi.run_drain_loop, thread.call_args.kwargs["target"])
+            self.assertEqual(7, thread.call_args.kwargs["kwargs"]["node_limit"])
+            with patch.object(gi.Poller, "cycle", return_value={}), \
+                    patch.object(gi, "drain_once", return_value={}) as drain, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(0, gi.main(["poll", *common, "--once"]))
+            self.assertEqual(7, drain.call_args.kwargs["node_limit"])
+
     def test_write_size_never_exceeds_a_lowered_batch_limit(self):
         spool, writer = self.spool(), self.writer()
         spool.set_state(gi.BATCH_SIZE_STATE, 50)
