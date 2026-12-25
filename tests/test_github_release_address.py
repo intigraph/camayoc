@@ -17,7 +17,6 @@ from pathlib import Path
 from unittest import mock
 
 import github_ingress as gi
-import planes
 from quipu_bin_guard import QUIPU_GITHUB_SERVER, requires_quipu_github_server
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -72,6 +71,7 @@ class Mapping(unittest.TestCase):
 
 class RefusalReason(unittest.TestCase):
     def reason(self, answer: bytes) -> str:
+        import planes  # here, not at the top: the drain imports it late, and another test may replace it
         spool = gi.Spool(":memory:")
         spool.add("d", "release", payload("published"), now=0)
         writer = gi.Writer()
@@ -97,7 +97,7 @@ class RefusalReason(unittest.TestCase):
     def test_a_long_answer_is_still_cut(self):
         reason = self.reason(b"x" * 100_000)
         self.assertLessEqual(len(reason), 500)
-        self.assertEqual(planes.ERROR_BODY_LIMIT, reason.count("x"))
+        self.assertEqual(400, reason.count("x"))
 
 
 @requires_quipu_github_server
