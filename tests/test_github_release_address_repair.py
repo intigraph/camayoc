@@ -165,6 +165,83 @@ class Store(unittest.TestCase):
                 self.cli("apply", plan, "--expect-sha256", sha, *given, "--actor", "t", "--confirm")
         self.assertEqual(0, self.updates)
 
+    def write(self, plan, sha, *limits) -> tuple[int, str]:
+        return self.cli("apply", plan, "--expect-sha256", sha, *(limits or self.free), "--actor", "t",
+                        "--pause", 0, "--confirm")
+
+    def test_a_write_with_a_lost_answer_is_noted_and_counts_after_a_restart(self):
+        plan, sha = self.plan()
+        log, noted = plan.with_name(plan.name + ".writes"), []
+
+        def lost(path, body, **how):
+            if path == "/update":
+                noted.extend(json.loads(text)["node_id"] for text in
+                             (log.read_text().splitlines() if log.exists() else []))
+            answer = self.send(path, body, **how)
+            if path == "/update":
+                raise planes.PlaneError("no answer")
+            return answer
+        with mock.patch.object(planes, "_post", lost):
+            self.assertEqual(2, self.write(plan, sha)[0])
+        self.assertEqual(([self.nodes[0]], 1), (noted, self.updates))  # noted before it was sent
+        code, text = self.write(plan, sha, "--max-per-hour", 1, "--quiet-minutes", "10-20")
+        self.assertEqual((0, {"done": 1, "paused": "hour used up"}), (code, json.loads(text)["states"]))
+        self.assertEqual(1, self.updates)
+
+    def test_it_stops_after_one_write_that_is_not_confirmed(self):
+        plan, sha = self.plan()
+        good = {"conforms": True, "asserted": 1, "retracted": 1}
+        # The first answer is right but nothing was stored: only the read after the write shows it.
+        for arrives, answer in ((False, good), (True, good | {"asserted": 2}), (True, good | {"retracted": 0}),
+                                (True, good | {"conforms": False})):
+            def odd(path, body, **how):
+                if path != "/update":
+                    return self.send(path, body, **how)
+                if arrives:
+                    self.send(path, body, **how)
+                else:
+                    self.updates += 1
+                return answer
+            self.updates = 0
+            with self.subTest(arrives=arrives, answer=answer), mock.patch.object(planes, "_post", odd):
+                code, text = self.write(plan, sha)
+                self.assertEqual((2, 1), (code, self.updates), text)
+                self.assertIn("replacement not confirmed", text)
+
+    def test_the_update_changes_nothing_if_another_address_is_stored(self):
+        plan, _ = self.plan()
+        rows = repair.load(plan)
+        for row, other in zip(rows, (BASE + "untagged-00000000000000000002", None)):
+            who = f"{repair.subject(row['node_id'])} <{ONT}githubUrl>"
+            graph = f"GRAPH <{gi.graph_iri()}>"
+            put = f"INSERT {{ {graph} {{ {who} {json.dumps(other)} }} }} " if other else ""
+            self.send("/update", {"actor": "t", "source": "t", "update":
+                                  f"DELETE {{ {graph} {{ {who} ?old }} }} {put}WHERE {{ {graph} {{ {who} ?old }} }}"},
+                      client="t", form=True)
+            self.assertEqual([other] if other else [], repair.stored(row["node_id"])[0])
+            before = self.triples()
+            with self.subTest(other):
+                status, answer = self.post("/update", {"actor": "t", "source": "t", "update": repair.update_for(row)},
+                                           form=True)
+                self.assertEqual((200, before), (status, self.triples()), answer)
+                self.assertEqual((0, 0), (answer["asserted"], answer["retracted"]))
+
+    def test_quiet_minutes_across_the_hour(self):
+        plan, sha = self.plan()
+        hour = self.clock - 1800
+
+        def go(minute):
+            self.clock = hour + minute * 60 + 5
+            code, text = self.write(plan, sha, "--max-per-hour", 25, "--quiet-minutes", "59-5", "--limit", 1)
+            self.assertEqual(0, code, text)
+            return json.loads(text)["states"]
+        for minute in (58, 59, 60, 65):  # 58: a write could still run at 59
+            with self.subTest(minute):
+                self.assertEqual({"paused": "quiet minutes"}, go(minute))
+        self.assertEqual(0, self.updates)
+        self.assertEqual({"replaced": 1}, go(57))
+        self.assertEqual({"done": 1, "replaced": 1}, go(66))
+
     def test_after_the_repair_the_refused_delivery_is_accepted(self):
         plan, sha = self.plan()
         self.assertEqual(0, self.cli("apply", plan, "--expect-sha256", sha, *self.free, "--actor", "t",
