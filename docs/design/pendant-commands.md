@@ -43,12 +43,14 @@ cy commands approve people
    the facts of a command there. Promoting to ROOT would keep the old help text
    beside the new one.
 3. `approve` shows each new or changed command: READS or WRITES, the query or the
-   record it writes, its inputs, its source and its recipe hash. Control
-   characters are made visible. It asks once. Without a terminal it needs
-   `--accept <digest>` with the digest the preview printed.
+   record it writes, its inputs, its source, its recipe hash and the recipe it
+   replaces. Control characters are made visible. It asks once. Without a
+   terminal it needs `--accept <digest>` with the digest the preview printed.
+   A replaced recipe is then deleted from the graph.
 
 `cy commands list` shows every command, with who approved it or that it is not
-approved. `cy commands revoke people` withdraws the approvals. None of the three
+approved. It also names a command it skips, because `cy` already uses that name,
+and an approval that is malformed. `cy commands revoke people` withdraws the approvals. None of the three
 is an MCP tool.
 
 ## Why promotion is not the approval
@@ -59,23 +61,32 @@ transaction metadata, not as a fact about one recipe.
 
 So the approval is its own fact:
 
-- `evidenceHash` covers the command, its inputs, its recipe and the ID of the
-  store. The recipe hash alone would miss a write relabelled as a read.
+- `evidenceHash` covers the command, its inputs, its recipe, its source and the
+  ID of the store. The recipe hash alone would miss a write relabelled as a read.
 - It counts only in the graph `urn:camayoc:approvals`. A pendant can carry an
   approval of its own. It was made for another store, so it matches nothing here,
   whichever graph it is promoted into. A forged one could name this store, so
   never promote a share into the approvals graph.
-- An update can leave the old recipe beside the new one. Exactly one version must
-  be approved. With none or several, the command cannot run, and `list` says why.
+- Everything in the approvals graph is untrusted text. An approval that is not
+  exactly of the form `cy` writes counts for nothing and is never written back.
+- Only the recipe the pendant has now can count. An update leaves the old recipe
+  beside the new one, and the store does not record a return to a recipe that is
+  still there. So while a command has two recipes, neither can run. `approve`
+  offers the one that came after the last ruling and deletes the other.
 - The latest ruling wins. Approving a changed command rejects the version it
   replaces.
 - It applies to everyone who uses the store.
 
 ## Rules
 
-- **A changed recipe asks again**, about that command only. Until it is approved,
-  the earlier recipe stays in force. If an update changes the help text or the
-  inputs, the earlier version is gone, so the command stops until it is approved.
+- **A changed command asks again**, about that command only, and it stops until it
+  is approved. That holds for its recipe, help text, inputs and source. Going back
+  to an earlier recipe asks again too. If only the text, inputs or source changed
+  and changed back before anyone approved, the approved version is in force again.
+- **Two updates without an approval between them** leave recipes that cannot be
+  told apart. `approve` refuses until the ones that the pendant no longer has are
+  deleted. If a pendant goes back before its update was approved, `approve` still
+  offers the update. Answer no, and delete that recipe.
 - **The hash is checked by `cy`.** Quipu accepts a recipe whose hash belongs to
   another body.
 - **No credential in a command.** Text that matches camayoc's secret rules is

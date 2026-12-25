@@ -5,6 +5,8 @@ graph `urn:camayoc:interfaces:<name>`. A pendant brings them there through
 `qp import` and `qp import promote --into`. That admits the facts; it does not
 make them runnable. `approve` shows each new or changed command, asks once, and
 writes one `GateApproval` per command, bound to a hash of everything it showed.
+It also takes the replaced recipe out of that graph: the store does not record
+that a pendant went back to a recipe which is still there.
 """
 from __future__ import annotations
 
@@ -25,6 +27,11 @@ GRAPH = 'urn:camayoc:interfaces:'
 #: Approvals count only here, and only for the store named in their evidence.
 APPROVALS = 'urn:camayoc:approvals'
 NAME = re.compile(r'[a-z][a-z0-9]*')
+RECIPE_IRI = re.compile(r'urn:camayoc:recipe:([a-z][a-z0-9]*\.[a-z][a-z0-9-]*):[0-9a-f]{64}')
+EVIDENCE = re.compile(r'sha256:([0-9a-f]{64})')
+STORE_ID = re.compile(r'urn:uuid:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}')
+INSTANT = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?(Z|\+00:00)')
+OUTCOMES = ('approve', 'reject', 'changes')
 PARAMETER = re.compile(r'[a-z][A-Za-z0-9_]*')
 Q, SH, XSD = recipes.Q, 'http://www.w3.org/ns/shacl#', definitions.expand('xsd:')
 TYPE = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type'
@@ -166,17 +173,17 @@ def _record(store, name, iri, command, recipe_iri, recipe, shape, properties) ->
     record = {
         'name': name, 'command': iri, 'reach': reach, 'help': command.one(COMMENT),
         'questions': command.all(Q + 'competencyQuestion'), 'parameters': parameters, 'class': class_,
-        'recipe': {'kind': kind, 'body': body, 'sha256': sha},
+        'recipe': {'kind': kind, 'body': body, 'sha256': sha}, 'sources': recipe.all(SOURCE),
     }
     if not record['questions']:
         raise Invalid('it answers no competency question')
-    for value in _strings([record, recipe.all(SOURCE)]):
+    for value in _strings(record):
         rules = find_secrets(value)
         if rules:
             raise Invalid(f'it looks like it holds a secret ({", ".join(rules)})')
     # The store is part of the evidence: a ruling made in another store, such as one
     # that a pendant carries, matches nothing here.
-    return {**record, 'evidence': _digest({**record, 'store': store}), 'recipe_iri': recipe_iri, 'sources': recipe.all(SOURCE)}
+    return {**record, 'evidence': _digest({**record, 'store': store}), 'recipe_iri': recipe_iri}
 
 
 def _strings(value):
@@ -192,14 +199,14 @@ def _strings(value):
 
 def _store_id(client) -> str:
     store = client._request('/stats').get('store_id')
-    if not isinstance(store, str) or not store:
-        raise Refused('the store does not report its store_id, which an approval is bound to; '
+    if not isinstance(store, str) or not STORE_ID.fullmatch(store):
+        raise Refused('the store does not report a usable store_id, which an approval is bound to; '
                       'quipu 0.19.11 or newer is needed')
     return store
 
 
-def read(client, domain) -> tuple[dict[str, list], dict[str, str]]:
-    """({command: a record per recipe that fits it}, {command: why it has none})."""
+def read(client, domain) -> tuple[dict[str, dict], dict[str, str]]:
+    """({command: {recipe IRI: its record, or why it does not fit}}, {command: why no recipe fits})."""
     graph, store = GRAPH + domain, _store_id(client)
     commands = _facts(client, graph, '?s a q:Command .')
     plans = _facts(client, graph, '?s q:implementsCommand ?c .', '?c')
@@ -223,15 +230,15 @@ def read(client, domain) -> tuple[dict[str, list], dict[str, str]]:
                 shape = _Node('the parameterShape', next(iter(facts.values())), SHAPE)
             if not plans.get(iri):
                 raise Invalid('it has no recipe')
-            versions, unfit = [], ''
+            versions = {}
             for plan, facts in sorted(plans[iri].items()):
                 try:
-                    versions.append(_record(store, name, iri, command, plan, _Node('the recipe', facts, RECIPE),
-                                            shape, properties.get(iri, {})))
-                except Invalid as exc:  # such as the recipe an update replaced, left in the graph
-                    unfit = str(exc)
-            if not versions:
-                raise Invalid(unfit)
+                    versions[plan] = _record(store, name, iri, command, plan, _Node('the recipe', facts, RECIPE),
+                                             shape, properties.get(iri, {}))
+                except Invalid as exc:  # such as the recipe that an update replaced
+                    versions[plan] = str(exc)
+            if all(isinstance(version, str) for version in versions.values()):
+                raise Invalid(next(iter(versions.values())))
             good[name] = versions
         except Invalid as exc:
             bad[name] = str(exc)
@@ -240,23 +247,57 @@ def read(client, domain) -> tuple[dict[str, list], dict[str, str]]:
 
 # Approvals
 
-def approvals(client) -> dict[str, dict]:
-    """{evidence hash: its latest ruling}. Two rulings at one instant count as not approved."""
+def approvals(client) -> tuple[dict[tuple[str, str], dict], dict[str, str]]:
+    """({(recipe IRI, evidence hash): its latest ruling}, {subject: why it is malformed}).
+
+    Anyone who can write to the store can write here, so every value is untrusted
+    text: a ruling that is not exactly of the form `_rule` writes counts for nothing.
+    Two rulings at one instant count as not approved.
+    """
     aegis = memory.ns()
-    rows = client.query(f'''SELECT ?hash ?outcome ?by ?at ?recipe WHERE {{ GRAPH <{APPROVALS}> {{
-        ?a a <{aegis}GateApproval> ; <{aegis}evidenceHash> ?hash ; <{aegis}outcome> ?outcome ; <{aegis}by> ?by ;
-           <{AT}> ?at ; <{SOURCE}> ?recipe . }} }}''', require_complete=True)
-    out = {}
-    for row in rows:
-        ruling = {k: quipu.value(v) for k, v in row.items()}
-        ruling['name'] = ruling['recipe'].removeprefix('urn:camayoc:recipe:').rpartition(':')[0]
-        key = (datetime.fromisoformat(ruling['at'].replace('Z', '+00:00')), ruling['outcome'] != 'approve')
-        evidence = ruling['hash'].removeprefix('sha256:')
-        if not re.fullmatch('[0-9a-f]{64}', evidence):
+    fields = {'recipe': SOURCE, 'hash': aegis + 'evidenceHash', 'outcome': aegis + 'outcome',
+              'by': aegis + 'by', 'at': AT}
+    optional = ' '.join(f'OPTIONAL {{ ?s <{predicate}> ?{field} }}' for field, predicate in fields.items())
+    rows = defaultdict(list)
+    for row in _rows(client, APPROVALS, f'?s {" ".join("?" + f for f in fields)} (isIRI(?recipe) AS ?iri)',
+                     f'?s a <{aegis}GateApproval> . {optional}'):
+        cell = {k: quipu.value(v) for k, v in row.items()}
+        rows[cell['s']].append(cell)
+    out, malformed = {}, {}
+    for subject, cells in sorted(rows.items()):
+        try:
+            if len(cells) != 1:
+                raise Invalid('a property has several values')
+            ruling, = cells
+            missing = [field for field in fields if not ruling.get(field)]
+            if missing:
+                raise Invalid(f'it has no {fields[missing[0]]}')
+            recipe = RECIPE_IRI.fullmatch(ruling['recipe'])
+            if not recipe or ruling['iri'].lower() != 'true':
+                raise Invalid('it does not name a recipe IRI')
+            evidence = EVIDENCE.fullmatch(ruling['hash'])
+            if not evidence:
+                raise Invalid('its evidenceHash is not a sha256')
+            if ruling['outcome'] not in OUTCOMES:
+                raise Invalid('its outcome is unknown')
+            at = _instant(ruling['at'])
+        except Invalid as exc:
+            malformed[subject] = str(exc)
             continue
-        if evidence not in out or key > out[evidence]['key']:
-            out[evidence] = {**ruling, 'key': key}
-    return out
+        key = (at, ruling['outcome'] != 'approve')
+        about = (ruling['recipe'], evidence[1])
+        if about not in out or key > out[about]['key']:
+            out[about] = {**ruling, 'name': recipe[1], 'instant': at, 'key': key}
+    return out, malformed
+
+
+def _instant(text) -> datetime:
+    try:
+        if INSTANT.fullmatch(text):
+            return datetime.fromisoformat(text.replace('Z', '+00:00'))
+    except ValueError:  # such as month 13
+        pass
+    raise Invalid('its time is not a UTC timestamp')
 
 
 def _login() -> str:
@@ -267,62 +308,86 @@ def _login() -> str:
         return getpass.getuser()
 
 
+def _actor() -> str:
+    return f'{_login()}@{socket.gethostname()}'
+
+
 def _rule(client, rulings) -> None:
     """Write (recipe IRI, evidence, outcome) rulings, then read them back."""
-    aegis, by = memory.ns(), f'{_login()}@{socket.gethostname()}'
+    for recipe, evidence, outcome in rulings:  # the one place where these values enter Turtle
+        if not (RECIPE_IRI.fullmatch(recipe) and EVIDENCE.fullmatch('sha256:' + evidence) and outcome in OUTCOMES):
+            raise Refused('a ruling is malformed; nothing was written')
+    aegis, by = memory.ns(), _actor()
     at = datetime.now(timezone.utc).isoformat(timespec='microseconds').replace('+00:00', 'Z')
     turtle = ''.join(
-        f'<urn:camayoc:approval:{evidence}:{re.sub("[^0-9]", "", at)}> a <{aegis}GateApproval> ; '
-        f'<{LABEL}> {memory.lit(outcome + " " + recipe.rpartition(":")[0].removeprefix("urn:camayoc:recipe:"))} ; '
+        f'<urn:camayoc:approval:{evidence}:{re.sub("[^0-9]", "", at)}-{n}> a <{aegis}GateApproval> ; '
+        f'<{LABEL}> {memory.lit(outcome + " " + RECIPE_IRI.fullmatch(recipe)[1])} ; '
         f'<{aegis}outcome> "{outcome}" ; <{aegis}by> {memory.lit(by)} ; <{aegis}evidenceHash> "sha256:{evidence}" ; '
         f'<{SOURCE}> <{recipe}> ; <{AT}> "{at}"^^<{XSD}dateTime> .\n'
-        for recipe, evidence, outcome in rulings)
+        for n, (recipe, evidence, outcome) in enumerate(rulings))
     client._request('/graph/create', {'graph': APPROVALS})  # keeps an existing graph
     try:
         client.knot(turtle, APPROVALS, by, 'cy commands')
     except quipu.Refused as exc:
         raise Refused(f'the store refused the ruling; are Quipu\'s governance shapes loaded? {exc}') from None
-    now = approvals(client)
-    if any(now.get(evidence, {}).get('outcome') != outcome for _, evidence, outcome in rulings):
+    now, _ = approvals(client)
+    if any(now.get((recipe, evidence), {}).get('outcome') != outcome for recipe, evidence, outcome in rulings):
         raise Refused('the ruling was sent, but the store does not show it as the latest one')
 
 
-def runnable(records, rulings) -> dict:
-    """The one version of a command that is approved. None or several: Invalid, with the reason."""
-    approved = [r for r in records if rulings.get(r['evidence'], {}).get('outcome') == 'approve']
-    if not approved:
-        raise Invalid('not approved')
-    if len(approved) > 1:
-        raise Invalid(f'{len(approved)} versions are approved; revoke them and approve one')
-    return approved[0]
+def _approved(record, rulings) -> bool:
+    return rulings.get((record['recipe_iri'], record['evidence']), {}).get('outcome') == 'approve'
 
 
-def waiting(records, rulings) -> tuple[dict, str] | None:
-    """(the version to ask about, why), or None when the approved one is current.
+def runnable(versions, rulings) -> dict:
+    """The one version of a command, if it is approved. Otherwise Invalid, with the reason.
 
-    An update leaves the replaced recipe in the graph, so a recipe nobody has
-    ruled on is the new one, and after that the ruling says which is current.
+    While a replaced recipe is still in the graph, nothing says which one the pendant
+    has now, so neither counts until `approve` has asked.
     """
-    ruled = {}
-    for ruling in rulings.values():
-        key = (ruling['outcome'] == 'approve', ruling['key'][0])
-        ruled[ruling['recipe']] = max(key, ruled.get(ruling['recipe'], key))
-    fresh = [r for r in records if r['recipe_iri'] not in ruled]
-    if len(fresh) > 1:
-        raise Invalid(f'{len(fresh)} new recipes to choose from; retract the ones that are not current')
-    if fresh:
-        seen = any(r['name'] == records[0]['name'] for r in rulings.values())
-        return fresh[0], 'changed' if seen else 'new'
-    if any(rulings.get(r['evidence'], {}).get('outcome') == 'approve' for r in records):
-        runnable(records, rulings)
+    if len(versions) != 1:
+        raise Invalid(f'not approved; the store holds {len(versions)} recipes for it')
+    record, = versions.values()
+    if not _approved(record, rulings):
+        raise Invalid('not approved')
+    return record
+
+
+def waiting(name, versions, rulings) -> tuple[dict, str, list[str]] | None:
+    """(the version to ask about, why, the recipes it replaces), or None when the approved one is current.
+
+    `approve` leaves one recipe in the graph. So beside the recipe of the last ruling,
+    the other one came later, also when it is an earlier recipe that is back.
+    """
+    last = {}
+    for (recipe, _), ruling in rulings.items():
+        if recipe in versions:
+            key = (ruling['instant'], ruling['outcome'] == 'approve')
+            last[recipe] = max(key, last.get(recipe, key))
+    replaced = []
+    if len(versions) > 1:
+        replaced = [recipe for recipe in last if last[recipe] == max(last.values())]
+        if len(replaced) != 1 or len(versions) != 2:
+            raise Invalid(f'{len(versions)} recipes to choose from; delete the ones that the pendant no longer has '
+                          f'from {GRAPH}{name.partition(".")[0]}')
+    recipe, = set(versions) - set(replaced)
+    offer = versions[recipe]
+    if isinstance(offer, str):
+        raise Invalid(offer)
+    if not replaced and _approved(offer, rulings):
         return None
-    offer = max(records, key=lambda r: ruled[r['recipe_iri']])
-    return offer, 'approved before, then revoked' if offer['evidence'] in rulings else 'changed'
+    if replaced and recipe in last:
+        why = 'changed back to an earlier recipe'
+    elif (recipe, offer['evidence']) in rulings:
+        why = 'approved before, then revoked'
+    else:
+        why = 'changed' if any(r['name'] == name for r in rulings.values()) else 'new'
+    return offer, why, replaced
 
 
 # The three actions
 
-def _describe(record, why) -> list[str]:
+def _describe(record, why, replaced) -> list[str]:
     lines = ['', f'{record["name"]}  {"WRITES" if record["reach"] == "write" else "READS"}  ({why})',
              f'  {visible(record["help"])}',
              f'  from: {visible(", ".join(record["sources"])) or "unknown"}']
@@ -338,7 +403,8 @@ def _describe(record, why) -> list[str]:
     if record['reach'] == 'read':
         # Every line of foreign text carries the bar, so it cannot pass for a line of the preview.
         lines += ['  query:'] + [f'  | {visible(line)}' for line in record['recipe']['body']['query'].split('\n')]
-    return lines + [f'  recipe: sha256:{record["recipe"]["sha256"]}']
+    lines.append(f'  recipe: sha256:{record["recipe"]["sha256"]}')
+    return lines + [f'  replaces, and deletes from the graph: sha256:{old.rpartition(":")[2]}' for old in replaced]
 
 
 def _has_terminal() -> bool:
@@ -352,22 +418,29 @@ def _confirmed(question) -> bool:
         return False
 
 
-def _check(domain, taken):
+def _unusable(domain, taken) -> str | None:
     if not NAME.fullmatch(domain):
-        raise Refused(f'{visible(domain)!r} is not a usable name: use lowercase letters and digits, letter first')
+        return f'{visible(domain)!r} is not a usable name: use lowercase letters and digits, letter first'
     if domain in taken:
-        raise Refused(f'`cy {domain}` already exists, so commands under that name cannot be used')
+        return f'`cy {domain}` already exists, so commands under that name cannot be used'
+    return None
+
+
+def _check(domain, taken):
+    why = _unusable(domain, taken)
+    if why:
+        raise Refused(why)
 
 
 def approve(domain, *, accept=None, taken=()) -> int:
     _check(domain, taken)
     client = quipu.Client()
     records, bad = read(client, domain)
-    rulings = approvals(client)
+    rulings, _ = approvals(client)
     offered, same = {}, []
     for name, found in records.items():
         try:
-            offer = waiting(found, rulings)
+            offer = waiting(name, found, rulings)
         except Invalid as exc:
             bad[name] = str(exc)
             continue
@@ -394,7 +467,7 @@ def approve(domain, *, accept=None, taken=()) -> int:
         print('Nothing new to approve.')
         return 0
     digest = 'sha256:' + _digest({'store': client.base, 'writes_to': writes_to,
-                                  'commands': {name: r['evidence'] for name, (r, _) in offered.items()}})
+                                  'commands': {name: [r['evidence'], why, old] for name, (r, why, old) in offered.items()}})
     print('An approval applies to everyone who uses this store.')
     print(f'Digest:   {digest}')
     if accept is not None:
@@ -405,13 +478,26 @@ def approve(domain, *, accept=None, taken=()) -> int:
     elif not _confirmed(f'Approve {len(offered)} command(s) under "{domain}"? [y/N] '):
         print('Nothing approved. Earlier approvals stay in force.')
         return 1
-    # An approved version of the same command gives way in the same write.
-    replaced = [(r['recipe'], evidence, 'reject') for evidence, r in rulings.items()
-                if r['name'] in offered and r['outcome'] == 'approve']
-    _rule(client, replaced + [(r['recipe_iri'], r['evidence'], 'approve') for r, _ in offered.values()])
+    # First the recipes that give way, then the rulings: if the second write fails, nothing is approved.
+    gone = [old for _, _, replaced in offered.values() for old in replaced]
+    if gone:
+        client.delete_subjects(gone, GRAPH + domain, _actor(), 'cy commands')
+    accepted = [(r['recipe_iri'], r['evidence'], 'approve') for r, _, _ in offered.values()]
+    replaced = [(recipe, evidence, 'reject') for (recipe, evidence), r in rulings.items()
+                if r['name'] in offered and r['outcome'] == 'approve' and (recipe, evidence, 'approve') not in accepted]
+    _rule(client, replaced + accepted)
     print(f'Approved {len(offered)} command(s). This applies to everyone who uses this store.')
     print('This version of cy records the approval; it cannot run the commands yet.')
     return 0
+
+
+def _names(client, domain) -> list[str]:
+    """The commands in a graph that is not read any further. Its name may be anything, so it is only compared."""
+    rows = client.query(f'SELECT DISTINCT ?g ?c ?name WHERE {{ GRAPH ?g {{ ?c a <{Q}Command> '
+                        f'OPTIONAL {{ ?c <{Q}commandName> ?name }} }} FILTER(STRSTARTS(STR(?g), "{GRAPH}")) }}',
+                        require_complete=True)
+    return sorted({quipu.value(r.get('name')) or quipu.value(r['c']) for r in rows
+                   if quipu.value(r['g']) == GRAPH + domain})
 
 
 def listing(taken=()) -> int:
@@ -419,32 +505,36 @@ def listing(taken=()) -> int:
     graphs = client.query(f'SELECT DISTINCT ?g WHERE {{ GRAPH ?g {{ ?c a <{Q}Command> }} '
                           f'FILTER(STRSTARTS(STR(?g), "{GRAPH}")) }}', require_complete=True)
     domains = sorted(quipu.value(row['g'])[len(GRAPH):] for row in graphs)
-    rulings, found = approvals(client), False
+    (rulings, malformed), found = approvals(client), False
     for domain in domains:
-        if not NAME.fullmatch(domain) or domain in taken:  # `cy brief` and the like have their own declaration
+        why = _unusable(domain, taken)
+        if why:  # `cy brief` and the like have their own declaration
+            found = True
+            for name in _names(client, domain):
+                print(f'{visible(name)}  skipped: {why}')
             continue
         records, bad = read(client, domain)
         for name, versions in sorted(records.items()):
             found = True
+            shown = next(v for v in versions.values() if not isinstance(v, str))
             try:
-                shown = runnable(versions, rulings)
-                ruling = rulings[shown['evidence']]
-                state = f'approved by {ruling["by"]} at {ruling["at"]}'
-            except Invalid as exc:
-                shown, state = versions[0], str(exc)
-            try:
-                offer = waiting(versions, rulings)
-                if offer and state == 'not approved':
+                offer = waiting(name, versions, rulings)
+                if offer:
                     shown, state = offer[0], f'not approved ({offer[1]})'
-                elif offer:
-                    state += '; a changed version is waiting'
+                else:
+                    shown = runnable(versions, rulings)
+                    ruling = rulings[shown['recipe_iri'], shown['evidence']]
+                    state = f'approved by {ruling["by"]} at {ruling["at"]}'
             except Invalid as exc:
-                state += '' if str(exc) == state else f'; {exc}'
+                state = f'not approved; {exc}'
             print(f'{name}  {"WRITES" if shown["reach"] == "write" else "READS"}  {visible(state)}')
             print(f'  {visible(shown["help"])}')
         for name, why in sorted(bad.items()):
             found = True
             print(f'{visible(name)}  cannot be used: {visible(why)}')
+    for subject, why in malformed.items():
+        found = True
+        print(f'{visible(subject)}  not approved, malformed: {why}')
     if not found:
         print('The store holds no commands that need an approval.')
     return 0
@@ -453,7 +543,7 @@ def listing(taken=()) -> int:
 def revoke(domain) -> int:
     _check(domain, ())
     client = quipu.Client()
-    current = [(r['recipe'], evidence, 'reject') for evidence, r in approvals(client).items()
+    current = [(recipe, evidence, 'reject') for (recipe, evidence), r in approvals(client)[0].items()
                if r['outcome'] == 'approve' and r['name'].partition('.')[0] == domain]
     if not current:
         raise Refused(f'no command of {domain} is approved')

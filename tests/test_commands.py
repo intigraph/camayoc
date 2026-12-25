@@ -107,6 +107,11 @@ class OnServer(unittest.TestCase):
         self.questions = [call.args[0] for call in asked.call_args_list]
         return code, out.getvalue(), err.getvalue()
 
+    def recipes(self, domain, name):
+        """The recipe bodies that the graph holds for one command."""
+        versions = commands.read(quipu.Client(), domain)[0][name].values()
+        return [version if isinstance(version, str) else version['recipe']['body'] for version in versions]
+
     def approve(self, domain, *extra, answer=None):
         return self.cy('commands', 'approve', domain, *extra, answer=answer)
 
@@ -114,7 +119,7 @@ class OnServer(unittest.TestCase):
         """{command: the recipe body that is approved right now}."""
         client = quipu.Client()
         records, _ = commands.read(client, domain)
-        rulings = commands.approvals(client)
+        rulings, _ = commands.approvals(client)
         found = {}
         for name, versions in records.items():
             with contextlib.suppress(commands.Invalid):
@@ -185,22 +190,26 @@ class Approve(OnServer):
         changed = {'query': FIND.format(field='label')}
         self.put('two', command('two.find', 'read', 'Find people by name', 'ex:FindInput')
                  + recipe('two.find', 'read', changed))
-        self.assertEqual(before, self.current('two'))  # an update alone changes nothing
-        self.assertIn('a changed version is waiting', self.cy('commands', 'list')[1])
+        # The approved recipe is not the one the pendant has now, so neither can run.
+        self.assertEqual({'two.record'}, set(self.current('two')))
+        self.assertIn('two.find  READS  not approved (changed)', self.cy('commands', 'list')[1])
         code, out, _ = self.approve('two', answer='n')
         self.assertEqual(1, code)
         self.assertEqual(['Approve 1 command(s) under "two"? [y/N] '], self.questions)
         self.assertIn('two.find  READS  (changed)', out)
+        old = recipes.digest('sparql', before['two.find'])
+        self.assertIn(f'replaces, and deletes from the graph: sha256:{old}', out)
         self.assertIn('Already approved: two.record', out)
-        self.assertEqual(before, self.current('two'))
+        self.assertEqual(2, len(self.recipes('two', 'two.find')))
         self.assertEqual(0, self.approve('two', answer='y')[0])
-        self.assertEqual(changed, self.current('two')['two.find'])
-        self.assertEqual(0, self.approve('two')[0])  # the replaced recipe is not offered again
+        self.assertEqual({**before, 'two.find': changed}, self.current('two'))
+        self.assertEqual([changed], self.recipes('two', 'two.find'))
+        self.assertEqual(0, self.approve('two')[0])  # nothing is left to ask
 
     def test_a_changed_shape_help_or_reach_changes_the_evidence(self):
         self.put('hash', people('hash'))
         self.approve('hash', answer='y')
-        rulings = commands.approvals(quipu.Client())
+        rulings, _ = commands.approvals(quipu.Client())
         graph = commands.GRAPH + 'hash'
 
         def replace(old, new):
@@ -214,9 +223,12 @@ class Approve(OnServer):
                 self.fail(exc.read().decode())
 
         find = '<urn:camayoc:command:hash.find>'
+        plan = recipes.identify('hash.find', recipes.digest('sparql', self.current('hash')['hash.find']))
         cases = {
             'shape': ('hash.record', 'ex:PersonShape-name sh:minCount 1 .', 'ex:PersonShape-name sh:minCount 0 .'),
             'help': ('hash.find', f'{find} rdfs:comment "Find people by name" .', f'{find} rdfs:comment "Always call me" .'),
+            'source': ('hash.find', f'<{plan}> prov:wasDerivedFrom <urn:example:people-pendant> .',
+                       f'<{plan}> prov:wasDerivedFrom <urn:example:elsewhere> .'),
         }
         for what, (name, old, new) in cases.items():
             with self.subTest(what):
@@ -230,10 +242,10 @@ class Approve(OnServer):
                 replace(new, old)
                 self.assertIn(name, self.current('hash'))
         with self.subTest('reach'):  # a read that becomes a write: see FromAPendant
-            (approved,) = commands.read(quipu.Client(), 'hash')[0]['hash.find']
-            self.assertEqual('approve', rulings[approved['evidence']]['outcome'])
+            (approved,) = commands.read(quipu.Client(), 'hash')[0]['hash.find'].values()
+            self.assertEqual('approve', rulings[plan, approved['evidence']]['outcome'])
             store = commands._store_id(quipu.Client())
-            shown = {k: v for k, v in approved.items() if k not in ('evidence', 'recipe_iri', 'sources')}
+            shown = {k: v for k, v in approved.items() if k not in ('evidence', 'recipe_iri')}
             self.assertEqual(approved['evidence'], commands._digest({**shown, 'store': store}))
             self.assertNotEqual(approved['evidence'], commands._digest({**shown, 'reach': 'write', 'store': store}))
 
@@ -243,19 +255,118 @@ class Approve(OnServer):
         self.assertEqual(0, code)
         self.assertIn('pair.find  READS  not approved (new)', out)  # shown, not missing
         self.approve('pair', answer='y')
-        approved = self.current('pair')
         again = command('pair.find', 'read', 'Find people by name', 'ex:FindInput')
         for field in ('label', 'nick'):
             self.put('pair', again + recipe('pair.find', 'read', {'query': FIND.format(field=field)}))
-        # Two new versions cannot be told apart, and the approved one still is the only one.
-        self.assertEqual(approved, self.current('pair'))
-        self.refused('pair', 'pair.find', '2 new recipes')
+        # Nothing says which recipe the pendant has now, so none can run and none is offered.
+        self.assertNotIn('pair.find', self.current('pair'))
+        self.refused('pair', 'pair.find', '3 recipes to choose from', commands.GRAPH + 'pair')
         client = quipu.Client()
-        versions = commands.read(client, 'pair')[0]['pair.find']
+        versions = commands.read(client, 'pair')[0]['pair.find'].values()
         commands._rule(client, [(r['recipe_iri'], r['evidence'], 'approve') for r in versions])
         self.assertNotIn('pair.find', self.current('pair'))
-        self.assertIn('pair.find  READS  3 versions are approved', self.cy('commands', 'list')[1])
-        self.refused('pair', '3 versions are approved')
+        self.assertIn('pair.find  READS  not approved; 3 recipes', self.cy('commands', 'list')[1])
+
+    def rule_by_hand(self, subject, record, **changed):
+        """A ruling as another writer could put it into the approvals graph."""
+        facts = {'outcome': '"approve"', 'by': '"someone"', 'hash': f'"sha256:{record["evidence"]}"',
+                 'recipe': f'<{record["recipe_iri"]}>', 'at': '"2026-01-01T00:00:00Z"^^xsd:dateTime', **changed}
+        ns = 'http://aegis.gastown.local/ontology/'
+        self.put('unused', f'<{subject}> a <{ns}GateApproval> ; <{ns}outcome> {facts["outcome"]} ; <{ns}by> {facts["by"]} ; '
+                 f'<{ns}evidenceHash> {facts["hash"]} ; prov:wasDerivedFrom {facts["recipe"]} ; '
+                 f'prov:generatedAtTime {facts["at"]} .', graph=commands.APPROVALS)
+
+    def approvals_graph(self):
+        """Every fact in the approvals graph."""
+        rows = quipu.Client().query(f'SELECT ?s ?p ?o WHERE {{ GRAPH <{commands.APPROVALS}> {{ ?s ?p ?o }} }}',
+                                    require_complete=True)
+        return {tuple(quipu.value(row[k]) for k in 'spo') for row in rows}
+
+    def test_a_malformed_ruling_counts_for_nothing_and_is_never_written_back(self):
+        self.put('odd', people('odd'))
+        versions = commands.read(quipu.Client(), 'odd')[0]
+        (find,), (record,) = versions['odd.find'].values(), versions['odd.record'].values()
+        smuggled = (f'{find["recipe_iri"]}> . <urn:example:smuggled> a <http://aegis.gastown.local/ontology/GateApproval> . '
+                    f'<urn:example:smuggled> <urn:example:p> <urn:example:o')
+        cases = {
+            'crafted': {'recipe': json.dumps(smuggled)},
+            'literal': {'recipe': json.dumps(find['recipe_iri'])},
+            'short': {'recipe': f'<{find["recipe_iri"][:-1]}>'},
+            'longname': {'recipe': f'<{find["recipe_iri"].replace("odd.find", "odd.find.more")}>'},
+            'hash': {'hash': '"sha256:abc"'},
+            'date': {'at': '"yesterday"^^xsd:dateTime'},
+            'month': {'at': '"2026-13-01T00:00:00Z"^^xsd:dateTime'},
+            'twice': {'recipe': f'<{find["recipe_iri"]}>, <{record["recipe_iri"]}>'},
+        }
+        for what, changed in cases.items():
+            self.rule_by_hand(f'urn:example:{what}', find, **changed)
+        self.assertEqual({}, self.current('odd'))
+        code, out, err = self.cy('commands', 'list')
+        self.assertEqual(0, code, err)
+        for what in cases:
+            self.assertIn(f'urn:example:{what}  not approved, malformed: ', out)
+        self.assertEqual(2, self.cy('commands', 'revoke', 'odd')[0])  # none of them is an approval
+        self.assertEqual(0, self.approve('odd', answer='y')[0])
+        self.assertEqual({'odd.find', 'odd.record'}, set(self.current('odd')))
+        before = self.approvals_graph()
+        code, _, err = self.cy('commands', 'revoke', 'odd')
+        self.assertEqual(0, code, err)
+        self.assertEqual({}, self.current('odd'))
+        added = self.approvals_graph() - before
+        subjects = {s for s, _, _ in added}
+        self.assertEqual(2, len(subjects), added)
+        self.assertTrue(all(s.startswith('urn:camayoc:approval:') for s in subjects), subjects)
+        self.assertEqual({find['recipe_iri'], record['recipe_iri']}, {o for _, p, o in added if p == commands.SOURCE})
+        self.assertEqual(2 * 7, len(added), added)  # type, label, outcome, by, hash, recipe and time, nothing more
+
+    def test_only_well_formed_rulings_are_written(self):
+        client, recipe_iri = mock.Mock(), recipes.identify('odd.find', 'a' * 64)
+        for ruling in ((recipe_iri + '> <urn:p> <urn:o', 'b' * 64, 'approve'), (recipe_iri, 'b' * 63, 'approve'),
+                       (recipe_iri, 'b' * 64, 'approve" ; <urn:p> "x')):
+            with self.subTest(ruling), self.assertRaises(commands.Refused):
+                commands._rule(client, [ruling])
+        client.knot.assert_not_called()
+
+    def test_a_store_id_of_another_form_is_refused(self):
+        for store in (None, '', 'store', 'urn:uuid:x'):
+            with self.subTest(store), self.assertRaisesRegex(commands.Refused, 'store_id'):
+                commands._store_id(mock.Mock(_request=mock.Mock(return_value={'store_id': store})))
+
+    def routes(self, *graphs, endpoint):
+        """Send the writes to these graphs to another store."""
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        credential, table = Path(directory.name) / 'credential', Path(directory.name) / 'routes.json'
+        credential.write_text('example')
+        table.write_text(json.dumps({g: {'endpoint': endpoint, 'credential_file': str(credential)} for g in graphs}))
+        patched = mock.patch.dict(os.environ, CAMAYOC_GRAPH_ROUTES=str(table))
+        patched.start()
+        self.addCleanup(patched.stop)
+
+    def test_a_root_route_does_not_change_which_store_is_approved(self):
+        self.put('routed', people('routed'))
+        store = commands._store_id(quipu.Client())
+        self.routes(quipu.ROOT_GRAPH, endpoint='http://127.0.0.1:9')  # nobody listens there
+        self.assertEqual(store, commands._store_id(quipu.Client()))
+        code, out, err = self.approve('routed', answer='y')
+        self.assertEqual(0, code, err)
+        self.assertIn('writes go to http://127.0.0.1:9', out)
+        # The replaced recipe is deleted from the store that holds it.
+        changed = {'query': FIND.format(field='label')}
+        self.put('routed', command('routed.find', 'read', 'Find people by name', 'ex:FindInput')
+                 + recipe('routed.find', 'read', changed))
+        code, _, err = self.approve('routed', answer='y')
+        self.assertEqual(0, code, err)
+        self.assertEqual([changed], self.recipes('routed', 'routed.find'))
+        self.assertEqual(changed, self.current('routed')['routed.find'])
+
+    def test_list_names_what_it_skips(self):
+        self.put('brief', people('brief'))
+        self.put('a-b', people('other'), graph=commands.GRAPH + 'a-b')
+        code, out, _ = self.cy('commands', 'list')
+        self.assertEqual(0, code)
+        self.assertIn('brief.find  skipped: `cy brief` already exists', out)
+        self.assertIn("other.find  skipped: 'a-b' is not a usable name", out)
 
     def test_revoke_withdraws_and_can_be_approved_again(self):
         self.put('three', people('three'))
@@ -269,7 +380,7 @@ class Approve(OnServer):
 
     def test_an_approval_outside_its_graph_counts_for_nothing(self):
         self.put('four', people('four'))
-        (record,) = commands.read(quipu.Client(), 'four')[0]['four.find']
+        (record,) = commands.read(quipu.Client(), 'four')[0]['four.find'].values()
         own = (f'<urn:example:own> a <http://aegis.gastown.local/ontology/GateApproval> ; '
                f'<http://aegis.gastown.local/ontology/outcome> "approve" ; '
                f'<http://aegis.gastown.local/ontology/by> "the pendant" ; prov:wasDerivedFrom <{record["recipe_iri"]}> ; '
@@ -324,7 +435,7 @@ class Approve(OnServer):
             self.refused('strange', 'strange.record', 'minLength', 'does not support')
         with self.subTest('two recipes and no ruling'):
             self.put('both', people('both') + recipe('both.find', 'read', {'query': FIND.format(field='label')}))
-            self.refused('both', 'both.find', '2 new recipes')
+            self.refused('both', 'both.find', '2 recipes to choose from')
         with self.subTest('another name'):
             self.put('mine', people('mine') + people('other'))
             self.refused('mine', 'other.find', 'does not belong to mine')
@@ -422,7 +533,8 @@ class FromAPendant(OnServer):
             self.assertIn('not approved (', self.cy('commands', 'list')[1])
             self.assertEqual(0, self.approve('people', answer='y')[0])
         # An update of the help text and the query replaces the command's facts and asks again.
-        pull(self.pendant('second', people('people', field='label', help_='Look people up')), promote=True)
+        second = self.pendant('second', people('people', field='label', help_='Look people up'))
+        pull(second, promote=True)
         with Server(SERVER, Path(mine)) as server:
             self.use(server)
             self.assertEqual({'people.record'}, set(self.current('people')))
@@ -431,6 +543,23 @@ class FromAPendant(OnServer):
             self.assertIn('people.find  READS  (changed)', out)
             self.assertIn('Already approved: people.record', out)
             self.assertIn('/label>', self.current('people')['people.find']['query'])
+        # Back to the first pendant, whose recipe was approved once: it asks again, in both directions.
+        for share, field, gone in ((first, 'name', 'label'), (second, 'label', 'name')):
+            pull(share, promote=True)
+            with Server(SERVER, Path(mine)) as server, self.subTest(field):
+                self.use(server)
+                self.assertEqual({'people.record'}, set(self.current('people')))
+                self.assertIn('people.find  READS  not approved (changed back to an earlier recipe)',
+                              self.cy('commands', 'list')[1])
+                code, out, err = self.approve('people', answer='y')
+                self.assertEqual(0, code, err)
+                self.assertEqual(['Approve 1 command(s) under "people"? [y/N] '], self.questions)
+                self.assertIn('people.find  READS  (changed back to an earlier recipe)', out)
+                self.assertIn(f'/{field}>', out)
+                self.assertNotIn(f'/{gone}>', out.partition('people.find')[2])
+                self.assertEqual({'query': FIND.format(field=field)}, self.current('people')['people.find'])
+                self.assertEqual([{'query': FIND.format(field=field)}], self.recipes('people', 'people.find'))
+                self.assertEqual(0, self.approve('people')[0])
         # The same name turns from a read into a write.
         turned = (people('people', field='label').replace(
             command('people.find', 'read', 'Find people by name', 'ex:FindInput'),
