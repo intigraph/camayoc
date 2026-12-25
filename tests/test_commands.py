@@ -486,8 +486,8 @@ class Approve(OnServer):
         self.put('older', people('older'))
         with mock.patch.object(commands, '_written_by', return_value=commands.OLD_SOURCE):
             with self.assertRaisesRegex(commands.Refused, 'does not show it as the latest one'):
-                self.approve_as('older', 'someone@example')
-        subjects = [s for s, p, o in self.approvals_graph() if p.endswith('/by') and o == 'someone@example']
+                self.approve_as('older', 'older@example')
+        subjects = [s for s, p, o in self.approvals_graph() if p.endswith('/by') and o == 'older@example']
         self.assertEqual(2, len(subjects))
         self.assertEqual({}, self.current('older'))
         out = self.cy('commands', 'list')[1]
