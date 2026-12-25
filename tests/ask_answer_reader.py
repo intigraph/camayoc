@@ -68,10 +68,36 @@ def one(ask, rows, trust, seen):
     return dict(state="unanswered", reason="later" if now else None, answer=None, history=found)
 
 
-def read(response, sent_sparql, asks, trust, seen, answers_graph_verified):
-    """One result per Ask. `trust` and `sent_sparql` come from the consumer, never from the response."""
+def graph_pinned(listing, trust):
+    """GET /graphs?graph=<answers> names exactly the configured graph, as it was created."""
+    if not isinstance(listing, dict) or listing.get("count") != 1 or len(listing.get("graphs") or ()) != 1:
+        return False
+    graph = listing["graphs"][0]
+    return (graph.get("iri"), graph.get("class"), graph.get("g"), graph.get("creation")) == (
+        trust["answers"], "committed", trust["graph"]["g"], trust["graph"]["creation"])
+
+
+def control_present(rows, trust):
+    """The configured, already signed decision is in this response and passes every check."""
+    control = trust["control"]
+    rows = [r for r in rows if r["ask"] == control["ask"]]
+    try:
+        got = one(control["ask"], rows, trust, rows[0]["ask_revision"] if rows else None)
+    except Unknown:
+        return False
+    return any(all(d[k] == control[k] for k in ("attestation", "option", "signed_revision"))
+               for d in got["history"] + [got["answer"] or {}] if d)
+
+
+def read(response, sent_sparql, asks, trust, seen, listing):
+    """One result per Ask. `trust` and `sent_sparql` come from the consumer, never from the response.
+
+    `response` is None after a timeout or any status other than 200. The call must include the control Ask.
+    """
     whole = None
-    if not answers_graph_verified:
+    if not all(trust["evidence"].get(k) for k in ("attested_only", "reader_scope")):
+        whole = "not_admitted"
+    elif not graph_pinned(listing, trust):
         whole = "graph_not_verified"
     elif not response or response.get("error") or response.get("query") != "ask_signed_answers_v1" \
             or response.get("sparql") != sent_sparql:
@@ -79,6 +105,8 @@ def read(response, sent_sparql, asks, trust, seen, answers_graph_verified):
     elif response.get("truncated") is not False or response.get("count") != len(response["rows"]) \
             or len(response["rows"]) >= CAP:
         whole = "incomplete"
+    elif not control_present(response["rows"], trust):
+        whole = "control_missing"
     out = {}
     for ask in asks:
         try:

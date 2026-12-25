@@ -10,7 +10,10 @@ PROJECT, REQUESTS, ANSWERS = "https://example.test/project", "https://example.te
 PREFIX = "https://example.test/item/"
 OPEN = S + "PotentialActionStatus"
 TRUST = dict(project=PROJECT, requests=REQUESTS, answers=ANSWERS, open_status=OPEN,
-             signers={("fixture-signer", "urn:fixture:operator"), ("fixture-retired", "urn:fixture:operator")})
+             signers={("fixture-signer", "urn:fixture:operator"), ("fixture-retired", "urn:fixture:operator")},
+             graph=dict(g=7, creation=dict(actor=None, timestamp="2030-01-01T00:00:00Z")),
+             evidence=dict(attested_only="fixture:operator-record", reader_scope="fixture:scope-record"))
+LISTING = dict(count=1, graphs=[dict(iri=ANSWERS, **{"class": "committed"}, **TRUST["graph"])])
 
 
 class Iri(str):
@@ -112,13 +115,42 @@ case("two-revisions", "unknown", "revision_ambiguous", also=5); request("two-rev
 case("manifest-other-request", "unknown", "wrong_request"); request("manifest-other-request", 3, inner="urn:fixture:request:x"); decide("manifest-other-request", 3)
 case("later-not-offered", "unknown", "undeclared_action"); request("later-not-offered", 3, actions=("choose",)); decide("later-not-offered", 3, action="later", option=None)
 want[PREFIX + "missing"] = ("unknown", "not_covered")
+# The control is a known signed choice that is now history: signed at 3, and the Ask is at 4.
+CONTROL = next(s for g, s, p, o in quads if p == R + "seed" and o == PREFIX + "closed")
+TRUST["control"] = dict(ask=PREFIX + "closed", option="Yes", signed_revision=3, attestation=next(
+    str(o) for g, s, p, o in quads if s == CONTROL and p == A + "attestedBy"))
 SEEN = {s: o for g, s, p, o in quads if g == PROJECT and p == S + "version"}
 
 
-def nquads(graph=None):
+def extra(build):
+    """Quads that `build` adds, kept out of the shared cases."""
+    start, before = len(quads), dict(want)
+    build()
+    new = quads[start:]
+    del quads[start:]
+    want.clear()
+    want.update(before)
+    return new
+
+
+def answered(first, last):
+    return extra(lambda: [simple(f"n{i}", "answered") for i in range(first, last)])
+
+
+def wide(name, n):
+    """One Ask whose n revisions, n decisions and n attestations multiply to n**3 rows."""
+    def build():
+        for i in range(1, n + 1):
+            case(name, "unknown", rev=i)
+            request(name, 3, i)
+            decide(name, 3, i, attested=n)
+    return extra(build)
+
+
+def nquads(graph=None, source=None):
     def term(o):
         if isinstance(o, Iri):
             return f"<{o}>"
         return f'"{o}"^^<http://www.w3.org/2001/XMLSchema#integer>' if isinstance(o, int) else json.dumps(o)
     return "".join(f"<{s}> <{p}> {term(o)}" + (f" <{g}>" if graph is None else "") + " .\n"
-                   for g, s, p, o in quads if graph in (None, g))
+                   for g, s, p, o in (quads if source is None else source) if graph in (None, g))
