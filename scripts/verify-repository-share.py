@@ -137,6 +137,7 @@ def wait(tag, revision, attempts=80, pause=time.sleep, run=subprocess.run):
         raise ValueError("invalid release identity before lookup")
     repository = publisher.repository_identity()
     stem = "camayoc-" + tag + "-repository.pendant.tar.gz"
+    names = (stem, stem + ".sha256", stem + ".provenance.json")
     last_read = "not attempted"
     for number in range(attempts):
         with tempfile.TemporaryDirectory(prefix="repository-pendant-readback-") as temp:
@@ -152,12 +153,7 @@ def wait(tag, revision, attempts=80, pause=time.sleep, run=subprocess.run):
                         repository,
                         "--dir",
                         temp,
-                        "--pattern",
-                        stem,
-                        "--pattern",
-                        stem + ".sha256",
-                        "--pattern",
-                        stem + ".provenance.json",
+                        *(arg for name in names for arg in ("--pattern", name)),
                     ],
                     capture_output=True,
                     text=True,
@@ -165,7 +161,14 @@ def wait(tag, revision, attempts=80, pause=time.sleep, run=subprocess.run):
                 )
                 last_read = "exit=" + str(result.returncode)
                 if result.returncode == 0:
-                    return verify(folder, tag, revision)
+                    # A download may succeed while the producer is still uploading.
+                    # Only absence is retried; a complete set that fails any
+                    # integrity check below is refused at once. Each attempt
+                    # starts empty, so files from two reads are never combined.
+                    absent = [name for name in names if not (folder / name).is_file()]
+                    if not absent:
+                        return verify(folder, tag, revision)
+                    last_read = "absent: " + ", ".join(absent)
             except subprocess.TimeoutExpired:
                 last_read = "read timeout"
         if number + 1 < attempts:
