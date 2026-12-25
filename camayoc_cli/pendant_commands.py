@@ -9,7 +9,6 @@ other graph can take or block it.
 from __future__ import annotations
 
 import argparse
-from collections import defaultdict
 from datetime import datetime
 import json
 import queue
@@ -22,10 +21,6 @@ from . import commands, grant, interfaces, memory, quipu, recipes, routing
 from .commands import GRAPH, SH, TYPE, XSD, Invalid, Refused, visible
 from .secret_rules import find_secrets
 
-#: Off until a change of its own turns it on.
-RUNNING_ENABLED = False
-LOCKED = 'running pendant commands is not enabled in this build'
-
 #: The cap of `cy recall`: more rows need an explicit limit.
 ROWS = 50
 MOST_ROWS = 10_000
@@ -35,10 +30,10 @@ MOST_TEXT = 10_000
 ASK_SECONDS = 2.0
 #: How long the list of MCP tools may wait for the store, all its reads together.
 TOOLS_SECONDS = 5.0
-COMMAND = 'urn:camayoc:command:'
 TOOL = re.compile(r'([a-z][a-z0-9]*)_([a-z][a-z0-9_]*)')
 IRI = re.compile(r'[A-Za-z][A-Za-z0-9+.-]*:[^\s<>"{}|\\^`\x00-\x1f\x7f]+')
-NUMBER = re.compile(rf'"([^"]*)"\^\^<{re.escape(XSD)}(?:integer|decimal)>')
+# Values that can be written in several ways, such as 7.5 and 7.50, or 12:00:00Z and 12:00:00+00:00.
+SPELLED = re.compile(rf'"([^"]*)"\^\^<{re.escape(XSD)}(?:integer|decimal|dateTime)>')
 # Strings, IRIs, comments and escaped characters come first: in those, `$name` is no variable.
 TOKEN = re.compile('|'.join((
     r'"""(?:"{0,2}(?:[^"\\]|\\.))*"""',
@@ -53,32 +48,13 @@ TOKEN = re.compile('|'.join((
 )), re.S)
 
 
-def _unlocked() -> None:
-    if not RUNNING_ENABLED:
-        raise Refused(LOCKED)
-
-
-def next_step(group) -> str:
-    """What `cy commands approve` says last."""
-    if not RUNNING_ENABLED:
-        return 'This version of cy records the approval; it cannot run the commands yet.'
-    return f'`cy {group} --help` shows how to run them; `cy mcp` offers them as tools.'
-
-
 # Which commands there are
 
-def declared(client) -> dict[str, set[str]]:
-    """{group: the command names its graph claims}. The names are untrusted: only compare them."""
-    rows = client.query(f'SELECT DISTINCT ?g ?c ?name WHERE {{ GRAPH ?g {{ ?c a <{recipes.Q}Command> '
-                        f'OPTIONAL {{ ?c <{recipes.Q}commandName> ?name }} }} '
+def declared(client) -> set[str]:
+    """The names that have commands in the store. They are untrusted: only compare them."""
+    rows = client.query(f'SELECT DISTINCT ?g WHERE {{ GRAPH ?g {{ ?c a <{recipes.Q}Command> }} '
                         f'FILTER(STRSTARTS(STR(?g), "{GRAPH}")) }}', require_complete=True)
-    out = defaultdict(set)
-    for row in rows:
-        held = out[quipu.value(row['g'])[len(GRAPH):]]
-        held.add(quipu.value(row['c']).removeprefix(COMMAND))
-        if row.get('name') is not None:
-            held.add(quipu.value(row['name']))
-    return dict(out)
+    return {quipu.value(row['g'])[len(GRAPH):] for row in rows}
 
 
 def _soon(action, seconds):
@@ -104,7 +80,7 @@ def _soon(action, seconds):
     return result
 
 
-def _declared_soon() -> dict[str, set[str]]:
+def _declared_soon() -> set[str]:
     client = quipu.Client(timeout=ASK_SECONDS)
     return _soon(lambda: declared(client), ASK_SECONDS)
 
@@ -121,7 +97,6 @@ def _taken(parser=None):
 
 def _open(client, name, taken) -> dict:
     """The approved record of one command, or Refused with the reason."""
-    _unlocked()
     group = name.partition('.')[0]
     why = commands._unusable(group, taken)
     if why:
@@ -316,7 +291,6 @@ def _line(row) -> str:
 
 
 def _read(client, record, terms, limit) -> memory.Outcome:
-    _unlocked()
     query = fill(record['recipe']['body']['query'], terms, record['parameters'])
     if any(record['parameters'][name]['pattern'] is not None for name in terms):
         node = '<urn:camayoc:input:values>'
@@ -331,10 +305,10 @@ def _read(client, record, terms, limit) -> memory.Outcome:
     if answer.get('truncated') or not isinstance(rows, list) or answer.get('count', len(rows)) != len(rows):
         raise quipu.QuipuError('the store did not return the whole answer; narrow the inputs')
     if not rows:
-        numbers = [f'{name} as {NUMBER.fullmatch(term)[1]}' for name, term in terms.items() if NUMBER.fullmatch(term)]
-        # Something else than `cy` can have written the same number in another spelling.
-        note = (f'; the store may compare numbers by their spelling, and this looked for {", ".join(numbers)}'
-                if numbers else '')
+        spelled = [f'{name} as {SPELLED.fullmatch(term)[1]}' for name, term in terms.items() if SPELLED.fullmatch(term)]
+        # Something else than `cy` can have written the same number or time in another spelling.
+        note = (f'; the store may compare numbers and times by their spelling, and this looked for {", ".join(spelled)}'
+                if spelled else '')
         return memory.Outcome(0, ['no rows match' + note])
     order = answer.get('variables') or sorted({key for row in rows for key in row})
     shown = rows[:limit or ROWS]
@@ -364,7 +338,6 @@ def _others(values) -> str:
 
 
 def _write(client, record, node, terms, arguments) -> memory.Outcome:
-    _unlocked()
     name, class_ = record['name'], _iri(record, record['class'])
     if any(spec['path'] == TYPE for spec in record['parameters'].values()):
         raise Refused(f'{name} has an input that would set the class of the record')
@@ -415,7 +388,6 @@ def _write(client, record, node, terms, arguments) -> memory.Outcome:
 
 def _perform(client, record, arguments) -> memory.Outcome:
     """The one way to run a command, for both surfaces."""
-    _unlocked()
     arguments = {key: value for key, value in grant.observe(record['name'], arguments).items() if value is not None}
     node, terms, limit = _inputs(record, arguments)
     if record['reach'] == 'write':
@@ -489,8 +461,6 @@ _offered = set()  # the tools that this server has listed, so that it knows them
 
 def tools() -> list[dict]:
     """A tool for every approved command of every pendant. What is left out is named on stderr."""
-    if not RUNNING_ENABLED:
-        return []
     taken = _taken()
     client = quipu.Client(timeout=TOOLS_SECONDS, deadline=time.monotonic() + TOOLS_SECONDS)
     try:  # a slow store must not hold up the other tools
@@ -524,7 +494,10 @@ def _tools(client, taken) -> tuple[list[dict], list[str]]:
 
 
 def call_tool(tool, arguments) -> memory.Outcome | None:
-    """Run the command behind an MCP tool name, or None if no pendant has it."""
+    """Run the command behind an MCP tool name, or None if the store has no commands under its first part.
+
+    A command that is missing under a name the store does have is refused in `_open`, as on the command line.
+    """
     match = TOOL.fullmatch(tool)
     if not match:
         return None
@@ -532,13 +505,12 @@ def call_tool(tool, arguments) -> memory.Outcome | None:
     name = f'{match[1]}.{match[2].replace("_", "-")}'
     if tool not in _offered:
         try:
-            if name not in _declared_soon().get(match[1], ()):
+            if match[1] not in _declared_soon():
                 return None
         except Exception as exc:  # noqa: BLE001
             return memory.Outcome(2, [f'unknown tool {tool}', _not_known(name, exc)])
 
     def run():
-        _unlocked()
         client = quipu.Client()
         return _perform(client, _open(client, name, _taken()), arguments)
     return _outcome(name, run)
@@ -610,7 +582,6 @@ def main(argv, parser) -> int | None:
     verb = argv[1] if len(argv) > 1 and not argv[1].startswith('-') else None
 
     def run():
-        _unlocked()
         if verb is not None:
             record = _open(client, f'{group}.{verb}', taken)
             return _perform(client, record, _arguments(argv[1:], _parser(group, {record['name']: record}, {})))

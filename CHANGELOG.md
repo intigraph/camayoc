@@ -9,6 +9,10 @@
 - `cy commands revoke` takes back every approval of a command, whoever gave it. If
   it stops half way it says what is left, and running it again finishes the work. It
   also holds if the clock that dated the approval was ahead.
+- **Approved pendant commands run**, as `cy <name> <command>` and as the MCP tool
+  `<name>_<command>`. Only an approval that `cy commands approve` wrote in the store
+  makes a command run; there is no setting for it. If you approved commands before,
+  look at `cy commands list` before you upgrade.
 
 ## 0.1.17 — preparation
 

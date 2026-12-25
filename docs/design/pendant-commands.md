@@ -1,9 +1,9 @@
 # Design: pendant commands
 
 **Status: accepted (2026-12-25), partly built.** The State column under
-[Build order](#build-order) says which parts exist. Approval is built.
-Execution is built and switched off: every run is refused with "running pendant
-commands is not enabled in this build". Switching it on is a change of its own.
+[Build order](#build-order) says which parts exist. Approval and execution are
+built. Only the approval in the store decides whether a command runs: no setting
+turns running on or off.
 
 A pendant can carry commands. Two steps in Quipu admit them to a store as facts,
 and one step in `cy` approves them. An approved command becomes a `cy`
@@ -190,7 +190,8 @@ cy people record --id http://example.org/bob --name Bob
 
 The MCP tools are `people_find` and `people_record`. One function runs both
 surfaces, so the same input gives the same text, refusals included. `cy` reads the
-command, its approval and its hash from the store for every call.
+command, its approval and its hash from the store for every call. A command that the
+graph of a pendant does not have is refused on both, with the names it does have.
 
 **Inputs.** One value has at most 10,000 characters. An IRI with a hidden character,
 such as a direction mark, is refused.
@@ -204,6 +205,10 @@ matter, the input has to be a string. Another program can have stored `7.50`:
   `FILTER(?price = $price)` finds every spelling.
 - A write to a node that has the same number in another spelling is refused, and the
   refusal shows that spelling.
+
+**Times.** `cy` sends a date and time as it was given. The store compares spellings
+here too, so `12:00:00Z` does not find `12:00:00+00:00` or `14:00:00+02:00`. A read that
+matches no row and a write behave as they do for numbers.
 
 **A read** sends the approved query to the default graph, unless the query names
 another one. Each `$name` is replaced as a whole token by a typed, escaped RDF
@@ -238,9 +243,16 @@ What remains, because these steps are separate calls to the store:
 - **Two writers at the same moment.** Both values can end up in the store. The one
   whose write came last is always told CONFLICT. The other one is told only if the
   second value was there when it read back. The store's own shapes can forbid it.
-- **An approval withdrawn during a run.** A write misses only what happens between
-  step 4 and step 5. A read checks the approval once, at the start, so a read that
-  is already running still gives its answer. A withdrawal does not undo a record.
+- **A change during the last check.** Step 4 is several requests, one after the other:
+  first the command, then the rulings, then their history. A change of the recipe, a second
+  command that claims the name, or a rejection that leaves the approval in place can come
+  after the request that would have shown it. Then it is missed, and **the approved text
+  runs**: never the new one, because `cy` runs the text it read and checked. A `revoke`
+  that finished before the history of the approval is read is not missed.
+- **An approval withdrawn after the last check.** A write also misses what happens
+  between step 4 and step 5. A read checks only once, at the start, in the same several
+  requests, so a read that is already running still gives its answer. A withdrawal does
+  not undo a record.
 
 | Exit code | Meaning |
 |---|---|
@@ -252,7 +264,8 @@ What remains, because these steps are separate calls to the store:
 
 A first word that `cy` does not know, such as a typo, waits at most two seconds for
 the store. Without an answer it is the usual usage error, exit code 2, with one more
-line that the store did not answer. An unknown MCP tool gets the same line.
+line that the store did not answer. An unknown MCP tool gets the same line. If the store
+answers and has no commands under that name, it stays a usage error, or an unknown tool.
 
 The list of MCP tools waits at most five seconds for the store, all its reads together.
 After that no pendant command is offered, standard error says that they are UNKNOWN, and
@@ -316,7 +329,7 @@ check kept for shares that already exist.
 | Part | What proves it | State |
 |---|---|---|
 | `cy commands approve`, `list`, `revoke` | A pulled pendant adds no command. The preview names query, writes and source. One changed recipe asks about that command only. A credential, a wrong hash and a pendant's own approval are refused, also a forged one | **built** |
-| Execution, as a `cy` subcommand and an MCP tool | Both appear from the store with no other file edited, with the same text for answers and refusals. Writes are marked on both. Two pendants are live together, and neither can take or block a name of the other | **built, switched off** |
+| Execution, as a `cy` subcommand and an MCP tool | Both appear from the store with no other file edited, with the same text for answers and refusals. Writes are marked on both. Two pendants are live together, and neither can take or block a name of the other | **built** |
 | The pendant connector lists commands by the same query; it runs approved reads and refuses writes, because it has no sign-in | Adding a command to a pendant changes the list with no connector edit | not built |
 | A public example pendant and a parity test | Every answer and refusal has the same text on both surfaces | not built |
 | A how-to page | A test runs the commands on the page | not built |

@@ -6,7 +6,9 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -18,10 +20,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_commands as base  # noqa: E402
 from camayoc_cli import commands, interfaces, mcp, memory, pendant_commands, quipu  # noqa: E402
-from test_commands import PREFIXES, ROOT, SERVER, Server, command, people, recipe  # noqa: E402
+from test_commands import PREFIXES, ROOT, SERVER, Server, command, people, recipe, ruling  # noqa: E402
 
 XSD = 'http://www.w3.org/2001/XMLSchema#'
-LOCK = 'REFUSED: running pendant commands is not enabled in this build'
 # A store accepts a record only for a class that one of its shapes knows.
 DATA_SHAPES = '''ex:Known a sh:NodeShape ; sh:targetClass ex:Person, ex:Thing, ex:Strict .
 ex:StrictShape a sh:NodeShape ; sh:targetClass ex:Strict ; sh:property [ sh:path ex:never ; sh:minCount 1 ] .
@@ -115,14 +116,8 @@ class Values(unittest.TestCase):
 
 
 class Runs(base.OnServer):
-    enabled = True
-
     def setUp(self):
         self.use(self.server)
-        if self.enabled:
-            patched = mock.patch.object(pendant_commands, 'RUNNING_ENABLED', True)
-            patched.start()
-            self.addCleanup(patched.stop)
 
     @classmethod
     def serve(cls, config=None):
@@ -529,7 +524,7 @@ class OnBothSurfaces(Runs):
         self.data(f'<{other}> a ex:Thing ; ex:price "8.50"^^xsd:decimal ; ex:count "007"^^xsd:integer .')
         held = self.held(other)
         for key, value, looked in (('price', '8.50', '8.5'), ('count', '007', '7')):
-            self.assertEqual((0, 'no rows match; the store may compare numbers by their spelling, and this looked for '
+            self.assertEqual((0, 'no rows match; the store may compare numbers and times by their spelling, and this looked for '
                                  f'{key} as {looked}'), self.both(f'num.by-{key}', {key: value}))
             code, text = self.both('num.record', {'id': other, key: value})
             self.assertEqual((2, f'REFUSED: <{other}> already has the same value for http://example.org/{key} as {value}, '
@@ -537,6 +532,20 @@ class OnBothSurfaces(Runs):
         code, text = self.both('num.record', {'id': other, 'price': '9'})
         self.assertIn('already has another value for http://example.org/price', text)
         self.assertEqual(held, self.held(other))
+
+    def test_a_time_in_another_spelling_is_never_a_silent_miss(self):
+        self.put('when', write('when.record', {'at': ('dateTime', True, '')}, 'ex:Thing')
+                 + read('when.by-at', 'SELECT ?x WHERE { ?x <http://example.org/at> $at }', {'at': ('dateTime', True, '')})
+                 + read('when.by-day', 'SELECT ?x WHERE { ?x <http://example.org/day> $day }', {'day': ('date', True, '')}))
+        node, zulu, offset = 'http://example.org/when', '2026-01-31T12:00:00Z', '2026-01-31T14:00:00+02:00'
+        self.data(f'<{node}> a ex:Thing ; ex:at "{offset}"^^xsd:dateTime .')
+        self.assertEqual((0, json.dumps({'x': node})), self.both('when.by-at', {'at': offset}))
+        self.assertEqual((0, 'no rows match; the store may compare numbers and times by their spelling, and this looked for '
+                             f'at as {zulu}'), self.both('when.by-at', {'at': zulu}))
+        self.assertEqual((0, 'no rows match'), self.both('when.by-day', {'day': '2026-01-31'}))  # a date has one spelling
+        code, text = self.both('when.record', {'id': node, 'at': zulu})
+        self.assertEqual(2, code)
+        self.assertIn(f'already has the same value for http://example.org/at as {offset}', text)
 
     def test_a_slow_store_does_not_hold_up_the_other_tools(self):
         """Every single answer is in time. All of them together are not."""
@@ -583,6 +592,14 @@ class OnBothSurfaces(Runs):
         self.assertIn("invalid choice: 'nosuch'", err)
         self.assertEqual((False, 'unknown tool nosuch_find'), self.tool('nosuch_find', {}))
 
+    def test_a_command_that_its_pendant_lacks_is_refused_alike(self):
+        self.put('lacks', people('lacks'))
+        for name in ('lacks.fnd', 'lacks.find-all'):
+            self.assertEqual((2, f'REFUSED: {name} is not in the store; lacks has: lacks.find, lacks.record'),
+                             self.both(name, {}))
+        for tool in ('lacks', 'lacks_', 'lacks_Find', 'lacks-find', 'Lacks_find', 'lacks_find '):  # no tool has such a name
+            self.assertEqual((False, f'unknown tool {tool}'), self.tool(tool, {}))
+
     def test_only_what_is_approved_now_runs_and_is_listed(self):
         self.put('now', people('now'), approve=False)
         for state in ('new', 'approved', 'changed', 'revoked'):
@@ -604,6 +621,40 @@ class OnBothSurfaces(Runs):
                     self.assertEqual(2, code)
                     self.assertIn('now.find: not approved', text)
                     self.assertIn('no tool for now.find: not approved', err)
+
+    def not_approved(self, group):
+        """Neither surface runs or offers a command of `group`."""
+        node = f'http://example.org/{group}'
+        for name, arguments in (('find', {'name': 'x'}), ('record', {'id': node, 'name': 'x'})):
+            code, text = self.both(f'{group}.{name}', arguments)
+            self.assertEqual((2, f'REFUSED: {group}.{name}: not approved; `cy commands approve {group}` shows it'), (code, text))
+        self.assertEqual(set(), self.held(node))
+        self.assertFalse([tool for tool in self.tools()[0] if tool.startswith(group)])
+
+    def test_a_rejection_beside_an_approval_stops_a_run(self):
+        """What a stopped revoke leaves. A run reads only the rulings about its own command, rejections included."""
+        self.put('beside', people('beside'))
+        self.assertEqual(0, self.both('beside.find', {'name': 'x'})[0])
+        with mock.patch.object(quipu.Client, 'delete_subjects', side_effect=quipu.QuipuError('busy')):
+            self.assertEqual(2, self.cy('commands', 'revoke', 'beside')[0])
+        self.assertEqual(2, len(commands.approvals(quipu.Client())[2].keys()
+                                & commands.previews(commands.read(quipu.Client(), 'beside')[0])))  # the approvals are still there
+        self.not_approved('beside')
+
+    def test_a_rejection_wins_at_the_same_instant(self):
+        for group, outcomes in (('tiea', ('approve', 'reject')), ('tieb', ('reject', 'approve'))):
+            with self.subTest(outcomes):
+                self.put(group, people(group), approve=False)
+                about = commands.previews(commands.read(quipu.Client(), group)[0])
+                # One call dates all its rulings alike. The store cannot show both as the latest, which it reports.
+                with self.assertRaisesRegex(commands.Refused, 'does not show it as the latest one'):
+                    commands._rule(quipu.Client(), [(*one, outcome) for outcome in outcomes for one in about])
+                rows = quipu.Client().query(f'SELECT ?o ?at WHERE {{ GRAPH <{commands.APPROVALS}> {{ ?s <{memory.ns()}outcome> ?o ; '
+                                            f'<{commands.AT}> ?at ; <{commands.SOURCE}> ?r }} '
+                                            f'FILTER(CONTAINS(STR(?r), ":{group}.find:")) }}', require_complete=True)
+                self.assertEqual({'approve', 'reject'}, {quipu.value(row['o']) for row in rows})
+                self.assertEqual(1, len({quipu.value(row['at']) for row in rows}))
+                self.not_approved(group)
 
     def test_reads_and_writes_are_marked_on_both(self):
         self.put('mark', people('mark', help_='Find 100% of %(prog)s and %s'))
@@ -807,39 +858,22 @@ class AStoreWithFewRows(Runs):
         self.assertEqual((3, 'UNKNOWN: cut.list has no reliable result: the store did not return the whole answer; '
                              'narrow the inputs'), (code, text))
 
-
-@base.requires_store_id
-class Locked(Runs):
-    """This build runs nothing. The commit that turns running on removes this class."""
-    enabled = False
-
-    @classmethod
-    def setUpClass(cls):
-        cls.serve()
-
-    def test_an_approved_command_does_not_run(self):
-        self.assertIs(False, pendant_commands.RUNNING_ENABLED)
-        self.put('shut', people('shut'))
-        node = 'http://example.org/shut'
-        for name, arguments in (('shut.find', {'name': 'x'}), ('shut.record', {'id': node, 'name': 'x'})):
-            self.assertEqual((2, LOCK), self.both(name, arguments))
-        self.assertEqual((2, LOCK + '\n'), self.cy('shut', '--help')[::2])
+    def test_rulings_that_did_not_all_arrive_approve_nothing(self):
+        """The one that is missing may be the rejection."""
+        self.put('ruled', people('ruled'))
+        self.assertEqual(0, self.both('ruled.find', {'name': 'x'})[0])
+        (find,) = commands.read(quipu.Client(), 'ruled')[0]['ruled.find'].values()
+        self.data(''.join(ruling(f'urn:example:other-{n:02}', {**find, 'evidence': f'{n:064x}'}) for n in range(41)),
+                  commands.APPROVALS)
+        node = 'http://example.org/ruled'
+        for name, arguments in (('ruled.find', {'name': 'x'}), ('ruled.record', {'id': node, 'name': 'x'})):
+            code, text = self.both(name, arguments)
+            self.assertEqual(3, code, text)
+            self.assertTrue(text.startswith(f'UNKNOWN: {name} has no reliable result: '), text)
         self.assertEqual(set(), self.held(node))
-        self.assertEqual({}, self.tools()[0])
-        self.assertIn('it cannot run the commands yet', self.approve_again('shut'))
-
-    def approve_again(self, group):
-        self.assertEqual(0, self.cy('commands', 'revoke', group)[0])
-        return self.approve(group, answer='y')[1]
-
-    def test_no_function_that_runs_goes_past_the_lock(self):
-        client = mock.Mock()
-        for run in (lambda: pendant_commands._perform(client, {}, {}), lambda: pendant_commands._open(client, 'a.b', ()),
-                    lambda: pendant_commands._read(client, {}, {}, None),
-                    lambda: pendant_commands._write(client, {}, '<urn:x>', {}, {})):
-            with self.assertRaisesRegex(commands.Refused, pendant_commands.LOCKED):
-                run()
-        self.assertEqual([], client.mock_calls)
+        tools, err = self.tools()
+        self.assertEqual({}, tools)
+        self.assertIn('which pendant commands are approved is UNKNOWN', err)
 
 
 @base.requires_store_id
@@ -862,7 +896,7 @@ class FromTwoPendants(base.FromAPendant):
             self.quipu('import', str(share), '--db', mine)
             share_id = json.loads((share / 'manifest.json').read_text())['share_id']
             self.quipu('import', 'promote', share_id, '--into', commands.GRAPH + group, '--db', mine)
-        with Server(SERVER, Path(mine)) as server, mock.patch.object(pendant_commands, 'RUNNING_ENABLED', True):
+        with Server(SERVER, Path(mine)) as server:
             self.use(server)
             self.assertEqual(2, self.cy('pod', 'find', '--name', 'x')[0])  # promoted, not approved
             for group in ('pod', 'plan'):
@@ -873,6 +907,101 @@ class FromTwoPendants(base.FromAPendant):
                 code, out, err = self.cy(group, 'find', '--name', group)
                 self.assertEqual((0, json.dumps({'person': node}) + '\n'), (code, out), err)
                 self.assertEqual(memory.Outcome(0, [json.dumps({'person': node})]), mcp.call(f'{group}_find', {'name': group}))
+
+
+@base.requires_store_id
+@base.requires_promote_into
+class RealProcesses(base.FromAPendant):
+    """`cy` and one long `cy mcp` as processes of their own, against a store that asks for a token."""
+    test_an_approval_forged_for_this_store_never_counts = None  # only the helpers are wanted here
+    test_a_pendant_cannot_undo_a_revocation = None
+    test_a_pulled_pendant_adds_no_command = None
+    BOB = 'http://example.org/bob'
+
+    def run_cy(self, *argv):
+        done = subprocess.run([sys.executable, '-m', 'camayoc_cli', *argv], cwd=self.root, env=self.env, text=True,
+                              capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+        return done.returncode, (done.stdout + done.stderr).strip()
+
+    def ask_mcp(self, method, **params):
+        self.mcp.stdin.write(json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': method, 'params': params}) + '\n')
+        self.mcp.stdin.flush()
+        return json.loads(self.mcp.stdout.readline())['result']
+
+    def offered(self):
+        return {tool['name'] for tool in self.ask_mcp('tools/list')['tools'] if tool['name'].startswith('people_')}
+
+    def on_both(self, verb, **arguments):
+        code, text = self.run_cy('people', verb, *(f'--{key}={value}' for key, value in arguments.items()))
+        reply = self.ask_mcp('tools/call', name=f'people_{verb}', arguments=arguments)
+        self.assertEqual((code != 0, text), (reply['isError'], reply['content'][0]['text']))
+        return code, text
+
+    def people_in_store(self):
+        rows = quipu.Client().query('SELECT ?s WHERE { ?s a <http://example.org/Person> }', require_complete=True)
+        return [quipu.value(row['s']) for row in rows]
+
+    def nothing_runs(self):
+        for verb, arguments in (('find', {'name': 'Bob'}), ('record', {'id': self.BOB + '2', 'name': 'Bob'})):
+            self.assertEqual((2, f'REFUSED: people.{verb}: not approved; `cy commands approve people` shows it'),
+                             self.on_both(verb, **arguments))
+        self.assertEqual(set(), self.offered())
+        self.assertNotIn(self.BOB + '2', self.people_in_store())
+
+    def serve(self, db):
+        """The store, and what a process needs to reach it."""
+        server = Server(SERVER, Path(db))
+        self.addCleanup(server.close)
+        self.use(server)
+        token = mock.patch.dict(os.environ, QUIPU_AUTH_TOKEN='dummy')
+        token.start()
+        self.addCleanup(token.stop)
+        self.env = {**os.environ, 'HOME': str(self.root), 'PYTHONPATH': str(ROOT)}
+        return server
+
+    def test_only_the_approval_in_the_store_decides(self):
+        mine = self.receiver()
+        (self.root / 'data.ttl').write_text(PREFIXES + DATA_SHAPES)
+        self.quipu('shapes', 'load', 'data', str(self.root / 'data.ttl'), '--db', mine)
+        (self.root / '.bobbin').mkdir()
+        (self.root / '.bobbin/config.toml').write_text('[quipu.server]\nauth_token = "dummy"\n')
+        share = self.pendant('people', people('people'))
+        self.quipu('import', str(share), '--db', mine)
+        self.quipu('import', 'promote', json.loads((share / 'manifest.json').read_text())['share_id'],
+                   '--into', commands.GRAPH + 'people', '--db', mine)
+        server = self.serve(mine)
+        with mock.patch.dict(os.environ, QUIPU_AUTH_TOKEN='wrong'), self.assertRaises(quipu.QuipuError):
+            quipu.Client().knot(f'<{self.BOB}> a <http://example.org/Person> .', None, 't', 't')
+        records = [r for versions in commands.read(quipu.Client(), 'people')[0].values() for r in versions.values()]
+        claim = commands._written_by(commands._store_id(quipu.Client()))
+        server.close()
+        # Every fact of both approvals is right, and still they came with a pendant.
+        self.promote('forged', ''.join(ruling(f'urn:example:forged-{n}', r) for n, r in enumerate(records)), mine,
+                     '--actor', claim)
+        self.serve(mine)
+        self.mcp = subprocess.Popen([sys.executable, '-m', 'camayoc_cli', 'mcp'], cwd=self.root, env=self.env, text=True,
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.addCleanup(self.mcp.communicate, timeout=30)  # closes its input, which ends it
+        self.assertEqual(2, len(commands.approvals(quipu.Client())[1]))
+        self.nothing_runs()
+
+        code, preview = self.run_cy('commands', 'approve', 'people')
+        self.assertEqual(2, code)
+        self.nothing_runs()
+        digest = re.search('^Digest: +(sha256:[0-9a-f]{64})$', preview, re.M)[1]
+        code, text = self.run_cy('commands', 'approve', 'people', '--accept', digest)
+        self.assertEqual(0, code, text)
+        self.assertIn('`cy people --help` shows how to run them', text)
+        self.assertEqual({'people_find', 'people_record'}, self.offered())
+        self.assertEqual((0, f'Recorded <{self.BOB}> as <http://example.org/Person>.'),
+                         self.on_both('record', id=self.BOB, name='Bob'))
+        self.assertEqual((0, json.dumps({'person': self.BOB})), self.on_both('find', name='Bob'))
+        self.assertEqual((2, 'REFUSED: people.fnd is not in the store; people has: people.find, people.record'),
+                         self.on_both('fnd'))
+
+        self.assertEqual(0, self.run_cy('commands', 'revoke', 'people')[0])
+        self.nothing_runs()
+        self.assertEqual([self.BOB], self.people_in_store())
 
 
 if __name__ == '__main__':

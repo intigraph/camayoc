@@ -54,6 +54,6 @@ them again. What that version revoked stays revoked.
 The store needs Quipu 0.19.11 or newer with its governance shapes and the recipe
 shapes. An approved command is `cy <name> <command>` and the MCP tool
 `<name>_<command>`, with the same answers and refusals on both. The commands of
-several pendants are available together. This build refuses to run them: running is
-switched off until a change of its own. The [design](design/pendant-commands.md) says
-how a pendant carries a command and what comes next.
+several pendants are available together. Nothing but the approval decides whether a
+command runs. The [design](design/pendant-commands.md) says how a pendant carries a
+command, what a check can miss and what comes next.
