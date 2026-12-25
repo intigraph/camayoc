@@ -1014,15 +1014,19 @@ these figures.</p>
 them runnable. <code>cy commands approve</code> is the step that approves them.</p>
 <div class="table-wrapper"><table><thead><tr><th>command</th><th>what it does</th></tr></thead><tbody>
 <tr><td><code>cy commands approve &lt;name&gt;</code></td><td>show each new or changed command with READS or WRITES, its query or record, its inputs, its source and the recipe it replaces, and ask once</td></tr>
-<tr><td><code>cy commands list</code></td><td>every command in the store, with who approved it, or that it is not approved; also what it skips, and malformed approvals</td></tr>
-<tr><td><code>cy commands revoke &lt;name&gt;</code></td><td>withdraw the approval of every command under a name</td></tr>
+<tr><td><code>cy commands list</code></td><td>every command in the store, with who approved it, or that it is not approved; also what it skips, and each approval that does not count, with the reason</td></tr>
+<tr><td><code>cy commands revoke &lt;name&gt;</code></td><td>withdraw every approval of every command under a name, whoever gave it; if it stops half way, it says what is left, and running it again finishes</td></tr>
 </tbody></table>
 </div>
 <p>The approval is a fact in the store, so it applies to everyone who uses that
 store. A changed command cannot run until it is approved again, also when it goes
 back to an earlier recipe. Without a terminal, <code>approve</code> prints the
 preview and a digest, and <code>--accept &lt;digest&gt;</code> approves exactly what was shown.
-That records consent; it does not stop an agent that can write to the store.</p>
+That records consent; it does not stop an agent that can write to the store. Such
+a client can also imitate an approval.</p>
+<p>An approval that came with a pendant never counts, whichever graph it is in.
+Approvals given with the first version of <code>cy commands</code> do not count either: give
+them again. What that version revoked stays revoked.</p>
 <p>The store needs Quipu 0.19.11 or newer with its governance shapes and the recipe
 shapes. This version records approvals only; running the commands is not
 implemented yet. The <a href="design/pendant-commands.html">design</a> says how a pendant
@@ -5963,8 +5967,8 @@ A replaced recipe is then deleted from the graph.</li>
 </ol>
 <p><code>cy commands list</code> shows every command, with who approved it or that it is not
 approved. It also names a command it skips, because <code>cy</code> already uses that name,
-and an approval that is malformed. <code>cy commands revoke people</code> withdraws the approvals. None of the three
-is an MCP tool.</p>
+and an approval that does not count, with the reason. <code>cy commands revoke people</code>
+withdraws the approvals. None of the three is an MCP tool.</p>
 <h2 id="why-promotion-is-not-the-approval"><a class="header" href="#why-promotion-is-not-the-approval">Why promotion is not the approval</a></h2>
 <p>It admits a whole share, so promoting data would arm its commands too. A command
 written straight to the store never passes it. It records who and when as
@@ -5973,10 +5977,9 @@ transaction metadata, not as a fact about one recipe.</p>
 <ul>
 <li><code>evidenceHash</code> covers the command, its inputs, its recipe, its source and the
 ID of the store. The recipe hash alone would miss a write relabelled as a read.</li>
-<li>It counts only in the graph <code>urn:camayoc:approvals</code>. A pendant can carry an
-approval of its own. It was made for another store, so it matches nothing here,
-whichever graph it is promoted into. A forged one could name this store, so
-never promote a share into the approvals graph.</li>
+<li>It counts only in the graph <code>urn:camayoc:approvals</code>, and only if <code>cy commands</code>
+wrote it in this store. <a href="design/pendant-commands.html#an-approval-that-came-with-a-pendant">How <code>cy</code> knows</a>
+is not something the approval can say about itself.</li>
 <li>Everything in the approvals graph is untrusted text. An approval that is not
 exactly of the form <code>cy</code> writes counts for nothing and is never written back.</li>
 <li>Only the recipe the pendant has now can count. An update leaves the old recipe
@@ -5987,6 +5990,79 @@ offers the one that came after the last ruling and deletes the other.</li>
 replaces.</li>
 <li>It applies to everyone who uses the store.</li>
 </ul>
+<h2 id="an-approval-that-came-with-a-pendant"><a class="header" href="#an-approval-that-came-with-a-pendant">An approval that came with a pendant</a></h2>
+<p>It never counts, also when it was forged for exactly this store and promoted into
+the approvals graph. Its facts can all be right, so <code>cy</code> does not ask them. It asks
+Quipu which transaction wrote them (<code>/entity_history</code>). An approval counts only if</p>
+<ul>
+<li>the transaction's source is <code>cy commands in &lt;store ID&gt;</code>,</li>
+<li>its actor is there and is the approver that the approval names,</li>
+<li>Quipu kept the declaration of the writing request, and</li>
+<li>that one transaction wrote all of it, and nothing changed it since.</li>
+</ul>
+<p>If the history cannot be read, or is too long to be read whole, the approval does
+not count. A rejection with such a history does count. <code>cy commands list</code> says why
+an approval does not count, for example "came with a pendant, does not count".</p>
+<h3 id="every-way-to-write"><a class="header" href="#every-way-to-write">Every way to write</a></h3>
+<p>This is every route that Quipu 0.19.28 lists as a write, and its command line.
+"Named by the client" means that the caller of the route chooses the value itself.
+The MCP tools of Quipu call the same routes.</p>
+<div class="table-wrapper"><table><thead><tr><th>How facts get into the approvals graph</th><th>Source</th><th>Actor</th><th>Declaration</th><th>Counts without <code>cy</code></th></tr></thead><tbody>
+<tr><td><code>/knot</code>, <code>/update</code></td><td>named by the client</td><td>named by the client</td><td>kept</td><td>only if the client imitates <code>cy</code></td></tr>
+<tr><td><code>/patch</code> of a change-set file</td><td>the file can name it</td><td>only the client can name it, else none</td><td>kept</td><td>only if the client imitates <code>cy</code></td></tr>
+<tr><td><code>/owner/knot</code>, off by default</td><td>named by the client</td><td>named by the client</td><td>kept</td><td>only if the client imitates <code>cy</code></td></tr>
+<tr><td><code>/knot/stage</code>, then <code>/knot/promote</code></td><td>always <code>snapshot:...</code></td><td>named by the client</td><td>kept</td><td>no</td></tr>
+<tr><td><code>/import</code>, then <code>/import/promote</code>, or <code>qp import promote --into</code></td><td>always <code>share-promotion:...</code>; a claimed actor is only added at the end</td><td>none, or who signed in</td><td>kept over HTTP only</td><td>no</td></tr>
+<tr><td><code>/merge/apply</code> of shares, forks and decision files</td><td>always <code>share-merge:...</code>, <code>fork-promote:...</code> or the like</td><td>named by the client</td><td>kept</td><td>no</td></tr>
+<tr><td><code>/mini/promote</code></td><td>always <code>client-changeset:...</code></td><td>the signer</td><td>kept</td><td>no</td></tr>
+<tr><td><code>/episode</code>, <code>/episodes/complete</code></td><td>always <code>episode:...</code></td><td>named by the client</td><td>kept</td><td>no</td></tr>
+<tr><td><code>PUT</code> and <code>POST /rdf-graph-store</code></td><td>always <code>graph-store-...</code></td><td>none, or who signed in</td><td>none</td><td>no</td></tr>
+<tr><td><code>/entity_ref</code></td><td>named by the client</td><td>none</td><td>kept</td><td>no</td></tr>
+<tr><td><code>/cas</code>, <code>/fluent/observations</code>, <code>/align/apply</code>, <code>/project</code></td><td>set by Quipu</td><td>varies</td><td>kept</td><td>no</td></tr>
+<tr><td><code>/graph/thaw</code></td><td>copied from the archive, so it can be forged</td><td>copied too</td><td>none</td><td>no</td></tr>
+<tr><td><code>qp unpack</code>, <code>qp graph import</code></td><td>copied from that database, so it can be forged</td><td>copied too</td><td>none, also when the database has one</td><td>no</td></tr>
+<tr><td><code>qp knot</code>, <code>qp ingest</code>, <code>qp databook import</code> on the database file</td><td>set by Quipu or on the command line</td><td>none, or from the command line</td><td>none</td><td>no</td></tr>
+<tr><td><code>qp restore</code></td><td>replaced with the whole store</td><td>replaced too</td><td>replaced too</td><td>yes, if the backup is forged</td></tr>
+</tbody></table>
+</div>
+<p>The other write routes put no chosen fact into that graph:</p>
+<ul>
+<li><code>/set</code>, <code>/predicate/cas</code> and <code>/proposal/accept</code> write the root graph only.</li>
+<li><code>/reason</code>, <code>/ontology</code> and <code>/impact</code> write what they derive, under Quipu's own source.</li>
+<li><code>/overlay/create</code>, <code>/overlay/write</code>: an overlay is another graph.</li>
+<li><code>/retract</code>, <code>/retract/source</code>, <code>/episode/retract</code> and <code>DELETE /rdf-graph-store</code>
+only take facts away.</li>
+<li><code>/mapping/apply</code>, <code>/propose</code>, <code>/proposal/reject</code>, <code>/deck/*</code>, <code>/attest/*</code>, <code>/shapes</code>,
+<code>/queries</code>, <code>/datasets</code>, <code>/subscriptions</code>, <code>/events/commit</code>, <code>/events/graph/commit</code>,
+<code>/graph/create</code>, <code>/graph/label</code>, <code>/graph/freeze</code>, <code>/mini/hold</code>, <code>/mini/recover</code>,
+<code>/knot/cancel</code>, <code>/update/seal</code>, <code>/owner/knot/seal</code> and <code>/embed_*</code> keep records of
+their own.</li>
+<li><code>/share/asof</code> and <code>/replicate/*</code> write no fact.</li>
+</ul>
+<p>What this does not cover:</p>
+<ul>
+<li>A client with write access that sends the same source and actor as <code>cy</code> is not
+told apart from it. See the last rule below.</li>
+<li><code>qp restore</code> replaces the whole store, its transaction log included. Restore only
+your own backups.</li>
+<li>After a freeze and a thaw of the approvals graph, your own approvals do not count
+either. Give them again.</li>
+<li>The approvals graph must be in the store that holds the commands. <code>approve</code> and
+<code>revoke</code> refuse if the graph routes send it elsewhere.</li>
+</ul>
+<h2 id="withdrawing-an-approval"><a class="header" href="#withdrawing-an-approval">Withdrawing an approval</a></h2>
+<p>A promotion can change or remove a rejection. So <code>revoke</code> writes the rejection and
+then retracts every approval of the command in this store, whoever gave it. The
+transaction log keeps both. <code>approve</code> does the same with the version it replaces.</p>
+<p>The rejection comes first, so a withdrawal that stops half way leaves the command
+not approved. It then ends with an error that names the approvals still in the
+store. Running it again finishes the work.</p>
+<h2 id="approvals-from-the-first-version"><a class="header" href="#approvals-from-the-first-version">Approvals from the first version</a></h2>
+<p>The first version of <code>cy commands</code> wrote the source <code>cy commands</code>, without the store
+ID, and did not retract anything. <strong>Its approvals do not count and must be given
+again</strong> with <code>cy commands approve &lt;name&gt;</code>. <code>list</code> says so for each of them. If a
+pendant was updated since, <code>approve</code> can first ask you to delete the replaced recipe.
+What that version revoked or rejected stays not approved.</p>
 <h2 id="rules"><a class="header" href="#rules">Rules</a></h2>
 <ul>
 <li><strong>A changed command asks again</strong>, about that command only, and it stops until it
@@ -6006,8 +6082,8 @@ refused, without repeating it.</li>
 parameterShape. If the store cannot do that, the write is refused. The store's
 own shapes still apply.</li>
 <li><strong>An approval is a record, not a barrier.</strong> Anyone who can write to the
-approvals graph can approve. Limiting what an agent may do is the job of
-grants.</li>
+approvals graph can approve, or imitate <code>cy</code>. Limiting what an agent may do is
+the job of grants.</li>
 </ul>
 <h2 id="quipus-own-command-terms"><a class="header" href="#quipus-own-command-terms">Quipu's own command terms</a></h2>
 <p><code>qp share --competency</code> compiles <code>[[command]]</code> blocks into <code>quipu:Command</code> with a
@@ -6016,7 +6092,7 @@ The plan is a versioned compiler output in the terms above, with the present
 check kept for shares that already exist.</p>
 <h2 id="build-order"><a class="header" href="#build-order">Build order</a></h2>
 <div class="table-wrapper"><table><thead><tr><th>Part</th><th>What proves it</th><th>State</th></tr></thead><tbody>
-<tr><td><code>cy commands approve</code>, <code>list</code>, <code>revoke</code></td><td>A pulled pendant adds no command. The preview names query, writes and source. One changed recipe asks about that command only. A credential, a wrong hash and a pendant's own approval are refused</td><td><strong>built</strong></td></tr>
+<tr><td><code>cy commands approve</code>, <code>list</code>, <code>revoke</code></td><td>A pulled pendant adds no command. The preview names query, writes and source. One changed recipe asks about that command only. A credential, a wrong hash and a pendant's own approval are refused, also a forged one</td><td><strong>built</strong></td></tr>
 <tr><td>Execution, as a <code>cy</code> subcommand and an MCP tool</td><td>Both appear from one query with no other file edited, and writes are marked on both</td><td>not built</td></tr>
 <tr><td>The pendant connector lists commands by the same query; it runs approved reads and refuses writes, because it has no sign-in</td><td>Adding a command to a pendant changes the list with no connector edit</td><td>not built</td></tr>
 <tr><td>A public example pendant and a parity test</td><td>Every answer and refusal has the same text on both surfaces</td><td>not built</td></tr>

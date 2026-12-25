@@ -211,15 +211,19 @@ these figures.</p>
 them runnable. <code>cy commands approve</code> is the step that approves them.</p>
 <div class="table-wrapper"><table><thead><tr><th>command</th><th>what it does</th></tr></thead><tbody>
 <tr><td><code>cy commands approve &lt;name&gt;</code></td><td>show each new or changed command with READS or WRITES, its query or record, its inputs, its source and the recipe it replaces, and ask once</td></tr>
-<tr><td><code>cy commands list</code></td><td>every command in the store, with who approved it, or that it is not approved; also what it skips, and malformed approvals</td></tr>
-<tr><td><code>cy commands revoke &lt;name&gt;</code></td><td>withdraw the approval of every command under a name</td></tr>
+<tr><td><code>cy commands list</code></td><td>every command in the store, with who approved it, or that it is not approved; also what it skips, and each approval that does not count, with the reason</td></tr>
+<tr><td><code>cy commands revoke &lt;name&gt;</code></td><td>withdraw every approval of every command under a name, whoever gave it; if it stops half way, it says what is left, and running it again finishes</td></tr>
 </tbody></table>
 </div>
 <p>The approval is a fact in the store, so it applies to everyone who uses that
 store. A changed command cannot run until it is approved again, also when it goes
 back to an earlier recipe. Without a terminal, <code>approve</code> prints the
 preview and a digest, and <code>--accept &lt;digest&gt;</code> approves exactly what was shown.
-That records consent; it does not stop an agent that can write to the store.</p>
+That records consent; it does not stop an agent that can write to the store. Such
+a client can also imitate an approval.</p>
+<p>An approval that came with a pendant never counts, whichever graph it is in.
+Approvals given with the first version of <code>cy commands</code> do not count either: give
+them again. What that version revoked stays revoked.</p>
 <p>The store needs Quipu 0.19.11 or newer with its governance shapes and the recipe
 shapes. This version records approvals only; running the commands is not
 implemented yet. The <a href="design/pendant-commands.html">design</a> says how a pendant
