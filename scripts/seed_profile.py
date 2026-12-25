@@ -8,11 +8,15 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
+import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = ROOT / 'shapes/aegis/seeds-profile.json'
 MAX_BYTES = 256 * 1024
+# Seconds to pause before the second and third (last) download attempts.
+RETRY_PAUSES = (2, 5)
 
 
 PROFILE_PATHS = {
@@ -55,6 +59,23 @@ def _checksums(contract, repository):
         return expected
 
 
+def _download(url):
+    """Read one profile; repeat only for HTTP 429 and 5xx, three attempts in all."""
+    attempts = len(RETRY_PAUSES) + 1
+    for attempt in range(1, attempts + 1):
+        try:
+            with urllib.request.urlopen(url, timeout=15) as response:
+                return response.read(MAX_BYTES + 1)
+        except urllib.error.HTTPError as error:
+            if error.code != 429 and not 500 <= error.code <= 599:
+                raise
+            error.close()
+            if attempt == attempts:
+                raise OSError(f'Seeds profile download failed after {attempts} attempts: '
+                              f'HTTP {error.code} {error.reason}: {url}') from error
+        time.sleep(RETRY_PAUSES[attempt - 1])
+
+
 def profiles(*, source=None, fetch=None, repository=None):
     contract = json.loads(CONTRACT.read_text())
     if contract['repository'] != 'intigraph/seeds':
@@ -80,11 +101,7 @@ def profiles(*, source=None, fetch=None, repository=None):
                 data = stream.read(MAX_BYTES + 1)
         else:
             url = _url(contract, 'raw_url_template', path=relative)
-            if fetch is not None:
-                data = fetch(url)
-            else:
-                with urllib.request.urlopen(url, timeout=15) as response:
-                    data = response.read(MAX_BYTES + 1)
+            data = (fetch or _download)(url)
         if len(data) > MAX_BYTES or hashlib.sha256(data).digest() != expected[relative]:
             raise ValueError('Seeds source profile checksum mismatch')
         if row['role'] == 'full-profile':
@@ -95,7 +112,7 @@ def profiles(*, source=None, fetch=None, repository=None):
 def load(server):
     import quipu_auth
     # Resolve every byte before the first write. The normal installer supplies
-    # authority; this module has no schedule, fallback credential or retry.
+    # authority; this module has no schedule, fallback credential or write retry.
     rows = profiles(source=os.environ.get('CAMAYOC_SEEDS_SOURCE'))
     headers = {**quipu_auth.write_headers(server), 'X-Quipu-Client': 'camayoc-bootstrap'}
     for name, turtle in rows:
