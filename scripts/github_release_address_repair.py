@@ -13,6 +13,11 @@ delivery of that release is refused. Three separate steps:
 are exactly those of the plan. It stops at the first unexpected answer. A repeat
 skips what is done. ``reverse`` writes the plan that puts the old values back.
 
+``apply`` ends by itself when the hour is used up or a quiet minute begins, and
+says so; run it again later. Every write is noted beside the plan before it is
+sent, so the count per hour also holds after a restart. Two dry runs are equal
+if they print the same ``result_sha256``.
+
 The input of ``plan`` has one JSON object per line: node_id, tag and url, as
 GitHub reports them for the published release.
 
@@ -23,6 +28,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import sys
 import time
@@ -109,7 +115,7 @@ def update_for(row: dict) -> str:
             f"<{ns}githubTagName> {tag} . }} }}")
 
 
-def digest(rows: list[dict]) -> str:
+def digest(rows: list) -> str:
     return hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
 
 
@@ -135,16 +141,63 @@ def now(row: dict) -> str:
     return "planned" if urls == [row["old"]] else "done" if urls == [row["new"]] else "changed"
 
 
-def run(rows: list[dict], *, confirm: bool, limit: int | None, pause: float, actor: str) -> dict:
-    out: dict[str, int] = {}
+class Limits:
+    """At most ``per_hour`` writes in any 60 minutes, none in the quiet minutes."""
+
+    def __init__(self, log: Path, per_hour: int, quiet: tuple[int, int]):
+        self.log, self.per_hour, self.quiet = log, per_hour, quiet
+
+    def refusal(self) -> str | None:
+        at, (first, last) = time.time(), self.quiet
+        # A minute earlier than asked: a write that starts now must also end before.
+        minutes = {int(at // 60) % 60, int(at // 60 + 1) % 60}
+        inside = range(first, last + 1) if first <= last else [*range(first, 60), *range(last + 1)]
+        if minutes & set(inside):
+            return "quiet minutes"
+        lines = self.log.read_text().splitlines() if self.log.exists() else []
+        if sum(json.loads(line)["at"] > at - 3600 for line in lines) >= self.per_hour:
+            return "hour used up"
+        return None
+
+    def note(self, node_id: str) -> None:
+        with self.log.open("a") as handle:
+            handle.write(json.dumps({"at": time.time(), "node_id": node_id}) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+
+
+def minute_range(text: str) -> tuple[int, int]:
+    match = re.fullmatch(r"([0-5]?[0-9])-([0-5]?[0-9])", text)
+    if not match:
+        raise argparse.ArgumentTypeError("expected minutes of the hour, for example 10-20")
+    return int(match[1]), int(match[2])
+
+
+def positive(text: str) -> int:
+    if not re.fullmatch(r"[1-9][0-9]*", text):
+        raise argparse.ArgumentTypeError("expected a number above 0")
+    return int(text)
+
+
+def run(rows: list[dict], *, confirm: bool, limit: int | None, pause: float, actor: str,
+        limits: Limits | None = None, seen: list | None = None) -> dict:
+    out: dict = {}
     for row in [r for r in rows if r["state"] == "replace"]:
         state = now(row)
+        if seen is not None:
+            seen.append([row["node_id"], state])
         if state == "changed":
             if confirm:
                 raise Stop(f"{row['node_id']}: no longer as planned; {out}")
         elif state == "planned" and confirm:
             if limit is not None and out.get("replaced", 0) >= limit:
                 break
+            if limits is None:
+                raise Stop("no limits given")
+            if reason := limits.refusal():
+                out["paused"] = reason
+                break
+            limits.note(row["node_id"])
             result = planes._post("/update", {"actor": actor, "source": SOURCE, "update": update_for(row)},
                                   client=CLIENT, form=True)
             if (result.get("conforms") is False or (result.get("asserted"), result.get("retracted")) != (1, 1)
@@ -169,7 +222,10 @@ def main(argv: list[str] | None = None) -> int:
         if name == "apply":
             p.add_argument("--expect-sha256", required=True, help="the approved plan")
             p.add_argument("--confirm", action="store_true", help="without it nothing is written")
-            p.add_argument("--limit", type=int, help="replace at most this many, then end")
+            p.add_argument("--max-per-hour", type=positive, required=True)
+            p.add_argument("--quiet-minutes", type=minute_range, required=True, metavar="FIRST-LAST",
+                           help="minutes of every hour without a write, both included")
+            p.add_argument("--limit", type=positive, help="replace at most this many, then end")
             p.add_argument("--actor", required=True)
     args = parser.parse_args(argv)
     try:
@@ -195,9 +251,13 @@ def main(argv: list[str] | None = None) -> int:
             confirm = args.command == "apply" and args.confirm
             if args.command == "apply" and args.expect_sha256 != digest(rows):
                 raise Stop("this is not the approved plan")
+            limits = (Limits(args.input.with_name(args.input.name + ".writes"), args.max_per_hour,
+                             args.quiet_minutes) if confirm else None)
+            seen: list = []
             out = run(rows, confirm=confirm, limit=getattr(args, "limit", None), pause=args.pause,
-                      actor=getattr(args, "actor", ""))
-            print(json.dumps({"written": confirm, "states": out}))
+                      actor=getattr(args, "actor", ""), limits=limits, seen=seen)
+            print(json.dumps({"written": confirm, "states": out, "plan_sha256": digest(rows),
+                              "result_sha256": digest(seen)}))
             return 1 if out.get("changed") else 0
     except (Stop, planes.PlaneError, ValueError, OSError) as exc:
         print(f"STOPPED: {type(exc).__name__}: {exc}", file=sys.stderr)

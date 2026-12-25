@@ -52,12 +52,16 @@ class Input(unittest.TestCase):
 
 @requires_quipu_github_server
 class Store(unittest.TestCase):
+    free = ("--max-per-hour", 25, "--quiet-minutes", "10-20")
+
     def setUp(self):
         from test_memory_write_safe_profiles import lab
         self.enterContext(mock.patch.dict(os.environ, QUIPU_BASE_NS=ONT))
         self.post = self.enterContext(lab(base_ns=ONT, server=QUIPU_GITHUB_SERVER))
         self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.updates = 0
+        self.clock = 1_800_000_000 // 3600 * 3600 + 1800  # half past, outside the quiet minutes
+        self.enterContext(mock.patch.object(repair.time, "time", lambda: self.clock))
         self.assertEqual(200, self.post("/shapes", {"action": "load", "name": "github-test",
                          "turtle": (ROOT / "shapes/github.shapes.ttl").read_text()})[0])
         self.assertEqual(200, self.post("/graph/create", {"graph": gi.graph_iri()})[0])
@@ -102,13 +106,15 @@ class Store(unittest.TestCase):
         before = self.triples()
         self.assertEqual(400, self.published())
         plan, sha = self.plan()
-        apply = ("apply", plan, "--expect-sha256", sha, "--actor", "tester", "--pause", 0)
-        for args in (("check", plan, "--pause", 0), apply):  # the dry run writes nothing
-            self.assertEqual((0, {"written": False, "states": {"planned": 3}}),
-                             (lambda r: (r[0], json.loads(r[1])))(self.cli(*args)))
+        apply = ("apply", plan, "--expect-sha256", sha, *self.free, "--actor", "tester", "--pause", 0)
+        dry = [self.cli(*args) for args in (("check", plan, "--pause", 0), ("check", plan, "--pause", 0), apply)]
+        self.assertEqual({(0, dry[0][1])}, set(dry))  # equal runs print the same
+        first = json.loads(dry[0][1])
+        self.assertEqual((False, {"planned": 3}, sha), (first["written"], first["states"], first["plan_sha256"]))
         self.assertEqual((0, before), (self.updates, self.triples()))
 
         self.assertEqual({"replaced": 1}, json.loads(self.cli(*apply, "--confirm", "--limit", 1)[1])["states"])
+        self.assertNotEqual(first["result_sha256"], json.loads(self.cli("check", plan, "--pause", 0)[1])["result_sha256"])
         self.assertEqual({"done": 1, "replaced": 2}, json.loads(self.cli(*apply, "--confirm")[1])["states"])
         after = self.triples()
         names = ["aegis:github." + n for n in ("RE_one", "RE_two", "RE_three")]
@@ -119,19 +125,48 @@ class Store(unittest.TestCase):
 
         back = self.dir / "back.json"
         sha = json.loads(self.cli("reverse", plan, "--out", back)[1])["sha256"]
-        self.assertEqual(0, self.cli("apply", back, "--expect-sha256", sha, "--actor", "t", "--pause", 0,
+        self.assertEqual(0, self.cli("apply", back, "--expect-sha256", sha, *self.free, "--actor", "t", "--pause", 0,
                                      "--confirm")[0])
         self.assertEqual(before, self.triples())
 
+    def test_the_hour_and_the_quiet_minutes_hold_across_runs(self):
+        plan, sha = self.plan()
+
+        def go(per_hour=2):
+            code, text = self.cli("apply", plan, "--expect-sha256", sha, "--max-per-hour", per_hour,
+                                  "--quiet-minutes", "10-20", "--actor", "t", "--pause", 0, "--confirm")
+            self.assertEqual(0, code, text)
+            return json.loads(text)["states"]
+        hour = self.clock - 1800
+        for minute in (9, 10, 20):  # 9: a write could still run at 10
+            self.clock = hour + minute * 60 + 5
+            self.assertEqual({"paused": "quiet minutes"}, go())
+        self.assertEqual(0, self.updates)
+        self.clock = hour + 30 * 60
+        self.assertEqual({"replaced": 2, "paused": "hour used up"}, go())
+        self.clock += 3599
+        self.assertEqual("hour used up", go()["paused"])
+        self.clock += 60
+        self.assertEqual({"done": 2, "replaced": 1}, go())
+        self.assertEqual(3, self.updates)
+
+    def test_writing_needs_both_limits(self):
+        plan, sha = self.plan()
+        for given in ((), ("--max-per-hour", 25), ("--quiet-minutes", "10-20"),
+                      ("--max-per-hour", 0, "--quiet-minutes", "10-20"), ("--max-per-hour", 25, "--quiet-minutes", "x")):
+            with self.subTest(given), self.assertRaises(SystemExit):
+                self.cli("apply", plan, "--expect-sha256", sha, *given, "--actor", "t", "--confirm")
+        self.assertEqual(0, self.updates)
+
     def test_after_the_repair_the_refused_delivery_is_accepted(self):
         plan, sha = self.plan()
-        self.assertEqual(0, self.cli("apply", plan, "--expect-sha256", sha, "--actor", "t", "--pause", 0,
-                                     "--confirm")[0])
+        self.assertEqual(0, self.cli("apply", plan, "--expect-sha256", sha, *self.free, "--actor", "t",
+                                     "--pause", 0, "--confirm")[0])
         self.assertEqual([200] * 3, [self.published(n) for n in ("RE_one", "RE_two", "RE_three")])
 
     def test_it_stops_when_the_store_or_the_plan_changed(self):
         plan, sha = self.plan()
-        apply = ("--actor", "t", "--pause", 0, "--confirm")
+        apply = (*self.free, "--actor", "t", "--pause", 0, "--confirm")
         self.assertEqual(2, self.cli("apply", plan, "--expect-sha256", "0" * 64, *apply)[0])
         changed = json.loads(plan.read_text())
         changed["releases"][0]["new"] = BASE + "v6"
