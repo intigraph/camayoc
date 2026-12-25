@@ -29,25 +29,23 @@ that counts query files, not covered questions. Re-run the coverage command
 and count the 66 `queries/*.json` plus one `queries/*.rq` file to refresh
 these figures.
 
-## Approving the commands of a pendant
+## Approving the commands in a store
 
-A pendant can declare questions and commands in its `competency.toml`. Pulling
-one never makes them runnable. `cy pendant enable` is the step that approves
-them.
+A pendant can carry commands as facts. Importing and promoting it does not make
+them runnable. `cy commands approve` is the step that approves them.
 
 | command | what it does |
 |---|---|
-| `cy pendant enable <dir> --as <name>` | have Quipu verify the pendant, show each query or template with READS or WRITES and where it came from, and ask once |
-| `cy pendant list` | the approved pendants, their target store and their commands |
-| `cy pendant disable <name>` | remove an approval |
+| `cy commands approve <name>` | show each new or changed command with READS or WRITES, its query or record, its inputs and its source, and ask once |
+| `cy commands list` | every command in the store, with who approved it, or that it is not approved |
+| `cy commands revoke <name>` | withdraw the approval of every command under a name |
 
-The approved text is kept in `~/.config/camayoc/pendants/<name>.json`, readable
-only by you, with who approved it and when. After an update, run `enable` again:
-it asks only about new or changed commands, and until you agree the earlier text
-stays in force. Without a terminal, `enable` prints the preview and a digest, and
-`--accept <digest>` approves exactly what was shown. That records consent; it
-does not stop an agent that has a shell.
+The approval is a fact in the store, so it applies to everyone who uses that
+store. A changed recipe asks again. Without a terminal, `approve` prints the
+preview and a digest, and `--accept <digest>` approves exactly what was shown.
+That records consent; it does not stop an agent that can write to the store.
 
-This needs Python 3.11 and quipu 0.18 or newer. This version records approvals
-only; running the commands is not implemented yet. The
-[design](design/pendant-commands.md) says what comes next.
+The store needs Quipu 0.19.11 or newer with its governance shapes and the recipe
+shapes. This version records approvals only; running the commands is not
+implemented yet. The [design](design/pendant-commands.md) says how a pendant
+carries a command and what comes next.

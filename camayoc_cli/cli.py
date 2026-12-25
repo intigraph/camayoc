@@ -163,8 +163,8 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--json", action="store_true")
     pr.add_argument("--static", action="store_true")
     pr.add_argument("--section")
-    from . import interfaces, pendant
-    pendant.add_parser(sub)
+    from . import commands, interfaces
+    commands.add_parser(sub)
     interfaces.add_parsers(sub)
     grant = sub.add_parser('grant', help='inspect an unsigned observe-mode grant')
     check = grant.add_subparsers(dest='grant_verb', required=True).add_parser('check')
@@ -215,9 +215,9 @@ def _main(argv: list[str] | None) -> int:
             values[key] = value
         print(json.dumps(grant.check(args.grant_command, values), sort_keys=True))
         return 0
-    if args.command == 'pendant':
-        from . import pendant
-        return pendant.main(args)
+    if args.command == 'commands':
+        from . import commands
+        return commands.main(args)
     if args.command in interfaces.definitions():
         command = args.command + "." + args.interface_verb
         return _emit(interfaces.call(command, {k: v for k, v in vars(args).items() if k not in ("command", "interface_verb")}), False)
