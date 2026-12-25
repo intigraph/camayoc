@@ -622,8 +622,7 @@ def approve(domain, *, accept=None, taken=()) -> int:
         client.delete_subjects(gone, GRAPH + domain, _actor(), 'cy commands')
     _withdraw(client, rulings, withdrawn, accepted)
     print(f'Approved {len(offered)} command(s). This applies to everyone who uses this store.')
-    from . import pendant_commands
-    print(pendant_commands.next_step(domain))
+    print(f'`cy {domain} --help` shows how to run them; `cy mcp` offers them as tools.')
     return 0
 
 
