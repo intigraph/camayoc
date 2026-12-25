@@ -12,7 +12,8 @@ A delivery is a gap only when no attempt was answered 2xx, its newest attempt
 has settled, the event is not one the receiver ignores, and its GUID is not in
 the receiver's spool. A 409 is not a gap but a `replay`: the receiver had the same
 body before. Whatever cannot be read is UNKNOWN, and nothing is sent.
-Sending starts with one probe; the rest follows only when something arrived.
+Sending starts with one probe; the rest follows only when the probe is in the
+spool, or the same receiver was seen to accept something after it.
 
 Only delivery metadata is read. The single-delivery endpoint, which returns the
 body, is never called. `gh` holds the credential; nothing here reads it, and the
@@ -39,6 +40,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from typing import NamedTuple
 import urllib.parse
 import urllib.request
 
@@ -457,14 +459,48 @@ def prometheus(get, base: str, query: str, timeout: float) -> list[float]:
     return [value for _, value in prometheus_rows(get, base, query, timeout)]
 
 
-def last_accepted(get, args, now: float, timeout: float) -> float:
-    """When the one receiver last accepted a delivery, or its start if none since."""
-    rows = prometheus_rows(get, args.prometheus, LAST_ACCEPTED, timeout)
-    receivers = {labels.get("instance", number) for number, (labels, _) in enumerate(rows)}
-    newest = max((value for _, value in rows), default=0)
-    if len(receivers) != 1 or newest > now + MAX_CLOCK_AHEAD:
+class Receiver(NamedTuple):
+    """What one receiver published in one scrape."""
+
+    identity: frozenset  # every label except the metric name and the verdict
+    count: float | None  # accepted deliveries since its start; None: no such series
+    at: float  # when it last accepted a delivery, or its start if none since
+
+
+def identity(labels: dict) -> frozenset:
+    return frozenset((name, value) for name, value in labels.items() if name not in ("__name__", "verdict"))
+
+
+def read_receiver(get, args, now: float, timeout: float) -> Receiver:
+    """The one receiver, or Unreadable. One query, so that both numbers are from one scrape."""
+    rows = prometheus_rows(get, args.prometheus, f"{LAST_ACCEPTED} or {ACCEPTED}", timeout)
+    times, counts = {}, {}
+    for labels, value in rows:
+        found = {LAST_ACCEPTED: times, REQUESTS: counts}.get(labels.get("__name__"))
+        if found is None or identity(labels) in found:
+            raise Unreadable("last_accepted")
+        found[identity(labels)] = value
+    if not times or len({labels.get("instance") for labels, _ in rows}) != 1:
         raise Unreadable("last_accepted")
-    return newest
+    newest = max(times, key=times.get)
+    if times[newest] > now + MAX_CLOCK_AHEAD:
+        raise Unreadable("last_accepted")
+    return Receiver(newest, counts.get(newest), times[newest])
+
+
+def counter_state(before: Receiver, after: Receiver | None) -> str:
+    """How the accepted counter moved between two looks. Only `newer` speaks for an arrival."""
+    if after is None or after.count is None or before.count is None:
+        return "missing"
+    if after.identity != before.identity:
+        return "other_receiver"
+    if after.count < before.count:  # a start sets the time to now and the counter to zero
+        return "reset" if after.at > before.at else "older"
+    if (after.count, after.at) == (before.count, before.at):
+        return "same"
+    if after.count > before.count and after.at > before.at:
+        return "newer"
+    return "unclear"  # for example a restart that has counted up to the old number
 
 
 def hold_sending(state: State, args, now: float) -> None:
@@ -483,12 +519,15 @@ def closed_gate(get, args, state: State, pending: int, now: float, counts: dict)
     if not any(prometheus(get, args.prometheus, f"count({REQUESTS})", args.timeout)):
         raise Unreadable("receiver_metric")
     # A receiver that nothing reaches counts no trouble. Its silence is the sign.
-    age = max(0, now - last_accepted(get, args, now, args.timeout))
+    receiver = read_receiver(get, args, now, args.timeout)
+    age = max(0, now - receiver.at)
     counts["seconds_since_accepted"] = int(age)
     silence = f"{args.max_silence_minutes}m"
-    # After a restart that time is the start time, so ask for an accepted one too.
+    # After a restart that time is the start time, so ask for an accepted one too,
+    # from this receiver: what another one accepted says nothing about it.
     accepted = [value for query in (f"increase({ACCEPTED}[{silence}])", f"{ACCEPTED} unless {ACCEPTED} offset {silence}")
-                for value in prometheus(get, args.prometheus, query, args.timeout)]
+                for labels, value in prometheus_rows(get, args.prometheus, query, args.timeout)
+                if identity(labels) == receiver.identity]
     if age > args.max_silence_minutes * 60 or not any(accepted):
         hold_sending(state, args, now)
         return "gate_silent"
@@ -568,9 +607,15 @@ def request_again(github: SendingGitHub, state: State, guid: str, clock, counts:
     counts["accepted"] += 200 <= status < 300
 
 
-def probe_arrived(run, get, args, guid: str, sent_at: float, clock, sleep) -> bool:
-    """Wait until the probe is in the spool, or the receiver accepted anything after it."""
+def probe_arrived(run, get, args, guid: str, before: Receiver, clock, sleep) -> bool:
+    """Wait until the probe is in the spool, or its receiver accepted anything after it.
+
+    The counter must be seen to rise twice, no clock is compared. The first rise
+    may be a delivery from before the probe that was scraped late. The number it
+    led to was scraped after the probe, so a second rise is an arrival after it.
+    """
     deadline = clock() + args.probe_wait
+    seen, looked, rises, usable = before, False, 0, True
 
     def limit() -> float:
         return min(args.timeout, PROBE_CALL, max(0.1, deadline - clock()))
@@ -579,14 +624,20 @@ def probe_arrived(run, get, args, guid: str, sent_at: float, clock, sleep) -> bo
         if deadline - clock() <= PROBE_POLL:
             break
         sleep(PROBE_POLL)
-        try:  # the receiver rounds this time to a full second
-            # A restart sets it as well, but empties the counter. Asked second, the
-            # counter is never from before the restart that the time is from.
-            if (last_accepted(get, args, clock(), limit()) > sent_at + 1
-                    and any(prometheus(get, args.prometheus, ACCEPTED, limit()))):
-                return True
-        except Unreadable:
-            pass
+        if usable:
+            try:
+                sample = read_receiver(get, args, clock(), limit())
+            except Unreadable:
+                sample = None
+            state = counter_state(seen, sample)
+            if state == "newer":
+                seen = sample
+                rises += looked  # the first look may show a scrape from before the probe
+                if rises == 2:
+                    return True
+            elif state not in ("same", "missing"):
+                usable = False  # from here on only the spool can answer
+            looked = looked or state != "missing"
         try:
             if ask_spool(run, args.lookup_command, [guid], 1, limit())[0]:
                 return True
@@ -595,12 +646,20 @@ def probe_arrived(run, get, args, guid: str, sent_at: float, clock, sleep) -> bo
     return False
 
 
-def send(github: SendingGitHub, state: State, guids: list[str], args, run, get, clock, sleep,
+def send(github: SendingGitHub, state: State, due: list[str], args, run, get, clock, sleep,
          counts: dict) -> str | None:
-    """Send one probe, then the rest if it arrived. Return the reason to stop, or None."""
-    # Fewest tries first: a delivery that was the probe in one silence is not the
-    # probe again in the next one while there is another.
-    probe = min(guids, key=lambda guid: state.guids[guid]["tries"])
+    """Send one probe, then the rest if it arrived. Return the reason to stop, or None.
+
+    At most --max-sends requests, the probe included, and one for each GUID.
+    """
+    # Fewest tries first, among all that are due and not only the first ones: a
+    # delivery that was the probe in one silence is not the probe again in the
+    # next one while there is another.
+    probe = min(due, key=lambda guid: state.guids[guid]["tries"])
+    rest = [guid for guid in due if guid != probe][:args.max_sends - 1]
+    before = read_receiver(get, args, clock(), args.timeout)
+    if before.count is None:
+        raise Unreadable("accepted")
     github.guard()  # before the intent: a stop must not use up a try
     hold_sending(state, args, clock())  # saved with the intent: a crash while waiting holds too
     try:
@@ -608,14 +667,13 @@ def send(github: SendingGitHub, state: State, guids: list[str], args, run, get, 
     except Stop:  # GitHub refused; that says nothing about the receiver
         del state.data["send_not_before"]
         raise
-    if not probe_arrived(run, get, args, probe, state.guids[probe]["tried_at"], clock, sleep):
+    if not probe_arrived(run, get, args, probe, before, clock, sleep):
         return "probe_not_arrived"
     del state.data["send_not_before"]
-    for guid in guids:
-        if guid != probe:
-            github.guard()
-            sleep(args.send_spacing)
-            request_again(github, state, guid, clock, counts)
+    for guid in rest:
+        github.guard()
+        sleep(args.send_spacing)
+        request_again(github, state, guid, clock, counts)
     return None
 
 
@@ -668,7 +726,7 @@ def one_pass(args, state: State, repos: list[str], run, get, clock, sleep) -> tu
         # Only hooks read in this pass: a 2xx in an unread one would be missed.
         due = [guid for guid, entry in sorted(guids.items(), key=send_order)
                if sendable(entry) and (entry["repo"], entry["hook"]) in read
-               and settled(entry, now, args)][:args.max_sends]
+               and settled(entry, now, args)]
         if due:
             try:
                 reason = (closed_gate(get, args, state, pending, clock(), counts)
@@ -777,7 +835,7 @@ def parser() -> argparse.ArgumentParser:
             ("--first-run-hours", 1, 72, "how far back the first read of a hook goes"),
             ("--min-age-minutes", 1, 15, "leave out newer attempts"),
             ("--max-age-hours", 1, 72, "GitHub cannot send older deliveries again"),
-            ("--max-sends", 1, 25, "redelivery requests per pass"),
+            ("--max-sends", 1, 25, "redelivery requests per pass, the probe included"),
             ("--send-spacing", 0, 12, "seconds between redelivery requests"),
             ("--max-tries", 1, 2, "redelivery requests per GUID over all passes"),
             ("--quota-floor", 0, 100, "stop below this remaining GitHub quota"),

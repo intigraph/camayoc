@@ -105,21 +105,43 @@ Before its first request, a pass reads the gates. It sends only if all are open:
 - no `deadline`, `busy`, `spool_full`, `spool_error` or `spool_uncertain`
   verdict from the receiver in the last 5 minutes;
 - the receiver accepted a delivery in the last 10 minutes
-  (`--max-silence-minutes`).
+  (`--max-silence-minutes`). What another receiver accepted does not count.
 
 A gate that cannot be read counts as unknown and nothing is sent. This includes
 a last accepted time that is missing, comes from more than one `instance`, or is
 more than 60 seconds in the future.
 
-The first request of each pass is a probe. The pass waits up to 60 seconds until
-the probe is in the spool, or until the receiver has accepted any delivery after
-it. Only then does it send the rest. A receiver that restarts during the wait
-and accepts nothing is no sign. The clocks of both hosts must agree to
-about a second for the second sign. A pass sends
-at most 25 requests, 12 seconds apart, and at most two per GUID over all passes.
-Closed pull requests go first, then all others, oldest first. Only failures
-without an answer from the receiver are sent: status 0 and 5xx. GitHub's answer to a request is not taken as proof.
-A later pass closes the GUID when it sees a 2xx attempt or a spool row.
+The first request of each pass is a probe. The pass waits up to 60 seconds for a
+sign that it arrived, and only then sends the rest. There are two signs: the
+probe's GUID is in the spool, or the receiver's counter of accepted deliveries
+rose twice after the request. The second sign is read from Prometheus together
+with the last accepted time, in one query, and each look is compared with the
+one before. The first comparison is with a look from just before the request:
+
+| counter compared with the look before | action |
+|---|---|
+| same: counter and time unchanged | wait, send nothing |
+| newer: counter and time both higher, seen once | wait, send nothing |
+| newer, seen twice | send the rest |
+| older: counter lower, time not later | send nothing; only the spool can still answer |
+| reset: counter lower, time later; the receiver restarted | send nothing; only the spool can still answer |
+| missing: no series, or an unreadable or ambiguous answer | wait, send nothing |
+| other receiver: any label differs | send nothing; only the spool can still answer |
+| unclear: anything else, for example only one of the two moved | send nothing; only the spool can still answer |
+
+One rise is not enough. It can be a delivery from before the request that was
+scraped late. The first look after the request can still show such a scrape too,
+so its rise does not count. Without a counter just before the request, the probe
+is not sent either. The clocks of the two hosts are not compared for this.
+
+A pass makes at most 25 requests (`--max-sends`), the probe included, 12 seconds
+apart. A GUID gets at most one request in a pass and at most two over all
+passes; the second one comes only in a later pass, after the spool and GitHub's
+list were read again. The probe is the delivery with the fewest tries of all
+that are due. For the rest, closed pull requests go first, then all others,
+oldest first. Only failures without an answer from the receiver are sent: status
+0 and 5xx. GitHub's answer to a request is not taken as proof. A later pass
+closes the GUID when it sees a 2xx attempt or a spool row.
 
 A pass ends at the first 403 or 429 from GitHub and when the remaining quota
 falls below 100. The next pass continues from the stored state.
@@ -155,8 +177,10 @@ Known limits:
 - In a quiet time, when GitHub has nothing to send for 10 minutes, the gate is
   closed as well. The gaps wait for the next pass with traffic.
 - The receiver answers some deliveries without storing them. Such a probe counts
-  as arrived only if the receiver accepts another delivery after it. If not, the
-  next pass sees the 2xx answer in GitHub's list.
+  as arrived only if the counter rises twice within the wait. That needs traffic
+  and about three scrapes, so with a scrape interval above 20 seconds expect only
+  the spool to answer. If neither does, the pass stops, and the next one sees the
+  2xx answer in GitHub's list.
 
 Set the mode to `report` during a planned stop, so that no probe is wasted.
 
