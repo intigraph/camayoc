@@ -1,8 +1,9 @@
 # Design: pendant commands
 
 **Status: accepted (2026-12-25), partly built.** The State column under
-[Build order](#build-order) says which parts exist. Approval is built;
-execution is not.
+[Build order](#build-order) says which parts exist. Approval is built.
+Execution is built and switched off: every run is refused with "running pendant
+commands is not enabled in this build". Switching it on is a change of its own.
 
 A pendant can carry commands. Two steps in Quipu admit them to a store as facts,
 and one step in `cy` approves them. An approved command becomes a `cy`
@@ -26,7 +27,8 @@ decide whether it is valid.
 | Approval | `aegis:GateApproval` from Quipu's governance shapes: `by`, `outcome`, `evidenceHash` |
 
 Limits of this version: one write records one node, each input takes one value,
-and `cy` refuses a SHACL constraint it does not know. Nothing is guessed.
+and `cy` refuses a SHACL constraint it does not know. An input cannot be named
+`id`, `limit` or `help`, which `cy` uses itself. Nothing is guessed.
 
 ## From a pendant to a command
 
@@ -109,6 +111,7 @@ The MCP tools of Quipu call the same routes.
 | `/episode`, `/episodes/complete` | always `episode:...` | named by the client | kept | no |
 | `PUT` and `POST /rdf-graph-store` | always `graph-store-...` | none, or who signed in | none | no |
 | `/entity_ref` | named by the client | none | kept | no |
+| `/attest/commit`, off by default | always `attested-write` | the enrolled signer | kept | no |
 | `/cas`, `/fluent/observations`, `/align/apply`, `/project` | set by Quipu | varies | kept | no |
 | `/graph/thaw` | copied from the archive, so it can be forged | copied too | none | no |
 | `qp unpack`, `qp graph import` | copied from that database, so it can be forged | copied too | none, also when the database has one | no |
@@ -122,14 +125,32 @@ The other write routes put no chosen fact into that graph:
 - `/overlay/create`, `/overlay/write`: an overlay is another graph.
 - `/retract`, `/retract/source`, `/episode/retract` and `DELETE /rdf-graph-store`
   only take facts away.
-- `/mapping/apply`, `/propose`, `/proposal/reject`, `/deck/*`, `/attest/*`, `/shapes`,
+- `/mapping/apply`, `/propose`, `/proposal/reject`, `/deck/*`, `/attest/challenge`, `/shapes`,
   `/queries`, `/datasets`, `/subscriptions`, `/events/commit`, `/events/graph/commit`,
   `/graph/create`, `/graph/label`, `/graph/freeze`, `/mini/hold`, `/mini/recover`,
   `/knot/cancel`, `/update/seal`, `/owner/knot/seal` and `/embed_*` keep records of
   their own.
 - `/share/asof` and `/replicate/*` write no fact.
 
-What this does not cover:
+`/attest/commit` writes up to 64 chosen facts that an enrolled person signed on their
+own device, and only into a graph that the operator opened for such writes. So it can
+write every fact of an approval. It cannot count, because Quipu sets the source itself
+and the request has no field for it.
+
+### What reading the approvals costs
+
+One query reads all rulings. The history of each ruling is a read of its own, by index.
+To run a command, `cy` reads only the histories of rulings about exactly that command,
+and `cy mcp` only of those about the commands on offer. With two approved commands and
+50 promoted rulings about others, that is 4 requests instead of 54, and 14 ms instead of
+166 ms. `list`, `approve` and `revoke` still read all of them.
+
+Quipu can also give the history of the whole graph in one request (`/changes`), but
+that walks the log of the whole store. In a small store it took 4 ms, against 70 ms for
+50 single reads. In a store with 2.3 million transactions the last 100,000 of them took
+0.6 seconds, so the whole log would take longer than the time limit of `cy mcp`.
+
+### What this does not cover
 
 - A client with write access that sends the same source and actor as `cy` is not
   told apart from it. See the last rule below.
@@ -148,7 +169,8 @@ transaction log keeps both. `approve` does the same with the version it replaces
 
 The rejection comes first, so a withdrawal that stops half way leaves the command
 not approved. It then ends with an error that names the approvals still in the
-store. Running it again finishes the work.
+store. Running it again finishes the work. The clock that dated an approval may have
+been ahead, so a ruling is always dated after the earlier ones about the same command.
 
 ## Approvals from the first version
 
@@ -157,6 +179,108 @@ ID, and did not retract anything. **Its approvals do not count and must be given
 again** with `cy commands approve <name>`. `list` says so for each of them. If a
 pendant was updated since, `approve` can first ask you to delete the replaced recipe.
 What that version revoked or rejected stays not approved.
+
+## Running a command
+
+```bash
+cy people --help
+cy people find --name Bob
+cy people record --id http://example.org/bob --name Bob
+```
+
+The MCP tools are `people_find` and `people_record`. One function runs both
+surfaces, so the same input gives the same text, refusals included. `cy` reads the
+command, its approval and its hash from the store for every call.
+
+**Inputs.** One value has at most 10,000 characters. An IRI with a hidden character,
+such as a direction mark, is refused.
+
+**Numbers.** The store compares spellings, so `cy` gives each number one spelling:
+`007` and `+7` are `7`, `7.50` is `7.5`, `.5` is `0.5`, and `-0` is `0`. If the zeros
+matter, the input has to be a string. Another program can have stored `7.50`:
+
+- A read that matches no row says which spelling it looked for. If only some rows are
+  spelled that way, it shows only those. A query that compares with
+  `FILTER(?price = $price)` finds every spelling.
+- A write to a node that has the same number in another spelling is refused, and the
+  refusal shows that spelling.
+
+**A read** sends the approved query to the default graph, unless the query names
+another one. Each `$name` is replaced as a whole token by a typed, escaped RDF
+term. A `$name` inside a string, an IRI or a comment is text and stays. An optional
+input that is not given stays an unbound variable, so the query has to allow for
+that. The query must be a SELECT or an ASK. A SELECT prints one JSON object per row
+and shows 50 rows, like `cy recall`; `limit` raises that.
+
+**A write** adds one node, named by `id`, to the default graph, in this order:
+
+1. The types of the inputs are checked, and text that looks like a secret is
+   refused.
+2. The store checks the record against the approved input shape with `/validate`.
+   Without a clear yes, nothing is written.
+3. If the store already holds another value for one of the inputs of that node, or
+   another class for the node, the write is refused. A command records; it does not
+   change.
+4. The command and its approval are read again. If the approval was withdrawn or the
+   command changed since the start, nothing is written.
+5. The write itself. The store's own shapes apply. The transaction carries the
+   recipe IRI as its source, so the record gets no fact that the preview did not
+   show.
+6. The record is read back. If the node now has a second value or class, the answer
+   is CONFLICT, exit code 4. Nothing is deleted.
+
+If graph routes send the default graph to another store, steps 2, 3, 5 and 6 all ask
+that store. The command and its approval stay in the store at home. A read asks the store
+at home too, so it does not find such a record.
+
+What remains, because these steps are separate calls to the store:
+
+- **Two writers at the same moment.** Both values can end up in the store. The one
+  whose write came last is always told CONFLICT. The other one is told only if the
+  second value was there when it read back. The store's own shapes can forbid it.
+- **An approval withdrawn during a run.** A write misses only what happens between
+  step 4 and step 5. A read checks the approval once, at the start, so a read that
+  is already running still gives its answer. A withdrawal does not undo a record.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | done, also when no row matches |
+| 1 | more rows than shown, and no `limit` was given |
+| 2 | refused |
+| 3 | UNKNOWN: the store did not answer, or not completely. Never shown as empty |
+| 4 | CONFLICT: the record was written, but the node now has more than one value or class |
+
+A first word that `cy` does not know, such as a typo, waits at most two seconds for
+the store. Without an answer it is the usual usage error, exit code 2, with one more
+line that the store did not answer. An unknown MCP tool gets the same line.
+
+The list of MCP tools waits at most five seconds for the store, all its reads together.
+After that no pendant command is offered, standard error says that they are UNKNOWN, and
+the other tools of `cy mcp` are listed as usual.
+
+## Several pendants at the same time
+
+Each pendant has its own graph, `urn:camayoc:interfaces:<name>`, and its own
+approvals. All of them are available together, and revoking one leaves the others
+as they are.
+
+- **A graph claims a name of another graph.** A name counts only in its own graph:
+  `people.find` only in `urn:camayoc:interfaces:people`. The claim is refused by
+  name, and so is `approve` for the graph that makes it. The graph that owns the
+  name is not affected, so its command still runs and can still be approved.
+- **Two pendants are promoted into the same graph.** The command then has two
+  recipes and does not run. The refusal names both sources.
+- **Two commands in one graph claim the same name.** Neither counts. The name is
+  refused everywhere: when run, in `--help`, in the MCP tools and by `approve`.
+- **`cy` already uses the name.** Its own command stays, and the pendant's commands
+  are refused by name.
+
+This replaces the single folder of
+[host-local declarations](interfaces-v0.md#host-local-declarations) for commands
+that run in Quipu: no folder, no generated file and no setting on each host. The
+folder stays for what facts cannot express yet, which is commands that run a
+program or use a private local store. A name in that folder counts as a name of
+`cy` on that host. To move such a name to a pendant, remove it from the folder.
 
 ## Rules
 
@@ -192,7 +316,7 @@ check kept for shares that already exist.
 | Part | What proves it | State |
 |---|---|---|
 | `cy commands approve`, `list`, `revoke` | A pulled pendant adds no command. The preview names query, writes and source. One changed recipe asks about that command only. A credential, a wrong hash and a pendant's own approval are refused, also a forged one | **built** |
-| Execution, as a `cy` subcommand and an MCP tool | Both appear from one query with no other file edited, and writes are marked on both | not built |
+| Execution, as a `cy` subcommand and an MCP tool | Both appear from the store with no other file edited, with the same text for answers and refusals. Writes are marked on both. Two pendants are live together, and neither can take or block a name of the other | **built, switched off** |
 | The pendant connector lists commands by the same query; it runs approved reads and refuses writes, because it has no sign-in | Adding a command to a pendant changes the list with no connector edit | not built |
 | A public example pendant and a parity test | Every answer and refusal has the same text on both surfaces | not built |
 | A how-to page | A test runs the commands on the page | not built |

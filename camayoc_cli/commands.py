@@ -10,8 +10,8 @@ that a pendant went back to a recipe which is still there.
 """
 from __future__ import annotations
 
-from collections import defaultdict
-from datetime import datetime, timezone
+from collections import Counter, defaultdict
+from datetime import datetime, timedelta, timezone
 import getpass
 import hashlib
 import json
@@ -113,7 +113,7 @@ def _parameters(shape, properties) -> dict[str, dict]:
     for facts in properties.values():
         node = _Node('an input', facts, INPUT)
         name = node.one(SH + 'name')
-        if not PARAMETER.fullmatch(name) or name in out or name == 'id':
+        if not PARAMETER.fullmatch(name) or name in out or name in ('id', 'limit', 'help'):  # cy's own
             raise Invalid(f'{name!r} is not a usable input name')
         node.what = f'input {name}'
         datatype = node.one(SH + 'datatype', required=False, iri=True)
@@ -161,9 +161,8 @@ def _record(store, name, iri, command, recipe_iri, recipe, shape, properties) ->
     if reach == 'read':
         if recipes.NAME.fullmatch(body['query']):
             raise Invalid('its recipe names a stored query, whose text the hash does not cover; put the query in it')
-        for parameter in parameters:
-            if not re.search(r'\$' + parameter + r'\b', body['query']):
-                raise Invalid(f'its query does not use ${parameter}')
+        from . import pendant_commands
+        pendant_commands.fill(body['query'], {}, parameters)
     else:
         if shape is None or body['record'] != command.one(Q + 'parameterShape', iri=True):
             raise Invalid('a write must record its own parameterShape')
@@ -219,7 +218,7 @@ def read(client, domain) -> tuple[dict[str, dict], dict[str, str]]:
             command = _Node('the command', group[iri], COMMAND)
             name = command.one(Q + 'commandName')
             if not re.fullmatch(domain + r'\.[a-z][a-z0-9-]*', name) or iri != 'urn:camayoc:command:' + name:
-                raise Invalid(f'it does not belong to {domain}')
+                raise Invalid(f'it does not belong to {domain}, and a name counts only in its own graph')
             if len(command.all(Q + 'parameterShape')) > 1:
                 raise Invalid('it has more than one parameterShape')
             shape = None
@@ -242,7 +241,19 @@ def read(client, domain) -> tuple[dict[str, dict], dict[str, str]]:
             good[name] = versions
         except Invalid as exc:
             bad[name] = str(exc)
+    # Whatever else is wrong with a second claimant, the name does not say which of them is meant.
+    claims = Counter(name for iri, group in commands.items() for name, _ in group[iri].get(Q + 'commandName', ()))
+    for name, count in claims.items():
+        if count > 1:
+            good.pop(name, None)
+            bad[name] = f'{count} commands in {graph} claim this name, so none of them counts'
     return good, bad
+
+
+def previews(records) -> set[tuple[str, str]]:
+    """The (recipe IRI, evidence hash) of every version in `records`: what an approval of them names."""
+    return {(version['recipe_iri'], version['evidence']) for versions in records.values()
+            for version in versions.values() if isinstance(version, dict)}
 
 
 # Approvals
@@ -288,7 +299,8 @@ def _origin(client, store, subject, by) -> tuple[str | None, str | None]:
     return None, 'not written by `cy commands` in this store, does not count'
 
 
-def approvals(client) -> tuple[dict[tuple[str, str], dict], dict[str, str], dict[tuple[str, str], list[dict]]]:
+def approvals(client, only=None) -> tuple[dict[tuple[str, str], dict], dict[str, str],
+                                          dict[tuple[str, str], list[dict]]]:
     """({(recipe IRI, evidence hash): its latest ruling}, {subject: why it does not count},
     {(recipe IRI, evidence hash): every approval that a withdrawal must take back}).
 
@@ -298,6 +310,10 @@ def approvals(client) -> tuple[dict[tuple[str, str], dict], dict[str, str], dict
     What stands in doubt never helps a command: an approval by the first version of
     `cy commands` does not count, its rejection does, and so does a rejection whose
     history cannot be read. A withdrawal takes back both kinds of approval too.
+
+    One query reads all rulings. The history of a ruling is a read of its own, because
+    the one route that has them all (`/changes`) walks the whole log of the store. So
+    `only`, a set of `previews`, leaves out what cannot matter to the caller.
     """
     aegis, store = memory.ns(), _store_id(client)
     fields = {'recipe': SOURCE, 'hash': aegis + 'evidenceHash', 'outcome': aegis + 'outcome',
@@ -325,6 +341,8 @@ def approvals(client) -> tuple[dict[tuple[str, str], dict], dict[str, str], dict
                 raise Invalid('its evidenceHash is not a sha256')
             if ruling['outcome'] not in OUTCOMES:
                 raise Invalid('its outcome is unknown')
+            if only is not None and (ruling['recipe'], evidence[1]) not in only:
+                continue
             at = _instant(ruling['at'])
         except Invalid as exc:
             ignored[subject] = f'not approved, malformed: {exc}'
@@ -355,6 +373,17 @@ def _instant(text) -> datetime:
     raise Invalid('its time is not a UTC timestamp')
 
 
+def _after(instant) -> datetime:
+    try:
+        return instant + timedelta(microseconds=1)
+    except OverflowError:  # the last instant there is; at one instant, a rejection wins
+        return instant
+
+
+def _about(ruling) -> tuple[str, str]:
+    return ruling['recipe'], EVIDENCE.fullmatch(ruling['hash'])[1]
+
+
 def _login() -> str:
     try:
         import pwd
@@ -367,8 +396,11 @@ def _actor() -> str:
     return f'{_login()}@{socket.gethostname()}'
 
 
-def _rule(client, rulings, gone=()) -> None:
+def _rule(client, rulings, gone=(), known=()) -> None:
     """Write (recipe IRI, evidence, outcome) rulings, retract the `gone` approvals, then read back.
+
+    The latest ruling counts. The clock that dated an earlier one may have been ahead of
+    this one, so a ruling is never dated before the `known` ones about the same preview.
 
     An approval that is withdrawn does not stay beside its rejection: a pendant
     promoted here can change or remove a rejection, and the approval would count again.
@@ -378,14 +410,16 @@ def _rule(client, rulings, gone=()) -> None:
         if not (RECIPE_IRI.fullmatch(recipe) and EVIDENCE.fullmatch('sha256:' + evidence) and outcome in OUTCOMES):
             raise Refused('a ruling is malformed; nothing was written')
     aegis, by = memory.ns(), _actor()
-    # Without trailing zeros, as SPARQL writes it: a retraction would miss any other spelling.
-    at = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%f').rstrip('0').rstrip('.') + 'Z'
-    turtle = ''.join(
-        f'<urn:camayoc:approval:{evidence}:{re.sub("[^0-9]", "", at)}-{n}> a <{aegis}GateApproval> ; '
-        f'<{LABEL}> {memory.lit(outcome + " " + RECIPE_IRI.fullmatch(recipe)[1])} ; '
-        f'<{aegis}outcome> "{outcome}" ; <{aegis}by> {memory.lit(by)} ; <{aegis}evidenceHash> "sha256:{evidence}" ; '
-        f'<{SOURCE}> <{recipe}> ; <{AT}> "{at}"^^<{XSD}dateTime> .\n'
-        for n, (recipe, evidence, outcome) in enumerate(rulings))
+    now, turtle = datetime.now(timezone.utc), ''
+    for n, (recipe, evidence, outcome) in enumerate(rulings):
+        moment = max([now, *(_after(ruling['instant']) for ruling in known if _about(ruling) == (recipe, evidence))])
+        # Without trailing zeros, as SPARQL writes it: a retraction would miss any other spelling.
+        at = moment.strftime('%Y-%m-%dT%H:%M:%S.%f').rstrip('0').rstrip('.') + 'Z'
+        turtle += (
+            f'<urn:camayoc:approval:{evidence}:{re.sub("[^0-9]", "", at)}-{n}> a <{aegis}GateApproval> ; '
+            f'<{LABEL}> {memory.lit(outcome + " " + RECIPE_IRI.fullmatch(recipe)[1])} ; '
+            f'<{aegis}outcome> "{outcome}" ; <{aegis}by> {memory.lit(by)} ; <{aegis}evidenceHash> "sha256:{evidence}" ; '
+            f'<{SOURCE}> <{recipe}> ; <{AT}> "{at}"^^<{XSD}dateTime> .\n')
     source = _written_by(_store_id(client))
     if rulings:
         client._request('/graph/create', {'graph': APPROVALS})  # keeps an existing graph
@@ -406,8 +440,7 @@ def _rule(client, rulings, gone=()) -> None:
             raise
         raise Refused(f'cannot read whether every approval is withdrawn; run it again. {failed or exc}') from None
     # Also one that somebody gave for the same preview in the meantime.
-    withdrawn = {(r['recipe'], EVIDENCE.fullmatch(r['hash'])[1]) for r in gone}
-    left = [r for about in withdrawn for r in standing.get(about, ())]
+    left = [ruling for about in {_about(approval) for approval in gone} for ruling in standing.get(about, ())]
     if left:
         raise Refused('not finished, these approvals are still in the store: '
                       + ', '.join(sorted(f'{r["name"]} by {visible(r["by"])}' for r in left))
@@ -418,9 +451,14 @@ def _rule(client, rulings, gone=()) -> None:
 
 def _withdraw(client, rulings, withdrawn, accepted=()) -> None:
     """Reject and retract the `withdrawn` approvals, and approve the `accepted` (recipe IRI, evidence)."""
-    _rule(client, [*((*about, 'reject') for about in withdrawn if rulings.get(about, {}).get('outcome') != 'reject'),
-                   *((*about, 'approve') for about in accepted)],
-          [approval for found in withdrawn.values() for approval in found])
+    gone = [approval for found in withdrawn.values() for approval in found]
+
+    def rejected(about) -> bool:
+        """There is a rejection already, and none of the approvals is dated after it."""
+        last = rulings.get(about)
+        return bool(last) and last['outcome'] == 'reject' and all(last['instant'] >= r['instant'] for r in withdrawn[about])
+    _rule(client, [*((*about, 'reject') for about in withdrawn if not rejected(about)),
+                   *((*about, 'approve') for about in accepted)], gone, [*rulings.values(), *gone])
 
 
 def _approved(record, rulings) -> bool:
@@ -480,7 +518,7 @@ def _describe(record, why, replaced) -> list[str]:
              '  help:', f'  | {visible(record["help"])}',
              f'  from: {visible(", ".join(record["sources"])) or "unknown"}']
     if record['reach'] == 'write':
-        lines.append(f'  writes: one {visible(record["class"])}, named by the input id')
+        lines.append(f'  writes: one {visible(record["class"])}, named by the input id, in the default graph')
     for name, spec in sorted(record['parameters'].items()):
         detail = spec['type'] + ('' if spec['required'] else ', optional')
         if spec['pattern'] is not None:
@@ -584,7 +622,8 @@ def approve(domain, *, accept=None, taken=()) -> int:
         client.delete_subjects(gone, GRAPH + domain, _actor(), 'cy commands')
     _withdraw(client, rulings, withdrawn, accepted)
     print(f'Approved {len(offered)} command(s). This applies to everyone who uses this store.')
-    print('This version of cy records the approval; it cannot run the commands yet.')
+    from . import pendant_commands
+    print(pendant_commands.next_step(domain))
     return 0
 
 
@@ -676,9 +715,9 @@ def main(args) -> int:
         return revoke(args.name)
     except (Refused, routing.RoutingError) as exc:
         sys.stdout.flush()
-        print(f'REFUSED: {exc}', file=sys.stderr)
+        print(f'REFUSED: {visible(exc)}', file=sys.stderr)
         return 2
     except quipu.QuipuError as exc:
         sys.stdout.flush()
-        print(f'camayoc: {exc}', file=sys.stderr)
+        print(f'camayoc: {visible(exc)}', file=sys.stderr)
         return 3
