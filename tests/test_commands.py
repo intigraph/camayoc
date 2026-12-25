@@ -44,7 +44,7 @@ SHAPES_AS_FACTS = '''@prefix sh: <http://www.w3.org/ns/shacl#> .
 <urn:test:ShapeFacts> a sh:NodeShape ; sh:targetClass sh:NodeShape .
 '''
 PREFIXES_SPARQL = ' '.join(PREFIXES.replace('@prefix', 'PREFIX').replace('> .', '>').split()) + ' '
-FIND = 'SELECT ?person WHERE {{ ?person a ex:Person ; <http://example.org/{field}> $name }}'
+FIND = 'SELECT ?person WHERE {{ ?person a <http://example.org/Person> ; <http://example.org/{field}> $name }}'
 
 
 def command(name, reach, help_, shape):
@@ -164,7 +164,7 @@ class Approve(OnServer):
         self.assertEqual(['Approve 2 command(s) under "one"? [y/N] '], self.questions)
         self.assertIn('applies to everyone who uses this store', out.partition('Digest:')[0])
         for text in (f'Store:    {self.server.base}', 'one.find  READS  (new)', 'from: urn:example:people-pendant',
-                     '| SELECT ?person WHERE { ?person a ex:Person ; <http://example.org/name> $name }',
+                     '| SELECT ?person WHERE { ?person a <http://example.org/Person> ; <http://example.org/name> $name }',
                      'one.record  WRITES  (new)', 'writes: one http://example.org/Person, named by the input id',
                      'input name: string, written as http://example.org/name'):
             self.assertIn(text, out)

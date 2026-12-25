@@ -31,7 +31,8 @@ def build_parser() -> argparse.ArgumentParser:
     defs = definitions.load()
     ap = argparse.ArgumentParser(
         prog="cy", description="camayoc agent memory: record and recall typed entities in Quipu. "
-                               "Run `cy prime` for the agent primer.")
+                               "Run `cy prime` for the agent primer.",
+        epilog="Pendants can add commands; `cy commands list` shows the ones in the store.")
     ap.add_argument("--version", action="version", version=f"camayoc {__version__}")
     sub = ap.add_subparsers(dest="command", metavar="<command>")
 
@@ -197,6 +198,10 @@ def _main(argv: list[str] | None) -> int:
         from . import store_guard
         return store_guard.main(argv[1:])
     ap = build_parser()
+    from . import pendant_commands
+    code = pendant_commands.main(argv, next(a for a in ap._actions if a.dest == "command").choices)
+    if code is not None:
+        return code
     if argv and argv[0] == "recall" and len(argv) > 1:
         if argv[1] not in {*definitions.load()["entities"], "all", "-h", "--help"}:
             argv.insert(1, "all")

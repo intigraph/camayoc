@@ -113,7 +113,7 @@ def _parameters(shape, properties) -> dict[str, dict]:
     for facts in properties.values():
         node = _Node('an input', facts, INPUT)
         name = node.one(SH + 'name')
-        if not PARAMETER.fullmatch(name) or name in out or name == 'id':
+        if not PARAMETER.fullmatch(name) or name in out or name in ('id', 'limit', 'help'):  # cy's own
             raise Invalid(f'{name!r} is not a usable input name')
         node.what = f'input {name}'
         datatype = node.one(SH + 'datatype', required=False, iri=True)
@@ -242,6 +242,8 @@ def read(client, domain) -> tuple[dict[str, dict], dict[str, str]]:
             good[name] = versions
         except Invalid as exc:
             bad[name] = str(exc)
+    from . import pendant_commands
+    pendant_commands.refuse_clashes(client, domain, good, bad)
     return good, bad
 
 
@@ -487,7 +489,8 @@ def approve(domain, *, accept=None, taken=()) -> int:
                 if r['name'] in offered and r['outcome'] == 'approve' and (recipe, evidence, 'approve') not in accepted]
     _rule(client, replaced + accepted)
     print(f'Approved {len(offered)} command(s). This applies to everyone who uses this store.')
-    print('This version of cy records the approval; it cannot run the commands yet.')
+    from . import pendant_commands
+    print(pendant_commands.next_step(domain))
     return 0
 
 
