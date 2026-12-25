@@ -959,6 +959,11 @@ halves the write size, persisted as <code>drain_batch_size</code> in spool state
 pass without an indeterminate failure doubles it back toward <code>--batch-limit</code>.
 Rows per pass stay bounded by <code>--batch-limit</code>; only the size of each write
 shrinks.</p>
+<p>Doubling returns to a size that timed out before when the store needs time per
+node. <code>--write-node-limit N</code> closes a write before its merged body has more than
+N nodes. It is off by default (0). Choose N so that N times the measured seconds
+per node stays well below 15 s: at 0.5 s per node, 12 nodes take about 6 s. A
+single delivery is never split, however many nodes it has.</p>
 <p>Lab measurement (2026-12-07; <code>tests/benchmark_github_ingress.py</code>, 200
 deliveries, quipu-server 0.19.14, SHACL validation on, embedding off,
 read-back confirms 200 activities each run):</p>
