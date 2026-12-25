@@ -26,10 +26,11 @@ from camayoc_cli import cli, interfaces, mcp  # noqa: E402
 from camayoc_cli import local_graph as adapter  # noqa: E402
 
 
-def generate_extension(folder: Path) -> Path:
-    """Generate the synthetic fixture as an out-of-package declaration directory."""
+def generate_extension(folder: Path, name: str = 'sample') -> Path:
+    """Generate the synthetic fixture, as domain `name`, into an out-of-package directory."""
     (folder / 'interfaces').mkdir(parents=True)
-    shutil.copy(interface_fixture.FIXTURES / 'sample.toml', folder / 'interfaces')
+    toml = (interface_fixture.FIXTURES / 'sample.toml').read_text().replace('sample', name)
+    (folder / 'interfaces' / f'{name}.toml').write_text(toml)
     for path, data in interface_tools.generate(folder, data=folder / 'declarations').items():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(data)
@@ -41,6 +42,7 @@ class HostLocalDeclarations(unittest.TestCase):
     def setUpClass(cls):
         cls.generated = tempfile.TemporaryDirectory()
         cls.declarations = generate_extension(Path(cls.generated.name) / 'extension')
+        cls.second = generate_extension(Path(cls.generated.name) / 'second', 'second')
 
     @classmethod
     def tearDownClass(cls):
@@ -64,17 +66,18 @@ class HostLocalDeclarations(unittest.TestCase):
         self.store.write_text(f'repo = {json.dumps(str(self.repo))}\ndata = "export.nt"\ndb = "store.db"\n')
 
     def configure(self, path):
-        (self.config_dir / 'interfaces.toml').write_text(f'declarations = {json.dumps(str(path))}\n')
+        value = [str(p) for p in path] if isinstance(path, list) else str(path)
+        (self.config_dir / 'interfaces.toml').write_text(f'declarations = {json.dumps(value)}\n')
 
     def test_no_default_path(self):
-        self.assertIsNone(interfaces.declarations_dir())
+        self.assertEqual([], interfaces.declarations_dirs())
         self.assertNotIn('sample', interfaces.definitions())
         self.assertNotIn('sample_list', {t['name'] for t in mcp.tools()})
         self.assertNotEqual(0, mcp.call('sample_list', {}).code)
 
     def test_config_loads_a_local_declaration(self):
         self.configure(self.declarations)
-        self.assertEqual(self.declarations, interfaces.declarations_dir())
+        self.assertEqual([self.declarations], interfaces.declarations_dirs())
         domains = interfaces.definitions()
         self.assertIn('sample', domains)
         self.assertIn('brief', domains)
@@ -85,6 +88,62 @@ class HostLocalDeclarations(unittest.TestCase):
         self.assertIn('sample_list', {t['name'] for t in mcp.tools()})
         self.store.unlink()
         self.assertNotIn('sample_list', {t['name'] for t in mcp.tools()})
+
+    def assert_both_loaded(self):
+        (self.config_dir / 'interfaces/second.toml').write_text(self.store.read_text())
+        domains = interfaces.definitions()
+        self.assertLessEqual({'sample', 'second', 'brief'}, set(domains))
+        self.assertEqual(self.second / 'second.shapes.ttl', Path(interfaces.resolve('second').shapes))
+        self.assertEqual(self.declarations / 'sample.shapes.ttl', Path(interfaces.resolve('sample').shapes))
+        for name in ('sample', 'second'):
+            with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as done:
+                cli.build_parser().parse_args([name, 'list', '--help'])
+            self.assertEqual(0, done.exception.code)
+        self.assertLessEqual({'sample_list', 'second_list'}, {t['name'] for t in mcp.tools()})
+
+    def test_config_list_loads_every_folder(self):
+        self.configure([self.declarations, self.second])
+        self.assertEqual([self.declarations, self.second], interfaces.declarations_dirs())
+        self.assert_both_loaded()
+
+    def test_environment_list_loads_every_folder(self):
+        joined = os.pathsep.join([str(self.declarations), str(self.second)])
+        with patch.dict(os.environ, {interfaces.ENV_DECLARATIONS: joined}):
+            self.assertEqual([self.declarations, self.second], interfaces.declarations_dirs())
+            self.assert_both_loaded()
+
+    def test_valid_startup_with_two_folders(self):
+        (self.config_dir / 'interfaces/second.toml').write_text(self.store.read_text())
+        joined = os.pathsep.join([str(self.declarations), str(self.second)])
+        help_run = self.run_entry(joined, '--help')
+        self.assertEqual(0, help_run.returncode, help_run.stderr)
+        self.assertIn('sample', help_run.stdout)
+        self.assertIn('second', help_run.stdout)
+        server = self.run_entry(joined, 'mcp')
+        self.assertEqual(0, server.returncode, server.stderr)
+        tools = {t['name'] for t in json.loads(server.stdout)['result']['tools']}
+        self.assertLessEqual({'sample_list', 'second_list'}, tools)
+
+    def test_duplicate_domain_across_folders_refused_naming_both(self):
+        copy = self.home / 'copy'
+        shutil.copytree(self.declarations, copy)
+        self.configure([self.declarations, self.second, copy])
+        with self.assertRaises(interfaces.DeclarationError) as refused:
+            interfaces.definitions()
+        message = str(refused.exception)
+        self.assertIn("'sample'", message)
+        self.assertIn(str(self.declarations), message)
+        self.assertIn(str(copy), message)
+        run = self.run_entry(os.pathsep.join([str(self.declarations), str(copy)]), 'mcp')
+        self.assertEqual(1, run.returncode, run.stderr)
+        self.assertEqual('', run.stdout)
+        self.assertIn(str(self.declarations), run.stderr)
+        self.assertIn(str(copy), run.stderr)
+
+    def test_same_folder_twice_refused(self):
+        self.configure([self.declarations, self.declarations])
+        with self.assertRaisesRegex(ValueError, 'listed twice'):
+            interfaces.definitions()
 
     def test_environment_overrides_config(self):
         self.configure(self.home / 'missing')
@@ -168,8 +227,13 @@ class HostLocalDeclarations(unittest.TestCase):
                 self.configure(value)
                 with self.assertRaisesRegex(ValueError, message):
                     interfaces.definitions()
-        (self.config_dir / 'interfaces.toml').write_text('declarations = 7\n')
-        with self.assertRaisesRegex(ValueError, 'path string'):
+        for value in ('7', '[]', '[7]', '[""]', '{a = "/x"}'):
+            with self.subTest(value=value):
+                (self.config_dir / 'interfaces.toml').write_text(f'declarations = {value}\n')
+                with self.assertRaisesRegex(ValueError, 'path string or a list of path strings'):
+                    interfaces.definitions()
+        self.configure([self.declarations, 'relative/dir'])
+        with self.assertRaisesRegex(ValueError, 'absolute'):
             interfaces.definitions()
 
     def test_duplicate_or_reserved_domain_refused(self):
