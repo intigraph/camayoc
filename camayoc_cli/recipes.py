@@ -50,10 +50,14 @@ def validate(command, kind, body):
                 raise ValueError('invalid portable recipe argument')
 
 
+def identify(name, sha):
+    return 'urn:camayoc:recipe:' + name + ':' + sha
+
+
 def pin(command, kind, body):
     validate(command, kind, body)
     sha = digest(kind, body)
-    return {'iri': 'urn:camayoc:recipe:' + command['name'] + ':' + sha, 'sha256': sha}
+    return {'iri': identify(command['name'], sha), 'sha256': sha}
 
 
 def resolve(command):
