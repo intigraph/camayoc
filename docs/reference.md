@@ -49,4 +49,5 @@ stays in force. Without a terminal, `enable` prints the preview and a digest, an
 does not stop an agent that has a shell.
 
 This needs Python 3.11 and quipu 0.18 or newer. This version records approvals
-only; running the commands is not implemented yet.
+only; running the commands is not implemented yet. The
+[design](design/pendant-commands.md) says what comes next.

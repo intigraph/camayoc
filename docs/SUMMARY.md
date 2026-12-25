@@ -37,6 +37,7 @@
 - [Jev: typed decisions](design/jev-typed-decisions.md)
 - [Packs and one front door](design/packs.md)
 - [Commands in the graph](design/commands-in-the-graph.md)
+- [Pendant commands](design/pendant-commands.md)
 - [Python as a command body](design/python-command-bodies.md)
 - [Stack inventory](design/stack-inventory.md)
 - [Lemmas: from question to enforcing shape](design/lemmas.md)
