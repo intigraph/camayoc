@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import Mock, call, patch
 import urllib.error
 
+from rdflib_guard import requires_rdflib
 import seeds_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -178,6 +179,10 @@ class Source(unittest.TestCase):
                          {k: contract[k] for k in ('repository', 'commit')},
                          'refresh tests/fixtures/seeds-profile for the new pin')
         self.assertIn(source['path'], m.PROFILE_PATHS.values())
+        copy = (seeds_fixture.FIXTURE/'seeds.shapes.ttl').read_bytes()
+        self.assertEqual(source['commit_and_copy_sha256'],
+                         seeds_fixture.binding(contract['commit'], copy),
+                         'the copy was not refreshed for this pin; see its README.md')
         run = subprocess.check_output
         with (patch('socket.socket', side_effect=AssertionError('network used')),
               patch.object(subprocess, 'check_output', side_effect=run) as commands):
@@ -186,6 +191,25 @@ class Source(unittest.TestCase):
         fetches = [c.args[0] for c in commands.call_args_list if 'fetch' in c.args[0]]
         self.assertEqual(len(fetches), 1)
         self.assertTrue(Path(fetches[0][-2]).is_absolute(), fetches)
+
+    @requires_rdflib
+    def test_refresh_binds_the_copy_to_the_new_pin(self):
+        fixture = self.root/'fixture'
+        fixture.mkdir()
+        (self.root/self.full).write_text('# note\n\n<urn:a> <urn:p> "new" .\n')
+        self.git('add', self.full)
+        self.git('commit', '-qm', 'new profile')
+        commit = self.git('rev-parse', 'HEAD').decode().strip()
+        self.path.write_text(json.dumps({**self.contract, 'commit': commit}))
+        seeds_fixture.refresh(self.root, fixture, self.path)
+        copy = (fixture/'seeds.shapes.ttl').read_bytes()
+        source = json.loads((fixture/'source.json').read_text())
+        self.assertEqual(copy.decode(), seeds_fixture.HEADER + '<urn:a> <urn:p> "new" .\n')
+        self.assertEqual(source['commit'], commit)
+        self.assertEqual(source['commit_and_copy_sha256'], seeds_fixture.binding(commit, copy))
+        # Neither a new commit nor new bytes alone keeps the binding.
+        self.assertNotEqual(source['commit_and_copy_sha256'], seeds_fixture.binding(self.pin, copy))
+        self.assertNotEqual(source['commit_and_copy_sha256'], seeds_fixture.binding(commit, copy + b'\n'))
 
 
 if __name__ == '__main__': unittest.main()

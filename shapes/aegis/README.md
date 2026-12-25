@@ -61,7 +61,8 @@ before bootstrap contacts the server and again before profile submission.
 Only the full profile is submitted. The manifest supplies both provider URLs.
 A profile download that returns HTTP 429 or 5xx is tried three times in all,
 with a short pause between tries. Any other error, or wrong bytes, stops at once.
-Tests use the local copy in `tests/fixtures/seeds-profile`, never the network.
+Tests, bootstrap tests included, resolve the profile from the local copy in
+`tests/fixtures/seeds-profile`, so they do not need the network for it.
 
 For offline use, set `CAMAYOC_SEEDS_SOURCE` to a Seeds checkout containing
 both files and the pinned Git objects. For an exported directory, also set

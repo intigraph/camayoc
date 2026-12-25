@@ -1,5 +1,6 @@
 {
   "repository": "intigraph/seeds",
   "commit": "fab5d0c2a3ac391d2a79c84fe48b653af2fe59df",
-  "path": "shapes/seeds.shapes.ttl"
+  "path": "shapes/seeds.shapes.ttl",
+  "commit_and_copy_sha256": "06d850d55e1eaaf61ea17218e2a515e3e76cdcbc169a77cd1b5796073ffde216"
 }
