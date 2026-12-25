@@ -278,6 +278,8 @@ activity concerns.</li>
 <code>githubPrerelease</code>. A workflow run also has <code>githubCreatedAt</code> here, because
 a run held for approval gets a new value when it starts. The earliest is the
 creation.</li>
+<li><code>githubUrl</code> of a release only once it is published. A draft has a temporary
+address that changes on publishing, so a draft gets none.</li>
 <li>Run identity, on the check or workflow run itself: <code>githubAppId</code>,
 <code>githubWorkflowId</code> and <code>githubRunEvent</code>. The run ID is the
 <code>githubDatabaseId</code> of a workflow run and part of the <code>githubUrl</code> of an Actions
