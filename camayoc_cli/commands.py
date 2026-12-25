@@ -161,9 +161,8 @@ def _record(store, name, iri, command, recipe_iri, recipe, shape, properties) ->
     if reach == 'read':
         if recipes.NAME.fullmatch(body['query']):
             raise Invalid('its recipe names a stored query, whose text the hash does not cover; put the query in it')
-        for parameter in parameters:
-            if not re.search(r'\$' + parameter + r'\b', body['query']):
-                raise Invalid(f'its query does not use ${parameter}')
+        from . import pendant_commands
+        pendant_commands.fill(body['query'], {}, parameters)
     else:
         if shape is None or body['record'] != command.one(Q + 'parameterShape', iri=True):
             raise Invalid('a write must record its own parameterShape')
@@ -394,7 +393,7 @@ def _describe(record, why, replaced) -> list[str]:
              f'  {visible(record["help"])}',
              f'  from: {visible(", ".join(record["sources"])) or "unknown"}']
     if record['reach'] == 'write':
-        lines.append(f'  writes: one {visible(record["class"])}, named by the input id')
+        lines.append(f'  writes: one {visible(record["class"])}, named by the input id, in the default graph')
     for name, spec in sorted(record['parameters'].items()):
         detail = spec['type'] + ('' if spec['required'] else ', optional')
         if spec['pattern'] is not None:

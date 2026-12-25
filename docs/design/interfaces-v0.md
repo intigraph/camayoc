@@ -60,6 +60,12 @@ come from the same declarations. `scripts/interface_discovery.py --declarations 
 scores its discovery questions. The repository ships no host-local declaration;
 tests generate the synthetic `sample` fixture into a temporary directory.
 
+Commands that a pendant carries need no such directory. They are read from the
+store, and several pendants work side by side; see
+[pendant commands](pendant-commands.md#several-pendants-at-the-same-time). A domain
+declared here keeps its name on this host, and a pendant's commands under the same
+name are refused.
+
 ## Private configuration
 
 Interface commands require Python 3.11+ for standard-library TOML parsing;

@@ -228,7 +228,8 @@ def fill(query, terms, parameters) -> str:
     """The approved query with each `$input` token replaced by a whole RDF term.
 
     This works on tokens, so a value cannot end a string or start another pattern.
-    An optional input that was not given stays an unbound variable.
+    An optional input that was not given stays an unbound variable. `approve` calls this
+    without values, so a query that can never run is not offered.
     """
     used = set()
 
@@ -237,14 +238,14 @@ def fill(query, terms, parameters) -> str:
         if name not in parameters:
             return match[0]
         if match['sign'] == '?':
-            raise Refused(f'its query uses ?{name}, which is the input ${name}; the variable needs another name')
+            raise Invalid(f'its query uses ?{name}, which is the input ${name}; the variable needs another name')
         used.add(name)
         return f' {terms[name]} ' if name in terms else match[0]
 
     filled = TOKEN.sub(replace, query)
     unused = sorted(set(parameters) - used)
     if unused:
-        raise Refused(f'its query uses ${unused[0]} only inside a string, an IRI or a comment')
+        raise Invalid(f'its query does not use ${unused[0]} as a variable')
     return filled
 
 
@@ -428,6 +429,9 @@ def call_tool(tool, arguments) -> memory.Outcome | None:
 
 # The command line
 
+VERB = '<command>'  # no input can have this name
+
+
 def _argparse_help(text) -> str:
     return text.replace('%', '%%')
 
@@ -442,7 +446,7 @@ def _parser(group, records, left_out) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=f'cy {group}', allow_abbrev=False, formatter_class=argparse.RawDescriptionHelpFormatter,
         description=f'The approved commands in {GRAPH}{group}.', epilog=_argparse_text(notes))
-    verbs = parser.add_subparsers(dest='verb', required=True, metavar='<command>')
+    verbs = parser.add_subparsers(dest=VERB, required=True, metavar='<command>')
     for name, record in sorted(records.items()):
         about = _summary(record)
         verb = verbs.add_parser(name.partition('.')[2], allow_abbrev=False, help=_argparse_help(about),
@@ -461,7 +465,7 @@ def _parser(group, records, left_out) -> argparse.ArgumentParser:
 
 def _arguments(argv, parser) -> dict:
     values = vars(parser.parse_args(argv))
-    values.pop('verb')
+    values.pop(VERB)
     # An option given twice stays a list, which is refused: otherwise one of the two would win silently.
     return {key: value[0] if len(value) == 1 else value for key, value in values.items() if value is not None}
 

@@ -67,9 +67,9 @@ class Tokens(unittest.TestCase):
         self.assertEqual('SELECT  "$other"   "x" ', self.fill('SELECT $name $other', name='"$other"', other='"x"'))
 
     def test_an_input_that_is_only_text_or_has_two_spellings_is_refused(self):
-        for query, why in (('SELECT ?x WHERE { ?x ?p "$name" }', 'only inside a string'),
+        for query, why in (('SELECT ?x WHERE { ?x ?p "$name" }', 'does not use \\$name as a variable'),
                            ('SELECT ?name WHERE { ?x ?p $name }', 'uses \\?name')):
-            with self.subTest(query), self.assertRaisesRegex(commands.Refused, why):
+            with self.subTest(query), self.assertRaisesRegex(commands.Invalid, why):
                 self.fill(query, name='"N"')
 
     def test_an_optional_input_stays_a_variable(self):
@@ -119,12 +119,14 @@ class Runs(base.OnServer):
             cls.server.request('/shapes', {'action': 'load', 'name': name, 'turtle': turtle})
 
     def put(self, group, turtle, approve=True):
-        graph = commands.GRAPH + group
-        self.server.request('/graph/create', {'graph': graph})
-        self.data(turtle, graph)
+        self.data(turtle, self.graph(group))
         if approve:
             code, _, err = self.approve(group, answer='y')
             self.assertEqual(0, code, err)
+
+    def graph(self, group):
+        self.server.request('/graph/create', {'graph': commands.GRAPH + group})
+        return commands.GRAPH + group
 
     def data(self, turtle, graph=None):
         result = self.server.request('/knot', {'turtle': PREFIXES + turtle, 'actor': 't', 'source': 't',
@@ -227,6 +229,23 @@ class OnBothSurfaces(Runs):
                 self.assertEqual({type_, 'limit'}, set(properties['properties']))
         self.assertEqual((True, json.dumps({'thing': thing})), self.tool('types_by_integer', {'integer': -7}))
         self.assertEqual((True, json.dumps({'thing': thing})), self.tool('types_by_boolean', {'boolean': True}))
+
+    def test_an_input_may_have_any_other_name(self):
+        self.put('names', read('names.find', 'SELECT ?x WHERE { ?x $verb $group }',
+                               {'verb': ('iri', True, ''), 'group': ('string', True, '')}))
+        self.assertEqual((0, 'no rows match'), self.both('names.find', {'verb': 'http://example.org/p', 'group': 'g'}))
+        for name in ('id', 'limit', 'help'):
+            self.data(read(f'taken{name}.find', f'SELECT ?x WHERE {{ ?x ?p ${name} }}', {name: ('string', True, '')}),
+                      self.graph(f'taken{name}'))
+            code, _, err = self.approve(f'taken{name}', answer='y')
+            self.assertEqual(2, code)
+            self.assertIn(f"'{name}' is not a usable input name", err)
+
+    def test_a_query_that_can_never_run_is_not_offered(self):
+        self.data(read('never.find', 'SELECT ?x WHERE { ?x ?p "$name" }', {'name': ('string', True, '')}), self.graph('never'))
+        code, _, err = self.approve('never', answer='y')
+        self.assertEqual(2, code)
+        self.assertIn('its query does not use $name as a variable', err)
 
     def test_an_optional_input_an_ask_and_a_construct(self):
         self.data('ex:opt-a a ex:Thing ; ex:tag "a" . ex:opt-b a ex:Thing ; ex:tag "b" .')

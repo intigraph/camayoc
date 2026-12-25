@@ -1,8 +1,10 @@
 # Design: pendant commands
 
 **Status: accepted (2026-12-25), partly built.** The State column under
-[Build order](#build-order) says which parts exist. Approval is built;
-execution is not.
+[Build order](#build-order) says which parts exist. Approval is built.
+Execution is built and switched off: every run is refused with "running pendant
+commands is not enabled in this build" until an approval that was forged for one
+store counts for nothing.
 
 A pendant can carry commands. Two steps in Quipu admit them to a store as facts,
 and one step in `cy` approves them. An approved command becomes a `cy`
@@ -26,7 +28,8 @@ decide whether it is valid.
 | Approval | `aegis:GateApproval` from Quipu's governance shapes: `by`, `outcome`, `evidenceHash` |
 
 Limits of this version: one write records one node, each input takes one value,
-and `cy` refuses a SHACL constraint it does not know. Nothing is guessed.
+and `cy` refuses a SHACL constraint it does not know. An input cannot be named
+`id`, `limit` or `help`, which `cy` uses itself. Nothing is guessed.
 
 ## From a pendant to a command
 
@@ -77,6 +80,68 @@ So the approval is its own fact:
   replaces.
 - It applies to everyone who uses the store.
 
+## Running a command
+
+```bash
+cy people --help
+cy people find --name Bob
+cy people record --id http://example.org/bob --name Bob
+```
+
+The MCP tools are `people_find` and `people_record`. One function runs both
+surfaces, so the same input gives the same text, refusals included. `cy` reads the
+command, its approval and its hash from the store for every call.
+
+**A read** sends the approved query to the default graph, unless the query names
+another one. Each `$name` is replaced as a whole token by a typed, escaped RDF
+term. A `$name` inside a string, an IRI or a comment is text and stays. An optional
+input that is not given stays an unbound variable, so the query has to allow for
+that. The query must be a SELECT or an ASK. A SELECT prints one JSON object per row
+and shows 50 rows, like `cy recall`; `limit` raises that.
+
+**A write** adds one node, named by `id`, to the default graph, in this order:
+
+1. The types of the inputs are checked, and text that looks like a secret is
+   refused.
+2. The store checks the record against the approved input shape with `/validate`.
+   Without a clear yes, nothing is written.
+3. If the store already holds another value for one of the inputs of that node, the
+   write is refused. A command records; it does not change. This check and the write
+   are two calls, so only the store's own shapes stop two writers at the same moment.
+4. The write itself. The store's own shapes apply. The transaction carries the
+   recipe IRI as its source, so the record gets no fact that the preview did not
+   show.
+5. The record is read back.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | done, also when no row matches |
+| 1 | more rows than shown, and no `limit` was given |
+| 2 | refused |
+| 3 | UNKNOWN: the store did not answer, or not completely. Never shown as empty |
+
+## Several pendants at the same time
+
+Each pendant has its own graph, `urn:camayoc:interfaces:<name>`, and its own
+approvals. All of them are available together, and revoking one leaves the others
+as they are.
+
+- **Two graphs hold the same command.** It runs from neither, and `list`,
+  `approve`, the command line and MCP name both graphs. The other commands of both
+  pendants keep running. So a pendant that is promoted but not approved can stop a
+  command of another one, but it can never take its place.
+- **Two pendants are promoted into the same graph.** The command then has two
+  recipes and does not run. The refusal names both sources.
+- **`cy` already uses the name.** Its own command stays, and the pendant's commands
+  are refused by name.
+
+This replaces the single folder of
+[host-local declarations](interfaces-v0.md#host-local-declarations) for commands
+that run in Quipu: no folder, no generated file and no setting on each host. The
+folder stays for what facts cannot express yet, which is commands that run a
+program or use a private local store. A name in that folder counts as a name of
+`cy` on that host. To move such a name to a pendant, remove it from the folder.
+
 ## Rules
 
 - **A changed command asks again**, about that command only, and it stops until it
@@ -111,7 +176,7 @@ check kept for shares that already exist.
 | Part | What proves it | State |
 |---|---|---|
 | `cy commands approve`, `list`, `revoke` | A pulled pendant adds no command. The preview names query, writes and source. One changed recipe asks about that command only. A credential, a wrong hash and a pendant's own approval are refused | **built** |
-| Execution, as a `cy` subcommand and an MCP tool | Both appear from one query with no other file edited, and writes are marked on both | not built |
+| Execution, as a `cy` subcommand and an MCP tool | Both appear from the store with no other file edited, with the same text for answers and refusals. Writes are marked on both. Two pendants are live together, and a name clash runs from neither | **built, switched off** |
 | The pendant connector lists commands by the same query; it runs approved reads and refuses writes, because it has no sign-in | Adding a command to a pendant changes the list with no connector edit | not built |
 | A public example pendant and a parity test | Every answer and refusal has the same text on both surfaces | not built |
 | A how-to page | A test runs the commands on the page | not built |
