@@ -106,7 +106,10 @@ class Base(unittest.TestCase):
         self.stored, self.pending = {}, 0
         self.asked, self.lookup_reply = [], None
         self.sleeps = []
-        self.series = {"count(": [6], "increase(": [], " unless ": []}
+        # A healthy receiver with traffic: it accepted something this second.
+        self.series = {"count(": [6], "increase(": [], " unless ": [], "last_accepted": lambda: [self.now],
+                       "accepted increase(": [3], "accepted unless ": []}
+        self.accepted_now = lambda: [3 + self.now - NOW]  # the plain counter, one each second
         self.queries = []
 
     # --- fakes
@@ -125,14 +128,28 @@ class Base(unittest.TestCase):
         self.assertTrue(url.startswith("http://metrics.example/api/v1/query?query="), url)
         query = urllib.parse.parse_qs(url.partition("?")[2])["query"][0]
         self.queries.append(query)
-        kind = next(kind for kind in (" unless ", "increase(", "count(") if kind in query)
-        answer = self.series[kind]
-        if isinstance(answer, Exception):
-            raise answer
-        if isinstance(answer, bytes):
-            return answer
-        return json.dumps({"status": "success", "data": {"resultType": "vector", "result": [
-            {"metric": {}, "value": [NOW, str(value)]} for value in answer]}}).encode()
+        kind = next((kind for kind in ("last_accepted", " unless ", "increase(", "count(") if kind in query), "now")
+        if 'verdict="accepted"' in query:
+            kind = f"accepted {kind.lstrip()}"
+        if kind == "accepted last_accepted":  # one query for both numbers of the receiver
+            parts = [({"__name__": gr.LAST_ACCEPTED}, self.series["last_accepted"]),
+                     ({"__name__": gr.REQUESTS, "verdict": "accepted"}, self.accepted_now)]
+        else:
+            parts = [({"verdict": "accepted"} if "accepted" in kind else {}, self.series[kind])]
+        result = []
+        for name, answer in parts:
+            answer = answer() if callable(answer) else answer
+            if isinstance(answer, Exception):
+                raise answer
+            if isinstance(answer, bytes):
+                return answer
+            result += [{"metric": {**labels, **name}, "value": [NOW, str(value)]} for labels, value in
+                       (item if isinstance(item, tuple) else ({}, item) for item in answer)]
+        return json.dumps({"status": "success", "data": {"resultType": "vector", "result": result}}).encode()
+
+    def wait(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
 
     def run_pass(self, mode="report", *extra, code=None):
         self.gh.posts_allowed = mode == "send"
@@ -145,7 +162,7 @@ class Base(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             result = gr.main(argv, run=self.execute, get=self.fetch, clock=lambda: self.now,
-                             sleep=self.sleeps.append)
+                             sleep=self.wait)
         self.out, self.err = out.getvalue(), err.getvalue()
         self.assertEqual(self.out.count("\n"), 1, self.out)
         if code is not None:
@@ -395,7 +412,7 @@ class SendingTests(Base):
         self.gh.repo("o/a", [delivery(n, HOUR + n * MINUTE) for n in range(30)])
         summary = self.run_pass("send", code=gr.COMPLETE)
         self.assertEqual([int(path.split("/")[-2]) - 1000 for path in self.gh.posts], list(range(29, 4, -1)))
-        self.assertEqual(self.sleeps, [12] * 24)
+        self.assertEqual(self.sleeps, [gr.PROBE_POLL] * 3 + [12] * 24)
         self.assertEqual((summary["posted"], summary["accepted"], summary["open_gaps"]), (25, 25, 30))
         self.assertEqual(self.metric("sent"), 25)
 
@@ -515,8 +532,12 @@ class GateTests(Base):
         self.run_pass("send", code=gr.COMPLETE)
         selector = ('camayoc_github_ingress_requests_total'
                     '{verdict=~"deadline|busy|spool_full|spool_error|spool_uncertain"}')
+        accepted = 'camayoc_github_ingress_requests_total{verdict="accepted"}'
+        both = f"camayoc_github_ingress_last_accepted_timestamp_seconds or {accepted}"
         self.assertEqual(self.queries, ["count(camayoc_github_ingress_requests_total)",
-                                        f"increase({selector}[5m])", f"{selector} unless {selector} offset 5m"])
+                                        both, f"increase({accepted}[10m])", f"{accepted} unless {accepted} offset 10m",
+                                        f"increase({selector}[5m])", f"{selector} unless {selector} offset 5m",
+                                        both, both, both, both])  # before the probe, and three looks for it
 
     def test_a_missing_verdict_is_zero_only_if_the_metric_exists(self):
         self.series["count("] = []
@@ -527,13 +548,286 @@ class GateTests(Base):
             return json.dumps({"status": "success", "data": {"resultType": "vector", "result": []}, **change}).encode()
         broken = [OSError(SECRET), TimeoutError(), b"", b"not json", b"[]", answer(status="error"),
                   answer(warnings=["partial"]), answer(data={"resultType": "matrix", "result": []}),
-                  answer(data={"resultType": "vector", "result": [{"value": [0, "NaN"]}]}),
-                  answer(data={"resultType": "vector", "result": [{"value": []}]})]
+                  answer(data={"resultType": "vector", "result": [{"metric": {}, "value": [0, "NaN"]}]}),
+                  answer(data={"resultType": "vector", "result": [{"metric": {}, "value": []}]}),
+                  answer(data={"resultType": "vector", "result": [{"metric": None, "value": [0, "1"]}]})]
         for kind in self.series:
             for reply in broken:
                 with self.subTest(kind=kind, reply=reply):
                     with mock.patch.dict(self.series, {kind: reply}):
                         self.blocked(gr.UNKNOWN, "prometheus_unknown")
+
+
+class SilenceTests(Base):
+    """Nothing reaches the receiver, so it counts no trouble either."""
+
+    def setUp(self):
+        super().setUp()
+        self.gh.repo("o/a", [delivery(n, HOUR + n * MINUTE) for n in range(3)], hook=7)
+
+    def tries(self):
+        return [self.state()["guids"][guid(n)]["tries"] for n in range(3)]
+
+    def refused(self, code, reason):
+        summary = self.run_pass("send", code=code)
+        self.assertEqual((summary["reasons"], self.gh.posts, self.tries()), ([reason], [], [0, 0, 0]))
+        self.assertIn(f'camayoc_github_redelivery_reason{{reason="{reason}"}} 1', (self.root / "m.prom").read_text())
+        self.assertEqual(json.loads((self.root / "report.json").read_text())["reasons"], [reason])
+
+    def test_a_silent_receiver_closes_the_gate(self):
+        self.series["last_accepted"] = [NOW - 10 * MINUTE - 1]
+        self.refused(gr.PARTIAL, "gate_silent")
+        self.assertEqual(self.metric("seconds_since_accepted"), 601)
+        self.assertEqual(json.loads((self.root / "report.json").read_text())["seconds_since_accepted"], 601)
+        self.assertEqual(self.state()["send_not_before"], NOW + 20 * MINUTE)
+
+    def test_the_limit_is_an_argument_and_the_newest_value_of_one_receiver_counts(self):
+        old, new = {"instance": "a", "job": "x"}, {"instance": "a", "job": "y"}
+        self.accepted_now = lambda: [(old, 900), (new, 3 + self.now - NOW)]
+        self.series["accepted increase("] = [(old, 0), (new, 3)]
+        self.series["last_accepted"] = lambda: [(old, NOW - HOUR), (new, self.now - 90)]
+        self.assertEqual(self.run_pass("send", "--max-silence-minutes", "1", code=gr.PARTIAL)["reasons"], ["gate_silent"])
+        self.assertIn("[1m]", self.queries[2])
+        self.now += 20 * MINUTE
+        self.series["last_accepted"] = lambda: [(old, NOW - HOUR), (new, self.now)]
+        self.run_pass("send", "--max-silence-minutes", "1", code=gr.COMPLETE)
+        self.assertEqual(self.tries(), [1, 1, 1])
+
+    def test_what_another_receiver_accepted_does_not_open_the_gate(self):
+        one, other = {"instance": "a"}, {"instance": "b"}
+        self.series["last_accepted"] = [(one, NOW - 5)]  # started 5 seconds ago
+        self.accepted_now = []
+        self.series["accepted increase("] = self.series["accepted unless "] = [(other, 3)]
+        self.refused(gr.PARTIAL, "gate_silent")
+        self.state_dir = self.root / "both"
+        self.accepted_now = [(other, 3)]  # it is still there: which one is ours?
+        self.refused(gr.UNKNOWN, "last_accepted_unknown")
+
+    def test_no_probe_without_a_counter_to_compare_with(self):
+        self.accepted_now = []
+        self.refused(gr.UNKNOWN, "accepted_unknown")
+        self.assertNotIn("send_not_before", self.state())
+
+    def test_a_restarted_receiver_that_accepted_nothing_is_silent(self):
+        self.series["last_accepted"] = [NOW - 5]  # its start time
+        for increase, began in (([], []), ([0], [0])):
+            with self.subTest(increase=increase):
+                self.series.update({"accepted increase(": increase, "accepted unless ": began})
+                self.state_dir = self.root / f"state{len(increase)}"
+                self.refused(gr.PARTIAL, "gate_silent")
+
+    def test_a_restarted_receiver_that_accepted_one_is_open(self):
+        self.series.update({"accepted increase(": [], "accepted unless ": [1]})
+        self.run_pass("send", code=gr.COMPLETE)
+        self.assertEqual(self.tries(), [1, 1, 1])
+
+    def test_no_two_or_future_values_are_unknown(self):
+        for number, answer in enumerate(([], [NOW, NOW], [({"instance": "a"}, NOW), ({"instance": "b"}, NOW)],
+                                         [NOW + 61], [NOW + 1e6])):
+            with self.subTest(answer=answer):
+                self.state_dir = self.root / f"state{number}"
+                self.series["last_accepted"] = answer
+                self.refused(gr.UNKNOWN, "last_accepted_unknown")
+                self.assertNotIn("seconds_since_accepted", (self.root / "m.prom").read_text())
+                self.assertNotIn("send_not_before", self.state())
+        self.series["last_accepted"] = lambda: [self.now + 60]  # a clock slightly ahead
+        self.run_pass("send", code=gr.COMPLETE)
+        self.assertEqual(self.metric("seconds_since_accepted"), 0)
+
+    def test_the_rest_waits_until_the_probe_is_in_the_spool(self):
+        self.series["last_accepted"] = [NOW - MINUTE]
+        self.gh.on_post = lambda path: self.assertEqual(
+            self.state().get("send_not_before"), NOW + 20 * MINUTE if len(self.gh.posts) == 1 else None)
+        asked = self.execute
+
+        def execute(argv, data, timeout):
+            if argv[0] != "gh" and self.gh.posts:
+                self.assertEqual((len(self.gh.posts), data.decode()), (1, guid(2) + "\n"))
+                self.assertLessEqual(timeout, gr.PROBE_CALL)
+                self.stored = {guid(2)} if self.now >= NOW + 30 else {}
+            return asked(argv, data, timeout)
+        with mock.patch.object(self, "execute", execute):
+            self.run_pass("send", code=gr.COMPLETE)
+        self.assertEqual(self.sleeps, [gr.PROBE_POLL] * 6 + [12] * 2)
+        self.assertEqual(self.tries(), [1, 1, 1])
+        self.assertNotIn("send_not_before", self.state())
+
+    def looks(self, *looks, before=(3, -60)):
+        """Send with an empty spool. Look N for the probe sees looks[N], later ones the last.
+
+        A look is (counter, last accepted relative to NOW[, labels]), or None for no series.
+        """
+        def look():
+            sample = looks[min(len(self.sleeps), len(looks)) - 1] if self.gh.posts else before
+            return sample and (*sample, {})[:3]
+        self.series["last_accepted"] = lambda: [(look()[2], NOW + look()[1])] if look() else []
+        self.accepted_now = lambda: [(look()[2], look()[0])] if look() and look()[0] is not None else []
+        self.state_dir = Path(tempfile.mkdtemp(dir=self.root)) / "state"
+        self.now, self.sleeps = NOW, []
+        self.gh.calls.clear()
+        return self.run_pass("send")
+
+    def test_the_table_of_counter_states(self):
+        """Each row of the runbook's table: may the rest be sent? Only after two rises."""
+        other = {"instance": "b"}
+        newer = (4, 1), (5, 6), (6, 11)
+        for name, looks, released in (
+                ("same", [(3, -60)], False),
+                ("newer once", [(3, -60), (4, 6)], False),
+                ("newer once, late", [(4, 1)], False),
+                ("newer, first look does not count", [(4, 1), (5, 6)], False),
+                ("newer twice", newer, True),
+                ("newer twice after an equal look", [(3, -60), (4, 6), (4, 6), (5, 16)], True),
+                ("older", [(2, -90), *newer], False),
+                ("reset, nothing accepted", [(0, 2), (0, 2)], False),
+                ("reset, no series", [(None, 2)], False),
+                ("reset, then counting", [(1, 2), (2, 7), (3, 12), (4, 17), (5, 22), (6, 27)], False),
+                ("reset between two rises", [(3, -60), (4, 6), (1, 11), (5, 16), (6, 21)], False),
+                ("missing", [None], False),
+                ("missing, then newer once", [None, (4, 6), (5, 11)], False),
+                ("missing, then newer twice", [None, (4, 6), (5, 11), (6, 16)], True),
+                ("other receiver", [(4, 1, other), (5, 6, other), (6, 11, other)], False),
+                ("other receiver for one look", [(3, -60, other), *newer], False),
+                ("counter only", [(4, -60), (5, -60), (6, -60)], False),
+                ("time only", [(3, 2), (3, 7), (3, 12)], False),
+                ("time only, then newer", [(3, 2), *newer], False),
+                ("time goes back", [(4, -61), *newer], False),
+                ("future", [(4, 90), (5, 95), (6, 100)], False)):
+            with self.subTest(name=name):
+                summary = self.looks(*looks)
+                self.assertEqual(summary["reasons"], [] if released else ["probe_not_arrived"])
+                self.assertEqual(self.tries(), [1, 1, 1] if released else [0, 0, 1])
+                self.assertEqual(summary["posted"], 3 if released else 1)
+                self.assertEqual("send_not_before" in self.state(), not released)
+
+    def test_each_counter_state_has_its_name(self):
+        one, other = frozenset({("instance", "a")}), frozenset({("instance", "b")})
+        before = gr.Receiver(one, 3, 100)
+        for after, name in ((None, "missing"), (gr.Receiver(one, None, 200), "missing"),
+                            (gr.Receiver(other, 9, 200), "other_receiver"), (gr.Receiver(one, 3, 100), "same"),
+                            (gr.Receiver(one, 4, 101), "newer"), (gr.Receiver(one, 2, 90), "older"),
+                            (gr.Receiver(one, 2, 100), "older"), (gr.Receiver(one, 0, 101), "reset"),
+                            (gr.Receiver(one, 3, 101), "unclear"), (gr.Receiver(one, 4, 100), "unclear"),
+                            (gr.Receiver(one, 4, 99), "unclear"), (gr.Receiver(one, 3, 99), "unclear")):
+            with self.subTest(after=after):
+                self.assertEqual(gr.counter_state(before, after), name)
+        self.assertEqual(gr.counter_state(gr.Receiver(one, None, 100), gr.Receiver(one, 4, 101)), "missing")
+
+    def test_a_clock_ahead_and_a_value_from_before_the_probe_are_no_arrival(self):
+        self.assertEqual(self.looks((3, 2), before=(3, 2))["reasons"], ["probe_not_arrived"])
+        self.assertEqual(self.tries(), [0, 0, 1])
+        # Accepted before the probe, scraped after it, by a clock 30 seconds ahead.
+        self.assertEqual(self.looks((3, -30), (4, 25), before=(3, -30))["reasons"], ["probe_not_arrived"])
+        self.assertEqual(self.tries(), [0, 0, 1])
+
+    def test_the_spool_answers_also_when_the_counter_cannot(self):
+        def post(path):
+            self.stored = {guid(2)}
+        self.gh.on_post = post
+        for looks in ([(3, -60)], [(0, 2)], [None], [(9, 5, {"instance": "b"})]):
+            with self.subTest(looks=looks):
+                self.stored = {}
+                self.assertEqual(self.looks(*looks)["reasons"], [])
+                self.assertEqual(self.tries(), [1, 1, 1])
+
+    def test_the_probe_is_chosen_before_the_limit_cuts(self):
+        """Two silences, one request for each pass: no delivery loses both tries."""
+        self.accepted_now, self.series["last_accepted"] = [3], lambda: [self.now - MINUTE]
+        for tries in ([0, 0, 1], [0, 1, 1], [1, 1, 1]):
+            self.assertEqual(self.run_pass("send", "--max-sends", "1", code=gr.PARTIAL)["reasons"],
+                             ["probe_not_arrived"])
+            self.assertEqual(self.tries(), tries)
+            self.now += 25 * MINUTE
+
+    def test_the_limit_counts_every_request_and_a_guid_gets_one_for_each_pass(self):
+        self.looks((3, -60))  # guid 2, the oldest, lost one try
+        self.assertEqual(self.tries(), [0, 0, 1])
+        self.now += 25 * MINUTE
+        self.series["last_accepted"], self.accepted_now = lambda: [self.now], lambda: [3 + self.now - NOW]
+        self.gh.calls.clear()
+        self.assertEqual(self.run_pass("send", "--max-sends", "2", code=gr.COMPLETE)["posted"], 2)
+        # The probe has the fewest tries; the other place goes to the oldest.
+        self.assertEqual([int(path.split("/")[-2]) - 1000 for path in self.gh.posts], [1, 2])
+        self.assertEqual(self.tries(), [0, 1, 2])
+
+    def test_a_probe_that_does_not_arrive_uses_exactly_one_try(self):
+        self.series["last_accepted"] = [NOW - MINUTE]
+        summary = self.run_pass("send", code=gr.PARTIAL)
+        self.assertEqual((summary["reasons"], summary["posted"]), (["probe_not_arrived"], 1))
+        self.assertEqual(self.tries(), [0, 0, 1])
+        self.assertLessEqual(self.now - NOW, 60)
+        self.assertEqual(self.metric("last_success_timestamp_seconds"), 0)
+        self.assertIn('reason{reason="probe_not_arrived"} 1', (self.root / "m.prom").read_text())
+
+    def test_answers_that_cannot_be_read_are_no_arrival_and_the_wait_is_bounded(self):
+        def post(path):
+            self.lookup_reply, self.series["last_accepted"] = (255, b""), OSError(SECRET)
+        self.gh.on_post = post
+        slow, fetch = self.execute, self.fetch
+
+        def execute(argv, data, timeout):
+            self.now += timeout if self.gh.posts and argv[0] != "gh" else 0
+            return slow(argv, data, timeout)
+
+        def slow_fetch(url, timeout):
+            self.now += timeout if self.gh.posts else 0
+            return fetch(url, timeout)
+        with mock.patch.object(self, "execute", execute), mock.patch.object(self, "fetch", slow_fetch):
+            self.assertEqual(self.run_pass("send", code=gr.PARTIAL)["reasons"], ["probe_not_arrived"])
+        self.assertLessEqual(self.now - NOW, 61)
+        self.assertEqual(self.tries(), [0, 0, 1])
+
+    def test_a_refusal_by_github_is_no_silence(self):
+        self.gh.post_status = 429
+        self.run_pass("send", code=gr.PARTIAL)
+        self.assertNotIn("send_not_before", self.state())
+
+    def test_an_outage_that_begins_shortly_before_the_pass(self):
+        """The line breaks at minute 0; nothing arrives from minute 6 to 19."""
+        def minute():
+            return (self.now - NOW) / MINUTE
+
+        def accepted():  # one accepted delivery each second, outside the silence
+            return [NOW + 6 * MINUTE if 6 <= minute() < 19 else self.now]
+        self.series["last_accepted"] = accepted
+        self.accepted_now = lambda: [accepted()[0] - NOW + 3]
+
+        self.now = NOW + 8 * MINUTE  # the last accepted delivery is 2 minutes old: the gate is open
+        self.assertEqual(self.run_pass("send", code=gr.PARTIAL)["reasons"], ["probe_not_arrived"])
+        self.assertEqual((len(self.gh.posts), self.tries()), (1, [0, 0, 1]))
+
+        self.now, self.queries = NOW + 12 * MINUTE, []
+        self.assertEqual(self.run_pass("send", code=gr.PARTIAL)["reasons"], ["wait_after_silence"])
+        self.assertEqual((len(self.gh.posts), self.tries(), self.queries), (1, [0, 0, 1], []))
+
+        self.now = NOW + 30 * MINUTE
+        self.run_pass("send", code=gr.COMPLETE)
+        self.assertEqual(self.tries(), [1, 1, 2])
+        # The delivery that lost a try to the silence is not the probe again.
+        self.assertEqual([int(path.split("/")[-2]) - 1000 for path in self.gh.posts], [2, 1, 2, 0])
+        self.assertNotIn("send_not_before", self.state())
+
+    def test_the_wait_ends_after_20_minutes_and_does_not_touch_report_mode(self):
+        self.series["last_accepted"] = [NOW - HOUR]
+        self.run_pass("send", code=gr.PARTIAL)
+        self.series["last_accepted"] = lambda: [self.now]
+        self.now = NOW + 20 * MINUTE - 1
+        self.run_pass("report", code=gr.COMPLETE)
+        self.refused(gr.PARTIAL, "wait_after_silence")
+        self.now = NOW + 20 * MINUTE
+        self.run_pass("send", code=gr.COMPLETE)
+        self.assertEqual(self.tries(), [1, 1, 1])
+
+    def test_the_newest_attempt_of_any_status_and_repository_is_a_metric(self):
+        self.gh.repo("o/b", [delivery(8, 5, 200), delivery(9, HOUR)])
+        self.gh.repo("o/c", [delivery(10, 1)])
+        self.gh.repo("o/d", [delivery(11, HOUR)])
+        self.gh.status = {"o/c": 500}
+        self.run_pass(code=gr.PARTIAL)
+        self.assertEqual(self.metric("newest_attempt_timestamp_seconds"), NOW - 5)
+        self.gh.status = dict.fromkeys(self.gh.hooks, 500)
+        self.run_pass(code=gr.UNKNOWN)
+        self.assertNotIn("newest_attempt", (self.root / "m.prom").read_text())
 
 
 class SafetyTests(Base):
@@ -588,7 +882,8 @@ class SafetyTests(Base):
         good, posts = self.state(), len(self.gh.posts)
         entry = good["guids"][guid(1)]
         bad = ["", "{", "[]", "{}", json.dumps({**good, "schema": "other/2"}), json.dumps({**good, "guids": []}),
-               json.dumps({**good, "hooks": {"7": "x"}}), json.dumps({**good, "guids": {"x": entry}})]
+               json.dumps({**good, "hooks": {"7": "x"}}), json.dumps({**good, "guids": {"x": entry}}),
+               json.dumps({**good, "send_not_before": "soon"}), json.dumps({**good, "other": 1})]
         bad += [json.dumps({**good, "guids": {guid(1): {**entry, **change}}}) for change in (
             {"tries": "1"}, {"tries": 0}, {"result": "new"}, {"repo": "../x"}, {"delivery": "1"}, {"extra": 1})]
         self.gh.calls.clear()
