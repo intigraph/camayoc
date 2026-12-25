@@ -113,6 +113,8 @@ One record per distinct change, never updated:
   `githubPrerelease`. A workflow run also has `githubCreatedAt` here, because
   a run held for approval gets a new value when it starts. The earliest is the
   creation.
+- `githubUrl` of a release only once it is published. A draft has a temporary
+  address that changes on publishing, so a draft gets none.
 - Run identity, on the check or workflow run itself: `githubAppId`,
   `githubWorkflowId` and `githubRunEvent`. The run ID is the
   `githubDatabaseId` of a workflow run and part of the `githubUrl` of an Actions

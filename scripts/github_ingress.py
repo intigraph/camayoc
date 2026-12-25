@@ -553,6 +553,12 @@ def episode_for(event: str, payload: object, *, actor: str, occurred_at: str | N
         elif event == "release":
             subject = _entity(cls, obj, "release", repo, extra={"githubTagName": _need(obj, "tag_name", "release")},
                               label=f"{full} {obj.get('tag_name')}")
+            if obj.get("draft") is not False or "/releases/tag/untagged-" in (_opt(obj, "html_url") or ""):
+                # A draft's address is temporary and changes when it is published.
+                # An episode only adds, and the shape allows one address. If the
+                # payload does not say, leave it out: a missing address can still
+                # be added, a wrong one refuses every later delivery.
+                subject["properties"].pop("githubUrl", None)
             if isinstance(obj.get("prerelease"), bool):
                 state["githubPrerelease"] = obj["prerelease"]
             when = obj.get("published_at") or obj.get("created_at")
