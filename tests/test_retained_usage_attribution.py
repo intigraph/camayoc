@@ -1,7 +1,5 @@
 """Native validation preserves stored attribution while new writes use Seeds."""
 import hashlib
-import importlib.util
-import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -10,12 +8,10 @@ import unittest
 
 from rdflib import Graph, SH, URIRef
 from quipu_bin_guard import QUIPU, requires_quipu
+import seeds_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
 NS = 'http://aegis.gastown.local/ontology/'
-spec = importlib.util.spec_from_file_location('seed_profile', ROOT/'scripts/seed_profile.py')
-profile = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(profile)
 PREFIX = '''@prefix a: <http://aegis.gastown.local/ontology/> .
 @prefix x: <https://example.org/retained-usage/> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
@@ -49,7 +45,7 @@ class RetainedUsage(unittest.TestCase):
         print('Usage attribution validator sha256='+digest)
         cls.core = Graph().parse(ROOT/'shapes/core.shapes.ttl')
         cls.context = Graph().parse(ROOT/'ontology/core.ttl')
-        for _, turtle in profile.profiles(source=os.environ.get('CAMAYOC_SEEDS_SOURCE')):
+        for _, turtle in seeds_fixture.profiles():
             cls.context += Graph().parse(data=turtle, format='turtle')
 
     @classmethod
@@ -60,7 +56,7 @@ class RetainedUsage(unittest.TestCase):
         shapes = Graph() + self.core
         if historical_contract:
             # Restore ONLY the previous attribution property contract, keeping
-            # the complete pinned Seeds/ontology context and all other shapes.
+            # the complete Seeds/ontology context and all other shapes.
             for prop in shapes.objects(URIRef(NS+'CamayocUsageRecordShape'), SH.property):
                 if (prop, SH.path, URIRef(NS+'attributedTo')) in shapes:
                     shapes.remove((prop, SH['or'], None))
