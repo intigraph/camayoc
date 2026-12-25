@@ -24,7 +24,7 @@ from . import definitions, memory, quipu, recipes, routing
 from .secret_rules import find_secrets
 
 GRAPH = 'urn:camayoc:interfaces:'
-#: Approvals count only here, and only for the store named in their evidence.
+#: Approvals count only here, and only if `cy` wrote them in the store that holds them.
 APPROVALS = 'urn:camayoc:approvals'
 NAME = re.compile(r'[a-z][a-z0-9]*')
 RECIPE_IRI = re.compile(r'urn:camayoc:recipe:([a-z][a-z0-9]*\.[a-z][a-z0-9-]*):[0-9a-f]{64}')
@@ -247,14 +247,45 @@ def read(client, domain) -> tuple[dict[str, dict], dict[str, str]]:
 
 # Approvals
 
+def _written_by(store) -> str:
+    """The transaction source of a ruling that `cy` writes in this store."""
+    return f'cy commands in {store}'
+
+
+def _origin(client, store, subject) -> str | None:
+    """Why the ruling was not given by `cy` in this store, or None if it was.
+
+    Its facts prove nothing, because a pendant can carry any fact. The transaction
+    that wrote them does. A promoted fact always has the source `share-promotion:...`.
+    A pendant that is a database brings its own transactions, whose source can be
+    anything, but Quipu keeps the declaration of the writing request only for a
+    write that this store took itself.
+    """
+    try:
+        history = client._request('/entity_history', {
+            'iri': subject, 'graph': APPROVALS, 'source_store_id': store})['history']
+        writes = {(entry['qualified_tx']['local_tx'], entry['op'], entry['transaction']['source'],
+                   entry['provenance']['state'] == 'observed') for entry in history}
+    except quipu.Unreachable:
+        raise
+    except (quipu.QuipuError, KeyError, TypeError):
+        return 'its history cannot be read, does not count'
+    own = [write for write in writes if write[2:] == (_written_by(store), True)]
+    if own:  # one write and nothing since, or else it no longer says what `cy` wrote
+        return None if len(writes) == 1 and own[0][1] == 'assert' else 'changed after `cy` wrote it, does not count'
+    if any(str(source).startswith('share-promotion:') or source == _written_by(store) for _, _, source, _ in writes):
+        return 'came with a pendant, does not count'
+    return 'not written by `cy commands` in this store, does not count'
+
+
 def approvals(client) -> tuple[dict[tuple[str, str], dict], dict[str, str]]:
-    """({(recipe IRI, evidence hash): its latest ruling}, {subject: why it is malformed}).
+    """({(recipe IRI, evidence hash): its latest ruling}, {subject: why it does not count}).
 
     Anyone who can write to the store can write here, so every value is untrusted
-    text: a ruling that is not exactly of the form `_rule` writes counts for nothing.
-    Two rulings at one instant count as not approved.
+    text: a ruling counts only if it is exactly of the form `_rule` writes and if
+    `_rule` wrote it in this store. Two rulings at one instant count as not approved.
     """
-    aegis = memory.ns()
+    aegis, store = memory.ns(), _store_id(client)
     fields = {'recipe': SOURCE, 'hash': aegis + 'evidenceHash', 'outcome': aegis + 'outcome',
               'by': aegis + 'by', 'at': AT}
     optional = ' '.join(f'OPTIONAL {{ ?s <{predicate}> ?{field} }}' for field, predicate in fields.items())
@@ -263,7 +294,7 @@ def approvals(client) -> tuple[dict[tuple[str, str], dict], dict[str, str]]:
                      f'?s a <{aegis}GateApproval> . {optional}'):
         cell = {k: quipu.value(v) for k, v in row.items()}
         rows[cell['s']].append(cell)
-    out, malformed = {}, {}
+    out, ignored = {}, {}
     for subject, cells in sorted(rows.items()):
         try:
             if len(cells) != 1:
@@ -282,13 +313,17 @@ def approvals(client) -> tuple[dict[tuple[str, str], dict], dict[str, str]]:
                 raise Invalid('its outcome is unknown')
             at = _instant(ruling['at'])
         except Invalid as exc:
-            malformed[subject] = str(exc)
+            ignored[subject] = f'not approved, malformed: {exc}'
+            continue
+        foreign = _origin(client, store, subject)
+        if foreign:
+            ignored[subject] = foreign
             continue
         key = (at, ruling['outcome'] != 'approve')
         about = (ruling['recipe'], evidence[1])
         if about not in out or key > out[about]['key']:
             out[about] = {**ruling, 'name': recipe[1], 'instant': at, 'key': key}
-    return out, malformed
+    return out, ignored
 
 
 def _instant(text) -> datetime:
@@ -312,8 +347,12 @@ def _actor() -> str:
     return f'{_login()}@{socket.gethostname()}'
 
 
-def _rule(client, rulings) -> None:
-    """Write (recipe IRI, evidence, outcome) rulings, then read them back."""
+def _rule(client, rulings, gone=()) -> None:
+    """Write (recipe IRI, evidence, outcome) rulings, retract the `gone` ones, then read back.
+
+    An approval that is withdrawn does not stay beside its rejection: a pendant
+    promoted here can change or remove a rejection, and the approval would count again.
+    """
     for recipe, evidence, outcome in rulings:  # the one place where these values enter Turtle
         if not (RECIPE_IRI.fullmatch(recipe) and EVIDENCE.fullmatch('sha256:' + evidence) and outcome in OUTCOMES):
             raise Refused('a ruling is malformed; nothing was written')
@@ -327,9 +366,14 @@ def _rule(client, rulings) -> None:
         for n, (recipe, evidence, outcome) in enumerate(rulings))
     client._request('/graph/create', {'graph': APPROVALS})  # keeps an existing graph
     try:
-        client.knot(turtle, APPROVALS, by, 'cy commands')
+        client.knot(turtle, APPROVALS, by, _written_by(_store_id(client)))
     except quipu.Refused as exc:
         raise Refused(f'the store refused the ruling; are Quipu\'s governance shapes loaded? {exc}') from None
+    if gone:
+        try:
+            client.delete_subjects(gone, APPROVALS, by, 'cy commands')
+        except quipu.QuipuError as exc:
+            raise Refused(f'the ruling is written, but the approval it withdraws is still in the store: {exc}') from None
     now, _ = approvals(client)
     if any(now.get((recipe, evidence), {}).get('outcome') != outcome for recipe, evidence, outcome in rulings):
         raise Refused('the ruling was sent, but the store does not show it as the latest one')
@@ -389,7 +433,7 @@ def waiting(name, versions, rulings) -> tuple[dict, str, list[str]] | None:
 
 def _describe(record, why, replaced) -> list[str]:
     lines = ['', f'{record["name"]}  {"WRITES" if record["reach"] == "write" else "READS"}  ({why})',
-             f'  {visible(record["help"])}',
+             '  help:', f'  | {visible(record["help"])}',
              f'  from: {visible(", ".join(record["sources"])) or "unknown"}']
     if record['reach'] == 'write':
         lines.append(f'  writes: one {visible(record["class"])}, named by the input id')
@@ -430,6 +474,10 @@ def _check(domain, taken):
     why = _unusable(domain, taken)
     if why:
         raise Refused(why)
+    home = quipu.server()
+    if routing.destination(home, '/knot', {'graph': APPROVALS})[0] != home:
+        raise Refused(f'the graph routes send {APPROVALS} to another store; an approval counts only in the store '
+                      'that holds the commands')
 
 
 def approve(domain, *, accept=None, taken=()) -> int:
@@ -483,9 +531,9 @@ def approve(domain, *, accept=None, taken=()) -> int:
     if gone:
         client.delete_subjects(gone, GRAPH + domain, _actor(), 'cy commands')
     accepted = [(r['recipe_iri'], r['evidence'], 'approve') for r, _, _ in offered.values()]
-    replaced = [(recipe, evidence, 'reject') for (recipe, evidence), r in rulings.items()
-                if r['name'] in offered and r['outcome'] == 'approve' and (recipe, evidence, 'approve') not in accepted]
-    _rule(client, replaced + accepted)
+    replaced = {(recipe, evidence, 'reject'): r['s'] for (recipe, evidence), r in rulings.items()
+                if r['name'] in offered and r['outcome'] == 'approve' and (recipe, evidence, 'approve') not in accepted}
+    _rule(client, [*replaced, *accepted], list(replaced.values()))
     print(f'Approved {len(offered)} command(s). This applies to everyone who uses this store.')
     print('This version of cy records the approval; it cannot run the commands yet.')
     return 0
@@ -505,7 +553,7 @@ def listing(taken=()) -> int:
     graphs = client.query(f'SELECT DISTINCT ?g WHERE {{ GRAPH ?g {{ ?c a <{Q}Command> }} '
                           f'FILTER(STRSTARTS(STR(?g), "{GRAPH}")) }}', require_complete=True)
     domains = sorted(quipu.value(row['g'])[len(GRAPH):] for row in graphs)
-    (rulings, malformed), found = approvals(client), False
+    (rulings, ignored), found = approvals(client), False
     for domain in domains:
         why = _unusable(domain, taken)
         if why:  # `cy brief` and the like have their own declaration
@@ -528,13 +576,13 @@ def listing(taken=()) -> int:
             except Invalid as exc:
                 state = f'not approved; {exc}'
             print(f'{name}  {"WRITES" if shown["reach"] == "write" else "READS"}  {visible(state)}')
-            print(f'  {visible(shown["help"])}')
+            print(f'  | {visible(shown["help"])}')
         for name, why in sorted(bad.items()):
             found = True
             print(f'{visible(name)}  cannot be used: {visible(why)}')
-    for subject, why in malformed.items():
+    for subject, why in ignored.items():
         found = True
-        print(f'{visible(subject)}  not approved, malformed: {why}')
+        print(f'{visible(subject)}  {why}')
     if not found:
         print('The store holds no commands that need an approval.')
     return 0
@@ -543,11 +591,11 @@ def listing(taken=()) -> int:
 def revoke(domain) -> int:
     _check(domain, ())
     client = quipu.Client()
-    current = [(recipe, evidence, 'reject') for (recipe, evidence), r in approvals(client)[0].items()
-               if r['outcome'] == 'approve' and r['name'].partition('.')[0] == domain]
+    current = {(recipe, evidence, 'reject'): r['s'] for (recipe, evidence), r in approvals(client)[0].items()
+               if r['outcome'] == 'approve' and r['name'].partition('.')[0] == domain}
     if not current:
         raise Refused(f'no command of {domain} is approved')
-    _rule(client, current)
+    _rule(client, list(current), list(current.values()))
     print(f'Revoked {len(current)} command(s) of {domain}. This applies to everyone who uses this store.')
     return 0
 

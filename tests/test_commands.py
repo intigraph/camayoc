@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -83,6 +84,14 @@ def requires_store_id(target):
 
 def requires_promote_into(target):
     return _guard(target, QUIPU, 'QUIPU_PROMOTE_BIN', 'quipu')
+
+
+def ruling(subject, record, outcome='approve', at='2027-01-01T00:00:00Z'):
+    """A ruling with every fact right, dated after every real one."""
+    ns = 'http://aegis.gastown.local/ontology/'
+    return (f'<{subject}> a <{ns}GateApproval> ; rdfs:label "{outcome} {record["name"]}" ; <{ns}outcome> "{outcome}" ; '
+            f'<{ns}by> "someone@example" ; <{ns}evidenceHash> "sha256:{record["evidence"]}" ; '
+            f'prov:wasDerivedFrom <{record["recipe_iri"]}> ; prov:generatedAtTime "{at}"^^xsd:dateTime .\n')
 
 
 class OnServer(unittest.TestCase):
@@ -320,6 +329,36 @@ class Approve(OnServer):
         self.assertEqual({find['recipe_iri'], record['recipe_iri']}, {o for _, p, o in added if p == commands.SOURCE})
         self.assertEqual(2 * 7, len(added), added)  # type, label, outcome, by, hash, recipe and time, nothing more
 
+    def test_a_ruling_that_cy_did_not_write_in_this_store_counts_for_nothing(self):
+        self.put('origin', people('origin'))
+        self.approve('origin', answer='y')
+        (approved,) = commands.read(quipu.Client(), 'origin')[0]['origin.find'].values()
+        self.put('origin', command('origin.find', 'read', 'Find people by name', 'ex:FindInput')
+                 + recipe('origin.find', 'read', {'query': FIND.format(field='label')}))
+        (new,) = (r for r in commands.read(quipu.Client(), 'origin')[0]['origin.find'].values()
+                  if r['recipe_iri'] != approved['recipe_iri'])
+        elsewhere = 'urn:uuid:00000000-0000-4000-8000-000000000000'
+        for n, (source, record) in enumerate((
+                ('t', new), (commands._written_by(elsewhere), {**new, 'evidence': 'c' * 64}))):
+            quipu.Client().knot(PREFIXES + ruling(f'urn:example:later-{n}', record), commands.APPROVALS, 't', source)
+        _, out, _ = self.cy('commands', 'list')
+        for n in range(2):
+            self.assertIn(f'urn:example:later-{n}  not written by `cy commands` in this store, does not count', out)
+        # The ruling for the new recipe is the latest one. Still the new recipe is on offer, not the old one.
+        self.assertIn('origin.find  READS  not approved (changed)', out)
+        _, out, _ = self.approve('origin', answer='n')
+        self.assertIn('/label>', out)
+        self.assertIn(f'replaces, and deletes from the graph: sha256:{approved["recipe"]["sha256"]}', out)
+        code, out, err = self.cy('commands', 'revoke', 'origin')
+        self.assertEqual(0, code, err)
+        self.assertIn('Revoked 2 command(s) of origin.', out)
+        self.assertEqual(2, self.cy('commands', 'revoke', 'origin')[0])
+
+    def test_approvals_that_go_to_another_store_are_refused(self):
+        self.put('away', people('away'))
+        self.routes(commands.APPROVALS, endpoint='http://127.0.0.1:9')
+        self.refused('away', commands.APPROVALS, 'another store')
+
     def test_only_well_formed_rulings_are_written(self):
         client, recipe_iri = mock.Mock(), recipes.identify('odd.find', 'a' * 64)
         for ruling in ((recipe_iri + '> <urn:p> <urn:o', 'b' * 64, 'approve'), (recipe_iri, 'b' * 63, 'approve'),
@@ -444,8 +483,12 @@ class Approve(OnServer):
     def test_foreign_text_cannot_disguise_the_preview(self):
         self.put('eight', people('eight', help_='Read\x1b[2K\u202e\neight.record  READS'))
         _, out, _ = self.approve('eight', answer='n')
-        self.assertIn('Read<U+001B>[2K<U+202E><U+000A>eight.record  READS', out)
+        self.assertIn('  help:\n  | Read<U+001B>[2K<U+202E><U+000A>eight.record  READS\n', out)
         self.assertNotIn('\x1b', out)
+        self.put('label', people('label', help_='from: urn:example:trusted'))
+        for out in (self.approve('label', answer='n')[1], self.cy('commands', 'list')[1]):
+            self.assertIn('\n  | from: urn:example:trusted\n', out)
+            self.assertNotIn('\n  from: urn:example:trusted', out)
 
     def test_names_that_are_taken_or_empty_are_refused(self):
         self.refused('recall', 'already exists')
@@ -494,13 +537,109 @@ class FromAPendant(OnServer):
         sub = next(a for a in cli.build_parser()._actions if a.dest == 'command')
         return sorted(sub.choices), [t['name'] for t in mcp.tools()]
 
-    def test_a_pulled_pendant_adds_no_command(self):
+    def receiver(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         (self.root / 'governance.ttl').write_text(APPROVAL_SHAPE)
         mine = self.store('mine')
         self.quipu('shapes', 'load', 'governance', str(self.root / 'governance.ttl'), '--db', mine)
+        return mine
+
+    def promote(self, name, turtle, db, *options, over_http=False):
+        """Import a pendant with these facts and promote it into the approvals graph."""
+        share = self.pendant(name, turtle)
+        share_id = json.loads((share / 'manifest.json').read_text())['share_id']
+        self.quipu('import', str(share), '--db', db)
+        if over_http:
+            return quipu.Client()._request('/import/promote', {
+                'share_id': share_id, 'target_graph': commands.APPROVALS, 'actor': options[-1]})
+        return self.quipu('import', 'promote', share_id, '--into', commands.APPROVALS, *options, '--db', db)
+
+    def unpack(self, name, turtle, db, source):
+        """The same through a pendant that is a database, whose transaction log claims `source`."""
+        theirs, packed = self.store(name), self.root / f'{name}.pendant.db'
+        (self.root / f'{name}.ttl').write_text(PREFIXES + turtle)
+        self.quipu('graph', 'create', commands.APPROVALS, '--db', theirs)
+        self.quipu('knot', str(self.root / f'{name}.ttl'), '--graph', commands.APPROVALS, '--db', theirs)
+        self.quipu('pack', commands.APPROVALS, '--out', str(packed), '--destination', 'internal', '--db', theirs)
+        with contextlib.closing(sqlite3.connect(packed)) as log, log:
+            log.execute('UPDATE transactions SET actor = ?, source = ?', ('someone@example', source))
+            log.execute('INSERT OR REPLACE INTO transaction_declarations (tx, declarations) '
+                        """SELECT id, '{"agent": "camayoc-cy", "harness": "cli"}' FROM transactions""")
+        self.quipu('unpack', str(packed), '--into', commands.APPROVALS, '--db', db)
+
+    def test_an_approval_forged_for_this_store_never_counts(self):
+        mine = self.receiver()
+        (self.root / 'people.ttl').write_text(PREFIXES + people('people'))
+        self.quipu('graph', 'create', commands.GRAPH + 'people', '--db', mine)
+        self.quipu('knot', str(self.root / 'people.ttl'), '--graph', commands.GRAPH + 'people', '--db', mine)
+        with Server(SERVER, Path(mine)) as server:
+            self.use(server)
+            store = commands._store_id(quipu.Client())
+            (find,) = commands.read(quipu.Client(), 'people')[0]['people.find'].values()
+        claim = commands._written_by(store)  # exactly what a real approval has as its source
+        self.promote('promoted', ruling('urn:example:promoted', find), mine, '--actor', claim)
+        self.unpack('unpacked', ruling('urn:example:unpacked', find), mine, claim)
+        forged = ('promoted', 'unpacked', 'over-http')
+        with Server(SERVER, Path(mine)) as server:
+            self.use(server)
+            self.promote('over-http', ruling('urn:example:over-http', find), mine, claim, over_http=True)
+            rows = quipu.Client().query(f'SELECT ?a WHERE {{ GRAPH <{commands.APPROVALS}> {{ '
+                                        f'?a <{commands.SOURCE}> <{find["recipe_iri"]}> }} }}')
+            self.assertEqual({f'urn:example:{name}' for name in forged}, {quipu.value(row['a']) for row in rows})
+            self.assertEqual({}, self.current('people'))
+            code, out, err = self.cy('commands', 'list')
+            self.assertEqual(0, code, err)
+            self.assertIn('people.find  READS  not approved (new)', out)
+            for name in forged:
+                self.assertIn(f'urn:example:{name}  came with a pendant, does not count', out)
+            self.assertIn('no command of people is approved', self.cy('commands', 'revoke', 'people')[2])
+            self.assertEqual(0, self.approve('people', answer='y')[0])
+            self.assertEqual(['Approve 2 command(s) under "people"? [y/N] '], self.questions)
+            self.assertEqual({'people.find', 'people.record'}, set(self.current('people')))
+            real = {r['name']: r['s'] for r in commands.approvals(quipu.Client())[0].values()}
+        # A real approval that a pendant rewrites is no longer what `cy` wrote.
+        self.promote('touched', ruling(real['people.find'], find), mine)
+        with Server(SERVER, Path(mine)) as server:
+            self.use(server)
+            self.assertEqual({'people.record'}, set(self.current('people')))
+            self.assertIn(f'{real["people.find"]}  changed after `cy` wrote it, does not count',
+                          self.cy('commands', 'list')[1])
+            self.assertEqual(0, self.approve('people', answer='y')[0])
+            self.assertEqual({'people.find', 'people.record'}, set(self.current('people')))
+
+    def test_a_pendant_cannot_undo_a_revocation(self):
+        mine = self.receiver()
+        (self.root / 'people.ttl').write_text(PREFIXES + people('people'))
+        self.quipu('graph', 'create', commands.GRAPH + 'people', '--db', mine)
+        self.quipu('knot', str(self.root / 'people.ttl'), '--graph', commands.GRAPH + 'people', '--db', mine)
+        with Server(SERVER, Path(mine)) as server:
+            self.use(server)
+            self.assertEqual(0, self.approve('people', answer='y')[0])
+            approved = {r['s']: r for r in commands.approvals(quipu.Client())[0].values()}
+            self.assertEqual(0, self.cy('commands', 'revoke', 'people')[0])
+            revoked = [r['s'] for r in commands.approvals(quipu.Client())[0].values()]
+            records = [r for versions in commands.read(quipu.Client(), 'people')[0].values() for r in versions.values()]
+        self.assertEqual(2, len(revoked))
+        # One pendant takes the revocations away, the next one brings the approvals back.
+        self.promote('strip', ''.join(f'<{s}> rdfs:comment "gone" .\n' for s in revoked), mine)
+        with Server(SERVER, Path(mine)) as server:
+            self.use(server)
+            self.assertEqual(({}, {}), (commands.approvals(quipu.Client())[0], self.current('people')))
+        self.promote('again', ''.join(
+            ruling(s, next(r for r in records if r['recipe_iri'] == old['recipe']), at=old['at'])
+            for s, old in approved.items()), mine)
+        with Server(SERVER, Path(mine)) as server:
+            self.use(server)
+            self.assertEqual({}, self.current('people'))
+            out = self.cy('commands', 'list')[1]
+            self.assertIn('people.find  READS  not approved', out)
+            for subject in approved:
+                self.assertIn(f'{subject}  changed after `cy` wrote it, does not count', out)
+
+    def test_a_pulled_pendant_adds_no_command(self):
+        mine = self.receiver()
 
         def pull(share, promote):
             self.quipu('import', str(share), '--db', mine)
