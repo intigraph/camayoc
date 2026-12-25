@@ -47,7 +47,7 @@ SHAPES_AS_FACTS = '''@prefix sh: <http://www.w3.org/ns/shacl#> .
 <urn:test:ShapeFacts> a sh:NodeShape ; sh:targetClass sh:NodeShape .
 '''
 PREFIXES_SPARQL = ' '.join(PREFIXES.replace('@prefix', 'PREFIX').replace('> .', '>').split()) + ' '
-FIND = 'SELECT ?person WHERE {{ ?person a ex:Person ; <http://example.org/{field}> $name }}'
+FIND = 'SELECT ?person WHERE {{ ?person a <http://example.org/Person> ; <http://example.org/{field}> $name }}'
 
 
 def command(name, reach, help_, shape):
@@ -126,6 +126,17 @@ class OnServer(unittest.TestCase):
     def approve(self, domain, *extra, answer=None):
         return self.cy('commands', 'approve', domain, *extra, answer=answer)
 
+    def routes(self, *graphs, endpoint):
+        """Send the writes to these graphs to another store."""
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        credential, table = Path(directory.name) / 'credential', Path(directory.name) / 'routes.json'
+        credential.write_text('example')
+        table.write_text(json.dumps({g: {'endpoint': endpoint, 'credential_file': str(credential)} for g in graphs}))
+        patched = mock.patch.dict(os.environ, CAMAYOC_GRAPH_ROUTES=str(table))
+        patched.start()
+        self.addCleanup(patched.stop)
+
     def patch(self, turtle, source, **attribution):
         """Post a change-set file whose header names `source`."""
         body = (f'# quipu-changeset: v1\n# source: {source}\n{PREFIXES_SPARQL}\n'
@@ -188,7 +199,7 @@ class Approve(OnServer):
         self.assertEqual(['Approve 2 command(s) under "one"? [y/N] '], self.questions)
         self.assertIn('applies to everyone who uses this store', out.partition('Digest:')[0])
         for text in (f'Store:    {self.server.base}', 'one.find  READS  (new)', 'from: urn:example:people-pendant',
-                     '| SELECT ?person WHERE { ?person a ex:Person ; <http://example.org/name> $name }',
+                     '| SELECT ?person WHERE { ?person a <http://example.org/Person> ; <http://example.org/name> $name }',
                      'one.record  WRITES  (new)', 'writes: one http://example.org/Person, named by the input id',
                      'input name: string, written as http://example.org/name'):
             self.assertIn(text, out)
@@ -457,6 +468,79 @@ class Approve(OnServer):
         self.assertEqual({}, self.current('half'))
         self.assertIn('no command of half is approved', self.cy('commands', 'revoke', 'half')[2])
 
+    def clock(self, moment):
+        patched = mock.patch.object(commands, 'datetime', wraps=datetime)
+        patched.start().now.return_value = moment
+        return patched
+
+    def test_a_stopped_revoke_counts_also_when_the_clock_was_ahead(self):
+        self.put('ahead', people('ahead'))
+        clock = self.clock(datetime(2099, 1, 1, 0, 0, 0, 5, timezone.utc))
+        self.assertEqual(0, self.approve('ahead', answer='y')[0])
+        clock.stop()
+        self.assertEqual({'ahead.find', 'ahead.record'}, set(self.current('ahead')))
+        with mock.patch.object(quipu.Client, 'delete_subjects', side_effect=quipu.QuipuError('busy')):
+            code, _, err = self.cy('commands', 'revoke', 'ahead')
+        self.assertEqual(2, code)
+        self.assertIn('not finished, these approvals are still in the store', err)
+        self.assertEqual({}, self.current('ahead'))
+        self.assertEqual(0, self.cy('commands', 'revoke', 'ahead')[0])
+        self.strip_rejections()
+        self.assertEqual({}, self.current('ahead'))
+
+    def test_a_command_can_be_approved_again_after_a_rejection_from_the_future(self):
+        self.put('again2', people('again2'))
+        clock = self.clock(datetime(2099, 1, 1, tzinfo=timezone.utc))
+        self.assertEqual(0, self.approve('again2', answer='y')[0])
+        clock.stop()
+        self.assertEqual(0, self.cy('commands', 'revoke', 'again2')[0])
+        code, _, err = self.approve('again2', answer='y')
+        self.assertEqual(0, code, err)
+        self.assertEqual({'again2.find', 'again2.record'}, set(self.current('again2')))
+
+    def test_a_rejection_before_an_unreadable_approval_is_not_enough(self):
+        self.put('later', people('later'))
+        self.assertEqual(0, self.approve('later', answer='y')[0])
+        self.assertEqual(0, self.cy('commands', 'revoke', 'later')[0])
+        clock = self.clock(datetime(2099, 1, 1, tzinfo=timezone.utc))
+        self.approve_as('later', 'another@example')
+        clock.stop()
+        self.assertEqual({'later.find', 'later.record'}, set(self.current('later')))
+        origin = commands._origin
+
+        def unreadable(client, store, subject, by):
+            return (None, commands.UNREADABLE) if by == 'another@example' else origin(client, store, subject, by)
+        with mock.patch.object(commands, '_origin', unreadable):
+            self.assertEqual({}, self.current('later'))
+            with mock.patch.object(quipu.Client, 'delete_subjects', side_effect=quipu.QuipuError('busy')):
+                self.assertEqual(2, self.cy('commands', 'revoke', 'later')[0])
+        self.assertEqual({}, self.current('later'))  # its history can be read again
+
+    def test_the_last_instant_there_is_stops_nothing(self):
+        last = datetime.max.replace(tzinfo=timezone.utc)
+        self.assertEqual(last, commands._after(last))
+
+    def test_only_the_rulings_that_can_matter_have_their_history_read(self):
+        self.put('few', people('few'))
+        self.assertEqual(0, self.approve('few', answer='y')[0])
+        find, record = self.one('few', 'find'), self.one('few', 'record')
+        for n in range(5):
+            foreign = {**find, 'evidence': f'{n:064x}'}
+            quipu.Client().knot(PREFIXES + ruling(f'urn:example:few-{n}', foreign), commands.APPROVALS, 't', 't')
+        real, read = quipu.Client._request, []
+
+        def request(client, path, body=None, timeout=None):
+            read.append(path)
+            return real(client, path, body, timeout)
+        with mock.patch.object(quipu.Client, '_request', request):
+            about = commands.previews({'few.find': {find['recipe_iri']: find}})
+            rulings, ignored, _ = commands.approvals(quipu.Client(), about)
+            self.assertEqual(['approve'], [r['outcome'] for r in rulings.values()])
+            self.assertFalse([subject for subject in ignored if subject.startswith('urn:example:few-')])
+            self.assertEqual(['/stats', '/query', '/entity_history'], read)
+        self.assertNotIn((record['recipe_iri'], record['evidence']), rulings)
+        self.assertLessEqual({f'urn:example:few-{n}' for n in range(5)}, set(commands.approvals(quipu.Client())[1]))
+
     def test_a_stopped_approval_of_an_update_can_be_finished(self):
         self.put('update', people('update'))
         self.assertEqual(0, self.approve('update', answer='y')[0])
@@ -566,17 +650,6 @@ class Approve(OnServer):
             with self.subTest(store), self.assertRaisesRegex(commands.Refused, 'store_id'):
                 commands._store_id(mock.Mock(_request=mock.Mock(return_value={'store_id': store})))
 
-    def routes(self, *graphs, endpoint):
-        """Send the writes to these graphs to another store."""
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        credential, table = Path(directory.name) / 'credential', Path(directory.name) / 'routes.json'
-        credential.write_text('example')
-        table.write_text(json.dumps({g: {'endpoint': endpoint, 'credential_file': str(credential)} for g in graphs}))
-        patched = mock.patch.dict(os.environ, CAMAYOC_GRAPH_ROUTES=str(table))
-        patched.start()
-        self.addCleanup(patched.stop)
-
     def test_a_root_route_does_not_change_which_store_is_approved(self):
         self.put('routed', people('routed'))
         store = commands._store_id(quipu.Client())
@@ -670,6 +743,10 @@ class Approve(OnServer):
         with self.subTest('two recipes and no ruling'):
             self.put('both', people('both') + recipe('both.find', 'read', {'query': FIND.format(field='label')}))
             self.refused('both', 'both.find', '2 recipes to choose from')
+        with self.subTest('one name, two commands'):
+            self.put('twice', people('twice') + command('twice.other', 'read', 'Other', 'ex:FindInput')
+                     .replace('commandName "twice.other"', 'commandName "twice.find"'))
+            self.refused('twice', 'twice.find: 2 commands in urn:camayoc:interfaces:twice claim this name')
         with self.subTest('another name'):
             self.put('mine', people('mine') + people('other'))
             self.refused('mine', 'other.find', 'does not belong to mine')
