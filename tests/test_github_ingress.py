@@ -733,6 +733,32 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(8, sum(n["type"] == "GitHubActivity" for b in accepted for n in b["nodes"]))
         self.assertLessEqual(passes, 3)
 
+    def test_node_limit_closes_a_write_before_it_grows_too_large(self):
+        # Eight checks of one repository merge into 17 nodes. A store that needs
+        # time per node and times out above seven must see no larger write.
+        spool, accepted = self.spool(), []
+        def writer(body):
+            if len(body["nodes"]) > 7:
+                raise TimeoutError("read timed out")
+            accepted.append(body)
+        writer.batch = True
+        self.assertEqual({"written": 8}, gi.drain_once(spool, actor="t", writer=writer, now=1, node_limit=7))
+        self.assertGreater(max(len(b["nodes"]) for b in accepted), 5)
+        self.assertEqual(8, sum(n["type"] == "GitHubActivity" for b in accepted for n in b["nodes"]))
+
+    def test_node_limit_never_splits_a_delivery_and_zero_means_none(self):
+        spool, writer = self.spool(), self.writer()
+        self.assertEqual({"written": 8}, gi.drain_once(spool, actor="t", writer=writer, now=1, node_limit=1))
+        self.assertEqual(8, len(writer.bodies))
+        spool, writer = self.spool(), self.writer()
+        self.assertEqual({"written": 8}, gi.drain_once(spool, actor="t", writer=writer, now=1, node_limit=0))
+        self.assertEqual([17], [len(b["nodes"]) for b in writer.bodies])
+        with self.assertRaises(ValueError):
+            gi.drain_once(spool, actor="t", writer=writer, node_limit=-1)
+        with self.assertRaises(SystemExit) as exc:
+            gi.main(["drain", "--spool", ":memory:", "--actor", "t", "--write-node-limit", "-1"])
+        self.assertEqual(2, exc.exception.code)
+
     def test_write_size_never_exceeds_a_lowered_batch_limit(self):
         spool, writer = self.spool(), self.writer()
         spool.set_state(gi.BATCH_SIZE_STATE, 50)

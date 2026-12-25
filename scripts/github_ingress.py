@@ -1757,6 +1757,11 @@ def compatible_episodes(bodies: list[dict], candidate: dict) -> bool:
                for node in candidate["nodes"])
 
 
+def merged_nodes(bodies: list[dict], candidate: dict) -> int:
+    """How many nodes one write of these bodies would carry at most."""
+    return len({node["name"] for body in [*bodies, candidate] for node in body["nodes"]})
+
+
 def merge_episodes(bodies: list[dict]) -> dict:
     """One deterministic episode, retaining activity identities and source evidence."""
     nodes = {node["name"]: node for body in bodies for node in body["nodes"]}
@@ -1841,7 +1846,7 @@ def log_write(body: dict, rows: int, seconds: float, result: str) -> None:
 
 def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = None,
                now: float | None = None, mapping: tuple[dict, str] | None = None,
-               batch_limit: int = 50) -> dict:
+               batch_limit: int = 50, node_limit: int = 0) -> dict:
     """Map due deliveries and return per-delivery outcome counts.
 
     Writers advertising ``batch = True`` receive compatible merged episodes;
@@ -1853,6 +1858,10 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
     size, and a pass with no indeterminate failure doubles it back toward
     ``batch_limit``. Without this, a merged body slower than the client timeout
     retries the same oversized batch on every pass and the drain stalls.
+
+    The store needs time per node, not per delivery. ``node_limit`` closes a
+    write before its merged body has more nodes than that; 0 means no limit. A
+    single delivery is never split, however many nodes it has.
     """
     now = time.time() if now is None else now
     mapping, sha = mapping or load_mapping()
@@ -1860,6 +1869,8 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
     batching = bool(getattr(writer, "batch", False))
     if not 1 <= batch_limit <= MAX_PENDING:
         raise ValueError(f"batch_limit must be between 1 and {MAX_PENDING}")
+    if node_limit < 0:
+        raise ValueError("node_limit must not be negative")
     stored = int(spool.get_state(BATCH_SIZE_STATE, batch_limit)) if batching else 1
     size = max(1, min(batch_limit, stored))
     shrunk: list[int] = []
@@ -2019,7 +2030,8 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
                 tally("written")
                 continue
         if pending and (any(entry[1] == key for entry in pending)
-                        or not compatible_episodes([entry[2] for entry in pending], body)):
+                        or not compatible_episodes([entry[2] for entry in pending], body)
+                        or 0 < node_limit < merged_nodes([entry[2] for entry in pending], body)):
             flush(pending)
             pending = []
             if stopped:
@@ -2584,10 +2596,12 @@ def make_handler(spool: Spool, secret: bytes, repos: set[str], path: str, wake: 
 
 def run_drain_loop(spool: Spool, *, actor: str, writer, repos: set[str], wake: threading.Event,
                    stop: threading.Event, period: float = 15.0, retain_days: float = RETAIN_DAYS,
-                   spool_metrics_file: Path | None = None, batch_limit: int = 50) -> None:
+                   spool_metrics_file: Path | None = None, batch_limit: int = 50,
+                   node_limit: int = 0) -> None:
     while not stop.is_set():
         try:
-            counts = drain_once(spool, actor=actor, writer=writer, repos=repos, batch_limit=batch_limit)
+            counts = drain_once(spool, actor=actor, writer=writer, repos=repos, batch_limit=batch_limit,
+                                node_limit=node_limit)
             if counts:
                 sys.stderr.write(f"github-ingress drain {json.dumps(counts, sort_keys=True)}\n")
             spool.purge(retain_days, time.time())
@@ -3017,6 +3031,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="keep draining every SECONDS, purging past --retain-days")
     d.add_argument("--retain-days", type=float, default=RETAIN_DAYS)
     for cmd in (s, p, d):
+        cmd.add_argument("--write-node-limit", type=int, default=0,
+                         help="most nodes in one merged /episode write; 0 = no limit (default)")
         cmd.add_argument("--batch-limit", type=int, default=50,
                          help=f"due deliveries per pass and at most per write (1..{MAX_PENDING}; default: 50)")
         cmd.add_argument("--spool-metrics-file", type=Path,
@@ -3059,6 +3075,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if hasattr(args, "batch_limit") and not 1 <= args.batch_limit <= MAX_PENDING:
         ap.error(f"--batch-limit must be between 1 and {MAX_PENDING}")
+    if getattr(args, "write_node_limit", 0) < 0:
+        ap.error("--write-node-limit must not be negative")
 
     if args.cmd == "map":
         try:
@@ -3100,7 +3118,8 @@ def main(argv: list[str] | None = None) -> int:
         spool = Spool(args.spool, group_shared=args.spool_group_shared)
         writer = Writer() if args.post else print_writer
         while True:
-            counts = drain_once(spool, actor=args.actor, writer=writer, repos=repos, batch_limit=args.batch_limit)
+            counts = drain_once(spool, actor=args.actor, writer=writer, repos=repos, batch_limit=args.batch_limit,
+                                node_limit=args.write_node_limit)
             # A pass that ended inside the index wrote nothing and called no store.
             # The pass itself says so; the progress read below is only a report.
             building = bool(counts.get("coalescing"))
@@ -3151,7 +3170,7 @@ def main(argv: list[str] | None = None) -> int:
             worker = threading.Thread(target=run_drain_loop, daemon=True, kwargs=dict(
                 spool=spool, actor=args.actor, writer=writer, repos=repos, wake=wake, stop=stop,
                 retain_days=args.retain_days, spool_metrics_file=args.spool_metrics_file,
-                batch_limit=args.batch_limit))
+                batch_limit=args.batch_limit, node_limit=args.write_node_limit))
             worker.start()
         try:
             server.serve_forever()
@@ -3163,7 +3182,8 @@ def main(argv: list[str] | None = None) -> int:
                     reserve=args.reserve, observe_mergeability=args.observe_mergeability)
     while True:
         receipt = poller.cycle()
-        receipt["drain"] = drain_once(spool, actor=args.actor, writer=writer, repos=repos, batch_limit=args.batch_limit)
+        receipt["drain"] = drain_once(spool, actor=args.actor, writer=writer, repos=repos, batch_limit=args.batch_limit,
+                                node_limit=args.write_node_limit)
         spool.purge(args.retain_days, time.time())
         publish_spool_metrics(spool, args.spool_metrics_file)
         print(json.dumps(receipt, sort_keys=True), flush=True)

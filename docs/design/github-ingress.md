@@ -825,6 +825,12 @@ pass without an indeterminate failure doubles it back toward `--batch-limit`.
 Rows per pass stay bounded by `--batch-limit`; only the size of each write
 shrinks.
 
+Doubling returns to a size that timed out before when the store needs time per
+node. `--write-node-limit N` closes a write before its merged body has more than
+N nodes. It is off by default (0). Choose N so that N times the measured seconds
+per node stays well below 15 s: at 0.5 s per node, 12 nodes take about 6 s. A
+single delivery is never split, however many nodes it has.
+
 Lab measurement (2026-12-07; `tests/benchmark_github_ingress.py`, 200
 deliveries, quipu-server 0.19.14, SHACL validation on, embedding off,
 read-back confirms 200 activities each run):
