@@ -25,7 +25,7 @@ def probe(script, label):
         module.wait("v1.2.3", "1" * 40, attempts=1, run=download)
     except ValueError:
         pass  # The synthetic missing asset must still refuse.
-    assert len(targets) == 1
+    assert len(set(targets)) == 1  # the files and the producer status, one repository
     print(label + ": GITHUB_REPOSITORY=intigraph/camayoc -> download --repo " + targets[0])
     return targets[0]
 
