@@ -17,9 +17,12 @@ name: Hold gate
 # exactly one queue entry, and those entries are the PRs checked. Queue positions
 # do not name members, because an entry listed ahead need not be in the group.
 # Other entries, including ones not yet built (no head commit), are counted but
-# not checked. Commit subjects are never trusted either. An incomplete or
-# inconsistent answer is read again, up to five times in all, and then fails the
-# group.
+# not checked. Commit subjects are never trusted either.
+#
+# A read that fails, is incomplete or does not list the group's head yet is
+# repeated, up to five times in all, and then fails the check. This holds for
+# the queue, the comparison and the labels. A label that was read is never read
+# again: a held PR fails at once.
 #
 # A hold added after the group's run has already passed is not caught here;
 # hold-dequeue.yml removes the PR from the queue and disarms auto-merge when the
@@ -64,6 +67,19 @@ jobs:
           QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
           set -euo pipefail
+          problem=""
+          # Run a read until it answers, five times at most, then fail the check.
+          # The read says what is wrong in $problem.
+          until_read() {
+            for pause in 2 4 8 16 stop; do
+              if "$@"; then return 0; fi
+              if [ "$pause" = stop ]; then break; fi
+              echo "$problem Reading it again in $pause s."
+              sleep "$pause"
+            done
+            echo "::error::$problem"
+            exit 1
+          }
           prs=""
           case "$EVENT" in
             pull_request)
@@ -83,7 +99,7 @@ jobs:
               # or the group fails.
               base_branch="${QUEUE_BASE_REF#refs/heads/}"
               # One read can be inconsistent while entries join or leave the
-              # queue. It is read again, whole, before the group fails.
+              # queue, or not list this group yet. It is then repeated whole.
               read_queue() {
                 rows=""
                 total=""
@@ -147,23 +163,13 @@ jobs:
                   problem="The merge queue for '$base_branch' answered incompletely; refusing to guess its members."
                   return 1
                 fi
+                mine="$(printf '%s\n' "$rows" | awk -v head="$QUEUE_HEAD" '$2 == head')"
+                if [ "$(printf '%s\n' "$mine" | grep -c .)" -ne 1 ]; then
+                  problem="No single queue entry has head $QUEUE_HEAD; the group is stale or unknown."
+                  return 1
+                fi
               }
-              problem=""
-              for pause in 2 4 8 16 stop; do
-                if read_queue; then problem=""; break; fi
-                if [ "$pause" = stop ]; then break; fi
-                echo "$problem Reading it again in $pause s."
-                sleep "$pause"
-              done
-              if [ -n "$problem" ]; then
-                echo "::error::$problem"
-                exit 1
-              fi
-              mine="$(printf '%s\n' "$rows" | awk -v head="$QUEUE_HEAD" '$2 == head')"
-              if [ "$(printf '%s\n' "$mine" | grep -c .)" -ne 1 ]; then
-                echo "::error::No single queue entry has head $QUEUE_HEAD; the group is stale or unknown."
-                exit 1
-              fi
+              until_read read_queue
               read -r _ _ entry_pr <<<"$mine"
               if [ "$entry_pr" != "$ref_pr" ]; then
                 echo "::error::Queue entry for $QUEUE_HEAD is #$entry_pr, but the ref names #$ref_pr."
@@ -178,21 +184,24 @@ jobs:
               # so walking first parents from this group's head back to its base
               # visits exactly one head per member. A commit in the walk that no
               # single entry claims fails the group.
-              if ! commits="$(gh api "repos/$REPO/compare/$QUEUE_BASE...$QUEUE_HEAD" \
-                --jq '"compare \(.behind_by) \(.total_commits)",
-                  (.commits[] | "\(.sha) \(.parents[0].sha // "none")")')"; then
-                echo "::error::Cannot compare the merge group with its base."
-                exit 1
-              fi
-              read -r behind total_commits <<<"$(printf '%s\n' "$commits" | sed -n 's/^compare //p')"
-              commits="$(printf '%s\n' "$commits" | grep -v '^compare ' || true)"
-              if [ "${behind:-}" != 0 ] \
-                || ! printf '%s\n' "${total_commits:-}" | grep -Eqx '[1-9][0-9]*' \
-                || [ "$total_commits" -gt 250 ] \
-                || [ "$(printf '%s\n' "$commits" | grep -Ecx '[0-9a-f]{40} ([0-9a-f]{40}|none)')" -ne "$total_commits" ]; then
-                echo "::error::The comparison of the group with '$base_branch' answered incompletely; refusing to guess its members."
-                exit 1
-              fi
+              read_comparison() {
+                if ! commits="$(gh api "repos/$REPO/compare/$QUEUE_BASE...$QUEUE_HEAD" \
+                  --jq '"compare \(.behind_by) \(.total_commits)",
+                    (.commits[] | "\(.sha) \(.parents[0].sha // "none")")')"; then
+                  problem="Cannot compare the merge group with its base."
+                  return 1
+                fi
+                read -r behind total_commits <<<"$(printf '%s\n' "$commits" | sed -n 's/^compare //p')"
+                commits="$(printf '%s\n' "$commits" | grep -v '^compare ' || true)"
+                if [ "${behind:-}" != 0 ] \
+                  || ! printf '%s\n' "${total_commits:-}" | grep -Eqx '[1-9][0-9]*' \
+                  || [ "$total_commits" -gt 250 ] \
+                  || [ "$(printf '%s\n' "$commits" | grep -Ecx '[0-9a-f]{40} ([0-9a-f]{40}|none)')" -ne "$total_commits" ]; then
+                  problem="The comparison of the group with '$base_branch' answered incompletely; refusing to guess its members."
+                  return 1
+                fi
+              }
+              until_read read_comparison
               cur="$QUEUE_HEAD"
               walked=0
               while [ "$cur" != "$QUEUE_BASE" ]; do
@@ -221,9 +230,15 @@ jobs:
             echo "::error::No pull request in scope."
             exit 1
           fi
+          read_labels() {
+            if ! labels="$(gh api "repos/$REPO/issues/$pr/labels" --paginate --jq '.[].name')"; then
+              problem="Cannot read the labels of #$pr."
+              return 1
+            fi
+          }
           held=""
           for pr in $prs; do
-            labels="$(gh api "repos/$REPO/issues/$pr/labels" --paginate --jq '.[].name')"
+            until_read read_labels
             if printf '%s\n' "$labels" | grep -Fxq -- "$HOLD_LABEL"; then
               echo "::error::#$pr carries the '$HOLD_LABEL' label and must not merge. Remove the label to release it."
               held="$held #$pr"

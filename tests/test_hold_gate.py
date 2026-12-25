@@ -58,8 +58,15 @@ elif "/compare/" in path:
     assert path == "repos/o/r/compare/" + os.environ["QUEUE_BASE"] + "..." + os.environ["QUEUE_HEAD"], path
     if "compare_fail" in fixture:
         sys.exit(fixture["compare_fail"])
+    # A list holds one answer per call, as for the queue.
+    answer = fixture["compare"]
+    if isinstance(answer, list):
+        call = open(os.environ["HOLD_GATE_CALLS"]).read().split().count(path)
+        answer = answer[min(call, len(answer)) - 1]
+        if answer is None:
+            sys.exit("502 Bad Gateway")
     jq = args[args.index("--jq") + 1]
-    out = subprocess.run(["jq", "-r", jq], input=json.dumps(fixture["compare"]),
+    out = subprocess.run(["jq", "-r", jq], input=json.dumps(answer),
                          capture_output=True, text=True)
     sys.stdout.write(out.stdout)
     sys.exit(out.returncode)
@@ -67,7 +74,15 @@ elif path.endswith("/labels"):
     number = path.split("/")[-2]
     if number not in fixture["labels"]:
         sys.exit("404 Not Found")
-    for name in fixture["labels"][number]:
+    names = fixture["labels"][number]
+    # {"fail_first": n, "labels": [...]}: n failed calls, which print one label
+    # of an unfinished page, then the labels.
+    if isinstance(names, dict):
+        if open(os.environ["HOLD_GATE_CALLS"]).read().split().count(path) <= names["fail_first"]:
+            print("bug")
+            sys.exit("502 Bad Gateway")
+        names = names["labels"]
+    for name in names:
         print(name)
 else:
     sys.exit("unexpected endpoint " + path)
@@ -321,6 +336,67 @@ class HoldGate(unittest.TestCase):
                                       [queue((1, HEAD, 19), total=2), queue((1, HEAD, 20))])
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("repos/o/r/issues/19/labels", calls)
+
+    def test_a_read_abandoned_on_page_two_starts_again_at_page_one(self):
+        # HEAD is on page 1, so a second read that kept the cursor would miss it.
+        good = long_queue(150, mine=1)
+        broken = long_queue(150, mine=1)
+        broken["pages"]["c100=="] = queue((101, None, 1101), total=151)
+        labels = {str(1000 + pos): [] for pos in range(1, 151)}
+        for first in ([], ["hold"]):
+            with self.subTest(labels=first):
+                labels["1001"] = first
+                result, calls = self.run_gate(group(1001), labels, [broken, broken, good])
+                self.assertEqual(result.returncode, 1 if first else 0, result.stdout + result.stderr)
+                self.assertEqual(calls, ["graphql", "graphql", "sleep-2", "graphql", "graphql",
+                                         COMPARE, "repos/o/r/issues/1001/labels"])
+
+    def test_queue_that_does_not_list_the_group_yet_is_read_again(self):
+        late = queue((1, None, 20))
+        for labels, code in (([], 0), (["hold"], 1)):
+            with self.subTest(labels=labels):
+                result, calls = self.run_gate(group(20), {"20": labels}, [late, queue((1, HEAD, 20))])
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                self.assertEqual(calls, ["graphql", "sleep-2", "graphql", COMPARE,
+                                         "repos/o/r/issues/20/labels"])
+
+    def test_comparison_that_fails_once_is_read_again(self):
+        for name, first in (("no answer", None), ("short list", compare(HEAD, total=2))):
+            for labels, code in (([], 0), (["hold"], 1)):
+                with self.subTest(name, labels=labels):
+                    result, calls = self.run_gate(group(20), {"20": labels}, queue((1, HEAD, 20)),
+                                                  cmp=[first, compare(HEAD)])
+                    self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                    self.assertEqual(calls, ["graphql", COMPARE, "sleep-2", COMPARE,
+                                             "repos/o/r/issues/20/labels"])
+
+    def test_labels_that_fail_once_are_read_again(self):
+        path = "repos/o/r/issues/7/labels"
+        for labels, code in (([], 0), (["hold"], 1)):
+            with self.subTest(labels=labels):
+                result, calls = self.run_gate({"EVENT": "pull_request", "PR_NUMBER": "7"},
+                                              {"7": {"fail_first": 2, "labels": labels}})
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                self.assertEqual(calls, [path, "sleep-2", path, "sleep-4", path])
+
+    def test_reads_that_never_answer_fail_closed_after_five_calls(self):
+        labels = "repos/o/r/issues/20/labels"
+        pauses = ["sleep-2", "sleep-4", "sleep-8", "sleep-16"]
+        good = queue((1, HEAD, 20))
+        cases = {
+            "Cannot compare the merge group": (COMPARE, dict(compare_fail="502"), good, {"20": []}),
+            "Cannot read the labels of #20": (labels, {}, good, {}),
+            "No single queue entry has head": ("graphql", {}, queue((1, None, 20)), {"20": []}),
+        }
+        for message, (path, kwargs, q, names) in cases.items():
+            with self.subTest(message):
+                result, calls = self.run_gate(group(20), names, q, **kwargs)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("::error::" + message, result.stdout)
+                self.assertNotIn("PASS", result.stdout)
+                self.assertEqual(calls.count(path), 5)
+                self.assertEqual([c for c in calls if c.startswith("sleep-")], pauses)
+                self.assertEqual(calls[-1], path)
 
     def test_queue_that_never_answers_completely_fails_closed_after_five_reads(self):
         result, calls = self.run_gate(group(20), {"20": []}, queue((1, HEAD, 20), total=2))
