@@ -42,19 +42,33 @@ and writes `interfaces.json`, `interface-mcp-tools.json` and the domain shapes
 into `<extension>/declarations/`. `--install DOMAIN --actor USER` works the same
 way with `--extension`.
 
-`cy` loads that directory only when configured, in
-`~/.config/camayoc/interfaces.toml` (synthetic path):
+`cy` loads declaration directories only when configured, in
+`~/.config/camayoc/interfaces.toml` (synthetic paths). One directory is a
+path string:
 
 ```toml
 declarations = "/path/to/extension/declarations"
 ```
 
-`CAMAYOC_INTERFACE_DECLARATIONS` overrides the file. There is no default
-directory. The path must be absolute and exist. The generated tools must match
-the declared commands. A domain may not reuse a packaged domain name,
-`record`, `recall`, `grant`, a built-in command or a built-in MCP tool name.
-Any of these errors is refused loudly rather than skipped. A loaded domain then
-behaves like a packaged one. Its CLI commands, MCP tools (still gated on
+Domains kept in separate repositories are switched on together with a list,
+read in order:
+
+```toml
+declarations = [
+  "/path/to/first-extension/declarations",
+  "/path/to/second-extension/declarations",
+]
+```
+
+`CAMAYOC_INTERFACE_DECLARATIONS` overrides the file; it takes one path, or
+several joined with the platform path separator (`:` on macOS and Linux). There
+is no default directory. Every path must be absolute and exist, and no path may
+be listed twice. The generated tools in each directory must match its declared
+commands. A domain may not reuse a packaged domain name, `record`, `recall`,
+`grant`, a built-in command or a built-in MCP tool name. A domain declared in
+two directories is refused with both directories named; neither one shadows the
+other. Any of these errors is refused loudly rather than skipped. A loaded
+domain then behaves like a packaged one. Its CLI commands, MCP tools (still gated on
 `~/.config/camayoc/interfaces/<domain>.toml`), host-local store config and shapes
 come from the same declarations. `scripts/interface_discovery.py --declarations DIR`
 scores its discovery questions. The repository ships no host-local declaration;
