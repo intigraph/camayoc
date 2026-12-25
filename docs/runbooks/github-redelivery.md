@@ -58,7 +58,8 @@ because of the lock. `run --help` lists every limit and its default.
 | 4 | unknown: the lookup or a gate could not be read, or no repository could |
 | 5 | partial: a repository failed, GitHub or the quota stopped the pass, a gate is closed, or the probe did not arrive |
 
-Standard output is one JSON line with counts. Standard error names each
+Standard output is one JSON line with counts; `plan` and `--only-guids` add
+GUIDs to it. Standard error names each
 repository that failed and why. `hook_not_found` and `hook_ambiguous` mean that
 none or more than one hook has the given URL. The others name the call and its
 HTTP status; status 0 is a timeout or no answer.
@@ -94,10 +95,79 @@ list. It is never sent. Neither is a `gap` with a status from 300 to 499: the
 receiver answered, and would give the same answer again. Correct the cause, then
 use **Redeliver** on the hook's page.
 
+## Choose what may be sent
+
+The modes `plan` and `send` need four more options. Without one of them, the
+command ends with 2 and does nothing:
+
+| option | meaning |
+|---|---|
+| `--prometheus` | where the gates are read |
+| `--max-pending` | choose it below the receiver's own limit |
+| `--events` | the event kinds that may be sent, for example `push,pull_request`; no spaces |
+| `--max-sends` | the most requests in this pass, the probe included |
+
+There is no default for the last two. To send every kind, write `--events all`.
+A name that is not an event in `mappings/github.json` is refused.
+
+`--events` limits only what is sent, the probe included. A gap of another kind
+uses no try and stays an open gap. The report, the metrics and the state still
+cover every kind. `open_gaps_other_kind` on standard output is the number of open
+gaps whose kind is not named. If no gap of a named kind is due, the pass asks
+GitHub to send nothing, also no probe.
+
+`--only-guids FILE` is a further limit, with one GUID per line. A delivery is
+then sent only if its GUID is in the file and its kind is named. The command ends
+with 2 if the file is missing or empty, has more GUIDs than `--max-sends`, or has
+a blank, repeated or invalid line. `not_chosen` on standard output gives the state
+of each GUID in the file that the pass did not choose:
+
+| state | meaning |
+|---|---|
+| a result from the table above, or `stored`, `delivered`, `ignored` | not an open gap |
+| `waiting` | the newest attempt or request is less than 15 minutes old |
+| `other_kind` | an open gap, but its kind is not in `--events` |
+| `answered` | an open gap with a status from 300 to 499 |
+| `no_original` | an open gap whose original delivery is not in GitHub's list |
+| `repository_not_read` | an open gap in a repository that this pass could not read |
+| `not_found` | no failed attempt was found: a wrong GUID, already delivered, or too old |
+
+If the pass stopped early, or the spool could not be asked, nothing is chosen,
+and `gap` or `sent` can appear here too. `reasons` says why.
+
+## Dry run
+
+`--mode plan` takes the same options as `send`, reads and chooses in the same way,
+and reads the same gates. It has no code path that can send.
+
+```bash
+python3 scripts/github_redelivery.py run --mode plan \
+  --events push,pull_request --max-sends 18 --only-guids ./guids \
+  --url https://receiver.example/hook --repos ./repositories \
+  --state ./redelivery-state \
+  --prometheus http://prometheus.example:9090 --max-pending 8000 \
+  --report-file ./redelivery-report.json \
+  --lookup-command ssh receiver.example \
+  python3 /path/to/scripts/github_redelivery.py lookup --spool /path/to/spool.sqlite
+```
+
+`would_send` on standard output is the list of GUIDs in the order in which `send`
+would ask for them; the first one is the probe. The list is printed also when a
+gate is closed. `reasons` then names the first closed gate, and the exit code is
+the one that `send` would give for it. If the list is empty, the gates are not
+read.
+
+A plan uses no try, starts no wait after a silence, and leaves the state and the
+metrics file as they are. It does write the report file. In a new state directory
+it creates only an empty state.
+
+To send exactly this list, run the same command with `--mode send` soon after. A
+later pass can choose differently: a delivery can arrive, become old enough, or
+expire. With `--only-guids`, nothing outside the file can be added.
+
 ## Switch on
 
-Change the mode to `send`. `--prometheus` and `--max-pending` are then required.
-Choose `--max-pending` below the receiver's own limit.
+Change the mode to `send`, with the options from "Choose what may be sent".
 
 Before its first request, a pass reads the gates. It sends only if all are open:
 
@@ -134,8 +204,8 @@ scraped late. The first look after the request can still show such a scrape too,
 so its rise does not count. Without a counter just before the request, the probe
 is not sent either. The clocks of the two hosts are not compared for this.
 
-A pass makes at most 25 requests (`--max-sends`), the probe included, 12 seconds
-apart. A GUID gets at most one request in a pass and at most two over all
+A pass makes at most `--max-sends` requests, the probe included, 12 seconds
+apart. 25 is a good number for an hourly job. A GUID gets at most one request in a pass and at most two over all
 passes; the second one comes only in a later pass, after the spool and GitHub's
 list were read again. The probe is the delivery with the fewest tries of all
 that are due. For the rest, closed pull requests go first, then all others,
@@ -171,7 +241,8 @@ address, and the hook's **Recent Deliveries** page.
 Known limits:
 
 - An outage that begins after the probe arrived is not seen in that pass. The
-  rest of its requests, at most 24 in about 5 minutes, can each lose one try.
+  rest of its requests, at most 24 in about 5 minutes with `--max-sends 25`, can
+  each lose one try.
 - A delivery that is the probe in two outages has used both tries. The next
   probe is therefore the delivery with the fewest tries.
 - In a quiet time, when GitHub has nothing to send for 10 minutes, the gate is
@@ -225,6 +296,7 @@ accepted delivery as a sending pass read it. It is missing when the pass did not
 read it: in report mode, when nothing was due, or when an earlier gate closed.
 
 In report mode nothing closes a gap, so the first rule fires for each real loss.
+In send mode it also fires for a gap that `--events` or `--only-guids` leaves out.
 Add `and on (instance) camayoc_github_redelivery_mode{mode="send"} == 1` to it to
 wait until sending is on.
 
@@ -238,7 +310,8 @@ pass sees the result and closes the GUID. Do not edit the state file.
 `expired`: GitHub cannot send the event any more. Read the current state of the
 object from GitHub instead, for example with the `poll` command of
 `scripts/github_ingress.py`. Then find out why the passes did not send it in
-time: closed gates, a stopped job, or more than 25 losses each hour.
+time: closed gates, a stopped job, a kind that `--events` does not name, or more
+losses each hour than `--max-sends`.
 
 Both counts fall again when the deliveries are 7 days old and are forgotten.
 
