@@ -124,3 +124,36 @@ numeric position into a new history. For burn-down, enroll a separate
 window using a committed transaction from that owner. The opening query
 pins the store, epoch and local transaction together. Previous journals
 remain bound to their original histories.
+
+## Eligibility counts (off by default)
+
+`--eligibility-state DIR` counts how much new or changed work-item text an
+advisory check could be asked about. It makes no model call and no request,
+adds no label and refuses nothing. Without the flag nothing is loaded or
+written. Activation needs separate approval.
+
+Counting runs after a delivery's acknowledgement has committed, on both the
+normal path and the stored readback after a lost response. An error in it
+cannot change the acknowledgement, the receipt or the exit status. Moves,
+archive drops and the backfill are not counted.
+
+`counters.json` holds totals since the directory was created:
+
+| Counter | Meaning |
+| --- | --- |
+| `created` | first sighting, at version 1 |
+| `text_changed` | known item, title or body not seen before |
+| `baseline` | first sighting above version 1; may be an old item, so not classed |
+| `unchanged` | replay, status-only edit, or text already counted for this item |
+| `eligible`, `oversized`, `blank` | class of each `created` or `text_changed` text; the check accepts at most 2048 bytes of serialized title and body |
+| `over_limit` | the item's digest file was full; nothing was written |
+| `hook_error` | counting failed; the error type alone goes to stderr |
+
+Text is compared by a SHA-256 digest after NFC, LF and trailing-space
+normalization. Each item has one file, named by a digest of its ID. Every file
+is mode 0600 and at most 2048 bytes; a larger state is never truncated or
+written. No title, body or item ID is stored.
+
+Limits: a create that is edited before its first delivery is a `baseline`; an
+interruption between the two file writes loses one count; one small file per
+observed item remains until the directory is removed.
