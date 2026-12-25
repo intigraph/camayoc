@@ -6,6 +6,8 @@
 
 import sys
 import hashlib
+import inspect
+import itertools
 import tarfile
 import importlib.util
 import json
@@ -18,6 +20,10 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parent
+# Suffixes of the three release assets, and every nonempty incomplete subset.
+ASSETS = ("", ".sha256", ".provenance.json")
+PARTIAL_SETS = [subset for size in (1, 2) for subset in itertools.combinations(ASSETS, size)]
+assert len(PARTIAL_SETS) == 6
 
 
 def load(name, path):
@@ -387,6 +393,103 @@ class Publication(unittest.TestCase):
         self.assertTrue(all(args[args.index("--repo") + 1] == "intigraph/camayoc" for args in calls))
         self.assertEqual(len(calls), 2)
         self.assertEqual(pauses, [30])
+
+    def replay(self, script, attempts=None):
+        """Drive wait() with one scripted read per attempt; no process or network.
+
+        A step is the set of suffixes the read delivers, a nonzero exit code, or
+        an exception to raise. Returns the result or error, reads and pauses.
+        """
+        sources = {suffix: self.archive.with_name(self.archive.name + suffix) for suffix in ASSETS}
+        folders, pauses = [], []
+
+        def run(args, **kwargs):
+            folder = Path(args[args.index("--dir") + 1])
+            self.assertEqual(list(folder.iterdir()), [], "each read must start from an empty folder")
+            self.assertEqual([args[i + 1] for i, arg in enumerate(args) if arg == "--pattern"],
+                             [source.name for source in sources.values()])
+            step = script[len(folders)]
+            folders.append(folder)
+            if isinstance(step, Exception):
+                raise step
+            if isinstance(step, int):
+                return SimpleNamespace(returncode=step)
+            for suffix in step:
+                (folder / sources[suffix].name).write_bytes(sources[suffix].read_bytes())
+            return SimpleNamespace(returncode=0)
+
+        try:
+            outcome = verifier.wait("v1.2.3", self.revision, attempts=attempts or len(script),
+                                    pause=pauses.append, run=run)
+        except ValueError as error:
+            outcome = error
+        return outcome, len(folders), pauses
+
+    def test_each_partial_set_then_complete_verifies(self):
+        self.prepare()
+        for partial in PARTIAL_SETS:
+            with self.subTest(partial=partial):
+                outcome, reads, pauses = self.replay([partial, ASSETS], attempts=5)
+                self.assertNotIsInstance(outcome, Exception, outcome)
+                self.assertEqual(outcome["source_revision"], self.revision)
+                self.assertEqual((reads, pauses), (2, [30]))
+
+    def test_each_partial_set_that_never_completes_refuses_within_bound(self):
+        self.prepare()
+        for partial in PARTIAL_SETS:
+            with self.subTest(partial=partial):
+                outcome, reads, pauses = self.replay([partial] * 3)
+                self.assertIsInstance(outcome, ValueError)
+                self.assertIn("unverified after bounded", str(outcome))
+                absent = [self.archive.name + suffix for suffix in ASSETS if suffix not in partial]
+                self.assertTrue(str(outcome).endswith("absent: " + ", ".join(absent)), outcome)
+                self.assertEqual((reads, pauses), (3, [30, 30]))
+
+    def test_mixed_attempts_reach_a_complete_set(self):
+        self.prepare()
+        mixed = [1, *PARTIAL_SETS, subprocess.TimeoutExpired("gh", 45), ("",), 1]
+        outcome, reads, pauses = self.replay([*mixed, ASSETS], attempts=80)
+        self.assertNotIsInstance(outcome, Exception, outcome)
+        self.assertEqual(outcome["source_revision"], self.revision)
+        self.assertEqual((reads, pauses), (len(mixed) + 1, [30] * len(mixed)))
+
+    def test_mixed_attempts_never_combine_partial_reads(self):
+        # The union of these reads is complete, but no single read is.
+        self.prepare()
+        outcome, reads, _ = self.replay([("",), (".sha256",), 1, (".provenance.json",),
+                                         subprocess.TimeoutExpired("gh", 45), ("", ".sha256")])
+        self.assertIsInstance(outcome, ValueError)
+        self.assertIn("unverified after bounded", str(outcome))
+        self.assertEqual(reads, 6)
+
+    def test_default_deadline_is_unchanged_for_partial_sets(self):
+        self.prepare()
+        outcome, reads, pauses = self.replay([("",)] * 81, attempts=80)
+        self.assertIsInstance(outcome, ValueError)
+        self.assertEqual((reads, pauses), (80, [30] * 79))
+        self.assertEqual(inspect.signature(verifier.wait).parameters["attempts"].default, 80)
+
+    def test_complete_but_invalid_set_refuses_without_retry(self):
+        self.prepare()
+        good = self.proof_path.read_text()
+        for field, value, message in (
+            ("archive_sha256", "f" * 64, "provenance mismatch"),
+            ("source_revision", "f" * 40, "provenance mismatch"),
+            ("member_sha256", {}, "member digest"),
+        ):
+            self.proof_path.write_text(json.dumps({**self.proof, field: value}))
+            with self.subTest(field=field):
+                outcome, reads, pauses = self.replay([ASSETS, ASSETS])
+                self.assertIsInstance(outcome, ValueError)
+                self.assertIn(message, str(outcome))
+                self.assertEqual((reads, pauses), (1, []))
+        self.proof_path.write_text(good)
+        self.archive.with_name(self.archive.name + ".sha256").write_text("wrong")
+        # Integrity is judged on the first complete read, also after a partial one.
+        outcome, reads, _ = self.replay([(".sha256",), ASSETS, ASSETS])
+        self.assertIsInstance(outcome, ValueError)
+        self.assertIn("checksum mismatch", str(outcome))
+        self.assertEqual(reads, 2)
 
 
 def load_tests(loader, tests, pattern):
