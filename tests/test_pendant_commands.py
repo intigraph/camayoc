@@ -328,6 +328,17 @@ class OnBothSurfaces(Runs):
                 self.assertEqual(3, code)
                 self.assertTrue(text.startswith('UNKNOWN: gone.find has no reliable result: '), text)
 
+    def test_a_malformed_answer_takes_nothing_else_down(self):
+        self.put('broken', people('broken'))
+        own = {t['name'] for t in json.loads(mcp.TOOLS.read_text())['tools']}
+        with mock.patch.object(quipu.Client, 'query', return_value=[{'unexpected': 1}]):
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                listed = mcp.handle({'id': 1, 'method': 'tools/list'})['result']['tools']
+            self.assertLessEqual(own, {t['name'] for t in listed})
+            self.assertIn('is UNKNOWN: unexpected KeyError', err.getvalue())
+            self.assertIn('UNKNOWN: unexpected KeyError', self.tool('broken_find', {'name': 'x'})[1])
+            self.assertEqual(3, self.cy('broken', 'find', '--name', 'x')[0])
+
     def test_a_write_whose_answer_is_lost_is_unknown(self):
         self.put('lost', people('lost'))
         with mock.patch.object(quipu.Client, 'knot', side_effect=quipu.TimedOut('no answer in time')):

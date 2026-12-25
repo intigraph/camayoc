@@ -328,14 +328,20 @@ def _perform(client, record, arguments) -> memory.Outcome:
     return _read(client, record, terms, limit)
 
 
+def _why(exc) -> str:
+    """An error as one safe line. A surprise is named by its type only: its text could be anything."""
+    known = isinstance(exc, (Refused, Invalid, quipu.QuipuError, routing.RoutingError))
+    return visible(exc) if known else f'unexpected {type(exc).__name__}'
+
+
 def _outcome(name, action) -> memory.Outcome:
     """Run `action`. What the store did not answer is UNKNOWN, never empty."""
     try:
         return action()
     except (Refused, Invalid, routing.RoutingError) as exc:
         return memory.Outcome(2, [f'REFUSED: {exc}'])
-    except quipu.QuipuError as exc:
-        return memory.Outcome(3, [f'UNKNOWN: {visible(name)} has no reliable result: {visible(exc)}'])
+    except Exception as exc:  # noqa: BLE001 - one bad answer must not take the MCP server down
+        return memory.Outcome(3, [f'UNKNOWN: {visible(name)} has no reliable result: {_why(exc)}'])
 
 
 # The MCP surface
@@ -403,8 +409,8 @@ def tools() -> list[dict]:
                     bad[name] = str(exc)
             for name, why in sorted(bad.items()):
                 print(f'camayoc: no tool for {visible(name)}: {visible(why)}', file=sys.stderr)
-    except (Refused, quipu.QuipuError) as exc:
-        print(f'camayoc: which pendant commands are approved is UNKNOWN: {visible(exc)}', file=sys.stderr)
+    except Exception as exc:  # noqa: BLE001 - the other tools must stay on offer
+        print(f'camayoc: which pendant commands are approved is UNKNOWN: {_why(exc)}', file=sys.stderr)
     return out
 
 
@@ -418,8 +424,8 @@ def call_tool(tool, arguments) -> memory.Outcome | None:
     try:
         if name not in declared(client).get(match[1], ()):
             return None
-    except quipu.QuipuError as exc:
-        return memory.Outcome(3, [f'unknown tool {tool}; whether a pendant has it is UNKNOWN: {visible(exc)}'])
+    except Exception as exc:  # noqa: BLE001
+        return memory.Outcome(3, [f'unknown tool {tool}; whether a pendant has it is UNKNOWN: {_why(exc)}'])
 
     def run():
         _unlocked()
@@ -479,9 +485,9 @@ def main(argv, taken) -> int | None:
     try:
         if group not in declared(client):
             return None
-    except quipu.QuipuError as exc:
+    except Exception as exc:  # noqa: BLE001
         print(f'UNKNOWN: cy has no command {group} of its own, and whether the store has one is not known: '
-              f'{visible(exc)}', file=sys.stderr)
+              f'{_why(exc)}', file=sys.stderr)
         return 3
     verb = argv[1] if len(argv) > 1 and not argv[1].startswith('-') else None
 
