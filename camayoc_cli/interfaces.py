@@ -95,8 +95,10 @@ def catalog():
     """Packaged declarations plus any configured host-local ones: (domains, tools, sources)."""
     domains, tools = read(DATA)
     sources = dict.fromkeys(domains, DATA)
-    base = {t['name'] for t in json.loads((DATA / 'mcp-tools.json').read_text())['tools']}
-    for folder in declarations_dirs():
+    folders = declarations_dirs()
+    if folders:
+        base = {t['name'] for t in json.loads((DATA / 'mcp-tools.json').read_text())['tools']}
+    for folder in folders:
         local, local_tools = read(folder)
         # A command name starts with its domain, so a repeated domain is a
         # repeated command; refuse it naming both folders rather than shadow it.
