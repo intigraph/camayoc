@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+import uuid
 from unittest.mock import patch
 
 from scripts import interface_tools
@@ -20,6 +21,7 @@ Q = Namespace(external_cli.Q)
 B = Namespace('urn:local:brief#')
 C = Namespace('https://w3id.org/intigraph/camayoc/core/ns#')
 CALLER = ('rikuy-release-pin', 'resolved-0f3c:intigraph/rikuy#7')
+ATTEMPTS = ('3f2b8c1e-5d47-4a90-8e6b-0c9d1f2a3b4c', '9a0b1c2d-3e4f-4051-a263-7485960718f9')
 
 
 class BriefTests(unittest.TestCase):
@@ -307,3 +309,127 @@ class BriefTests(unittest.TestCase):
             graph = self.graph()
             graph.remove((None, predicate, None))
             self.assertFalse(validate(graph, shacl_graph=self.shapes())[0])
+
+    def attempts(self, graph):
+        """(receipt, outcome, no-op, reaction, event, attempt) for every receipt of the command."""
+        rows = []
+        for call in graph.subjects(Q.callsCommand, URIRef('urn:camayoc:command:brief.rikuy-pin')):
+            rec = graph.value(predicate=Q.receiptFor, object=call)
+            rows.append((str(rec), *(None if v is None else str(v) for v in (
+                graph.value(rec, Q.callOutcome), graph.value(rec, B.noOp), graph.value(rec, C.callerReaction),
+                graph.value(rec, Q.eventId), graph.value(rec, C.callerAttempt)))))
+        return rows
+
+    def attempt_flags(self, attempt):
+        return ('--caller-reaction', CALLER[0], '--caller-event', CALLER[1], '--caller-attempt', attempt)
+
+    def test_attempt_is_recorded_on_asserted_noop_and_rejected_receipts(self):
+        ids = [str(uuid.uuid4()) for _ in range(5)]
+        self.assertEqual(0, self.cy(*self.attempt_flags(ids[0]), 'rikuy-pin', self.args['tag'])[0])
+        self.assertEqual(0, self.cy(*self.attempt_flags(ids[1]), 'rikuy-pin', self.args['tag'])[0])
+        self.assertEqual(2, self.cy(*self.attempt_flags(ids[2]), 'rikuy-pin', 'bad-tag')[0])
+        self.configure('not JSON')
+        self.assertEqual(2, self.cy(*self.attempt_flags(ids[3]), 'rikuy-pin', 'rikuy-v2.0.0')[0])
+        self.config.unlink()
+        self.assertEqual(2, self.cy(*self.attempt_flags(ids[4]), 'rikuy-pin', self.args['tag'])[0])
+        rows = {row[5]: row[1:5] for row in self.attempts(self.graph())}
+        self.assertEqual({ids[0]: ('asserted', 'false', *CALLER), ids[1]: ('asserted', 'true', *CALLER),
+                          **{i: ('rejected', None, *CALLER) for i in ids[2:]}}, rows)
+
+    def test_retries_of_one_event_keep_separate_receipts(self):
+        # A refused attempt and its repeat share the pair; only the attempt tells them apart.
+        self.assertEqual(2, interfaces.call('brief.rikuy-pin', {}, (*CALLER, ATTEMPTS[0])).code)
+        self.assertEqual(0, interfaces.call('brief.rikuy-pin', self.args, (*CALLER, ATTEMPTS[1])).code)
+        rows = self.attempts(self.graph())
+        self.assertEqual([('rejected', ATTEMPTS[0]), ('asserted', ATTEMPTS[1])],
+                         sorted(((r[1], r[5]) for r in rows), reverse=True))
+        self.assertEqual(2, len({r[0] for r in rows}))
+        # The attempt is never the receipt identity.
+        self.assertFalse({r[0] for r in rows} & {'urn:uuid:' + a for a in ATTEMPTS})
+
+    def test_attempt_gives_no_idempotency_or_reuse_authority(self):
+        # Same attempt value, different arguments: both run, each with its own receipt.
+        for tag in ('rikuy-v1.2.3', 'rikuy-v1.2.4'):
+            self.assertEqual(0, interfaces.call('brief.rikuy-pin', {'tag': tag}, (*CALLER, ATTEMPTS[0])).code)
+        self.assertEqual(2, len(self.counter.read_text().split()))
+        self.assertEqual(2, len({r[0] for r in self.attempts(self.graph())}))
+
+    def test_attempt_changes_nothing_but_the_receipt(self):
+        seen, observed, outputs, receipts = [], [], [], []
+        real = external_cli.subprocess.run
+
+        def run(vector, **kwargs):
+            seen.append((vector, kwargs['env']))
+            return real(vector, **kwargs)
+
+        with patch.object(external_cli.subprocess, 'run', side_effect=run), \
+                patch('camayoc_cli.grant.observe', side_effect=lambda *a: observed.append(a) or a[1]):
+            for caller in (CALLER, (*CALLER, ATTEMPTS[0])):
+                self.receipts.unlink(missing_ok=True)
+                outcome = interfaces.call('brief.rikuy-pin', self.args, caller)
+                outputs.append((outcome.code, outcome.lines, outcome.data))
+                self.assertEqual(0o600, self.receipts.stat().st_mode & 0o777)
+                receipts.append(sorted((str(p), str(o)) for _, p, o in Graph().parse(self.receipts, format='nt')
+                                       if p not in (Q.receiptFor, Q.assertedAt, Q.receivedAt)))
+        self.assertEqual(outputs[0], outputs[1])
+        self.assertEqual(seen[0], seen[1])
+        self.assertEqual([('brief.rikuy-pin', self.args)] * 2, observed)
+        self.assertEqual(receipts[1], sorted(receipts[0] + [(str(C.callerAttempt), ATTEMPTS[0])]))
+
+    def test_invalid_or_incomplete_attempt_never_runs_or_is_stored(self):
+        good = ATTEMPTS[0]
+        bad = [(*CALLER, value) for value in (
+            None, '', good.upper(), good.replace('-', ''), '{' + good + '}', 'urn:uuid:' + good, good + '\n', ' ' + good,
+            good[:-1], good + '0', good[:14] + '1' + good[15:], good[:19] + 'c' + good[20:], good[:-1] + '\u0661',
+            '00000000-0000-0000-0000-000000000000', uuid.UUID(good), 4, [good])]
+        bad += [(None, None, good), (CALLER[0], None, good), (None, CALLER[1], good), ('', CALLER[1], good),
+                (CALLER[0], 'a b', good), (*CALLER, good, good), {'attempt': good}]
+        with patch.object(external_cli.subprocess, 'run') as run:
+            for caller in bad:
+                with self.subTest(caller=caller):
+                    self.receipts.unlink(missing_ok=True)
+                    self.lookup.reset_mock()
+                    result = interfaces.call('brief.rikuy-pin', self.args, caller)
+                    self.assertEqual((2, ['REFUSED: invalid caller context']), (result.code, result.lines))
+                    self.lookup.assert_not_called()
+                    graph = Graph().parse(self.receipts, format='nt')
+                    self.assertEqual([('rejected', None, None, None, None)], [r[1:] for r in self.attempts(graph)])
+                    self.assertEqual([Literal('validation')], list(graph.objects(None, Q.callRejectionReason)))
+                    self.assertNotIn(good, self.receipts.read_text())
+            pair = ('--caller-reaction', CALLER[0], '--caller-event', CALLER[1])
+            for flags in (('--caller-attempt', good), (*pair[:2], '--caller-attempt', good),
+                          (*pair[2:], '--caller-attempt', good), (*pair, '--caller-attempt='),
+                          (*pair, '--caller-attempt', good.upper())):
+                with self.subTest(flags=flags):
+                    code, _, err = self.cy(*flags, 'rikuy-pin', self.args['tag'])
+                    self.assertEqual((2, 'REFUSED: invalid caller context\n'), (code, err))
+            run.assert_not_called()
+        self.assertFalse(self.counter.exists())
+        self.graph()
+
+    def test_interface_help_advertises_the_attempt_option(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as stop:
+            cli.main(['brief', '--help'])
+        self.assertEqual(0, stop.exception.code)
+        self.assertIn('--caller-attempt', out.getvalue())
+
+    def test_shape_accepts_an_attempt_only_with_a_complete_pair(self):
+        interfaces.call('brief.rikuy-pin', self.args, (*CALLER, ATTEMPTS[0]))
+        rec = next(self.graph().subjects(C.callerAttempt, None))
+        term = C.callerAttempt
+
+        def broken(change):
+            graph = self.graph()
+            change(graph)
+            return validate(graph, shacl_graph=self.shapes())[0]
+
+        self.assertTrue(broken(lambda g: None))
+        self.assertTrue(broken(lambda g: g.remove((rec, term, None))))
+        for predicate in (C.callerReaction, Q.eventId):
+            self.assertFalse(broken(lambda g: g.remove((rec, predicate, None))))
+        self.assertFalse(broken(lambda g: [g.remove((rec, p, None)) for p in (C.callerReaction, Q.eventId)]))
+        self.assertFalse(broken(lambda g: g.add((rec, term, Literal(ATTEMPTS[1])))))
+        for value in (ATTEMPTS[0].upper(), 'x', ATTEMPTS[0][:14] + '1' + ATTEMPTS[0][15:]):
+            self.assertFalse(broken(lambda g: g.set((rec, term, Literal(value)))))
+        self.assertFalse(broken(lambda g: g.set((rec, term, URIRef('urn:uuid:' + ATTEMPTS[0])))))
