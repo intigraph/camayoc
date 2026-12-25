@@ -149,5 +149,56 @@ class GitHubQueries(unittest.TestCase):
                                  for row in expected]
                     self.assertEqual(alternate, rows)
 
+    def test_thread_kind_branches_match_the_open_type_pattern(self):
+        manifest = json.loads((ROOT / "queries/camayoc_github_participating_threads.json").read_text())
+        kinds = ("GitHubPullRequest", "GitHubIssue", "GitHubDiscussion")
+        branches = " UNION ".join(
+            f"{{ GRAPH <{{githubGraph}}> {{ ?thread a aegis:{kind} . }} BIND(aegis:{kind} AS ?kind) }}"
+            for kind in kinds)
+        self.assertEqual(1, manifest["template"].count(branches))
+        self.assertNotIn("?thread a ?kind", manifest["template"])
+        before = manifest["name"] + "_before"
+        texts = {
+            manifest["name"]: manifest["template"],
+            before: manifest["template"].replace(branches, "GRAPH <{githubGraph}> { ?thread a ?kind . }"),
+        }
+        # One thread of each type, reached through a comment; the pull request
+        # and the issue also have activity of their own.
+        data = f"""
+<urn:pr> a a:GitHubPullRequest . <urn:issue> a a:GitHubIssue . <urn:talk> a a:GitHubDiscussion .
+<urn:c1> a a:GitHubComment ; a:onGitHubThread <urn:pr> .
+<urn:c2> a a:GitHubComment ; a:onGitHubThread <urn:issue> .
+<urn:c3> a a:GitHubComment ; a:onGitHubThread <urn:talk> .
+<urn:a1> a a:GitHubActivity ; a:aboutGitHubEntity <urn:pr> ; a:githubActorLogin "Alice" ; a:occurredAt "{EARLY}" .
+<urn:a2> a a:GitHubActivity ; a:aboutGitHubEntity <urn:c1> ; a:githubMentions "alice" ;
+ a:occurredAt "2026-01-04T00:00:00Z" .
+<urn:a3> a a:GitHubActivity ; a:aboutGitHubEntity <urn:issue> ; a:githubActorLogin "alice" ;
+ a:occurredAt "2026-01-03T00:00:00Z" .
+<urn:a4> a a:GitHubActivity ; a:aboutGitHubEntity <urn:c2> ; a:githubMentions "alice" ; a:occurredAt "{EARLY}" .
+<urn:a5> a a:GitHubActivity ; a:aboutGitHubEntity <urn:c3> ; a:githubActorLogin "alice" ; a:occurredAt "{LATE}" .
+<urn:a6> a a:GitHubActivity ; a:aboutGitHubEntity <urn:talk> ; a:githubActorLogin "bob" ; a:occurredAt "{LATE}" .
+"""
+        expected = [dict(thread="urn:pr", kind=A + "GitHubPullRequest", last="2026-01-04T00:00:00Z"),
+                    dict(thread="urn:issue", kind=A + "GitHubIssue", last="2026-01-03T00:00:00Z"),
+                    dict(thread="urn:talk", kind=A + "GitHubDiscussion", last=LATE)]
+        with lab(base_ns=A, server=SERVER) as post:
+            for name, template in texts.items():
+                self.assertEqual(200, post("/queries", dict(manifest, name=name, template=template))[0])
+
+            def ask(name):
+                status, result = post("/ask", {"name": name, "params": {"login": "alice"}})
+                self.assertEqual(200, status, result)
+                self.assertFalse(result["truncated"])
+                return result["rows"]
+
+            insert(post, GRAPH, data)
+            for name in texts:
+                with self.subTest(query=name):
+                    self.assertEqual(expected, ask(name))
+            # The intended difference: a type outside the list no longer gives a row.
+            insert(post, GRAPH, "<urn:talk> a <urn:ExtraType> .", create=False)
+            self.assertEqual(expected, ask(manifest["name"]))
+            self.assertCountEqual(expected + [dict(expected[2], kind="urn:ExtraType")], ask(before))
+
 
 GitHubQueries = _guard(GitHubQueries, SERVER, "QUIPU_GITHUB_SERVER_BIN", "quipu-server")
