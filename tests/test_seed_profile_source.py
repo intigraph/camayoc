@@ -1,13 +1,18 @@
 """External Seeds data is pinned, bounded and resolved before any installer write."""
+import email.message
 import hashlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import subprocess
 import tempfile
 import sys
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
+import urllib.error
+
+import seeds_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('seed_profile', ROOT/'scripts/seed_profile.py')
@@ -108,6 +113,79 @@ class Source(unittest.TestCase):
                                                 'QUIPU_SERVER': 'invalid://example.org'})
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('checksum mismatch', result.stderr)
+
+    def download(self, *outcomes):
+        """Resolve both profiles; `outcomes` precede the correct responses."""
+        queue = [urllib.error.HTTPError('https://example.org', o[0], o[1],
+                                        email.message.Message(), io.BytesIO())
+                 if isinstance(o, tuple) else o for o in outcomes]
+
+        def respond(url, timeout):
+            outcome = queue.pop(0) if queue else (self.root/url.split(self.pin+'/')[1]).read_bytes()
+            if isinstance(outcome, Exception):
+                raise outcome
+            return io.BytesIO(outcome)
+
+        self.request = Mock(side_effect=respond)
+        self.sleep = Mock()
+        with (patch.object(m.urllib.request, 'urlopen', self.request),
+              # Only the resolver's binding: subprocess polls with time.sleep.
+              patch.object(m, 'time', Mock(sleep=self.sleep))):
+            return m.profiles()
+
+    def test_transient_download_status_recovers_after_a_pause(self):
+        expected = [('seeds.shapes', (self.root/self.full).read_text())]
+        for status in ((429, 'Too Many Requests'), (500, 'error'), (503, 'max_conn'), (599, 'edge')):
+            for failures in (1, 2):
+                with self.subTest(status=status, failures=failures):
+                    self.assertEqual(self.download(*[status]*failures), expected)
+                    self.assertEqual(self.request.call_count, failures + 2)
+                    self.assertEqual(self.sleep.call_args_list,
+                                     [call(s) for s in m.RETRY_PAUSES[:failures]])
+        self.assertTrue(all(pause > 0 for pause in m.RETRY_PAUSES))
+
+    def test_third_transient_status_is_a_clear_final_error(self):
+        with self.assertRaisesRegex(
+                OSError, 'download failed after 3 attempts: HTTP 503 max_conn: https://') as caught:
+            self.download((429, 'slow'), (500, 'error'), (503, 'max_conn'))
+        self.assertIn(self.full, str(caught.exception))
+        self.assertEqual(self.request.call_count, 3)
+        self.assertEqual(self.sleep.call_count, 2)
+
+    def test_permanent_errors_are_raised_unchanged_without_a_retry(self):
+        for error in ((400, 'Bad Request'), (403, 'Forbidden'), (404, 'Not Found'), (428, 'Precondition'),
+                      urllib.error.URLError('no route'), TimeoutError('slow')):
+            kind = urllib.error.HTTPError if isinstance(error, tuple) else type(error)
+            with self.subTest(error=error), self.assertRaises(kind) as caught:
+                self.download(error)
+            self.assertIs(type(caught.exception), kind)
+            if isinstance(error, tuple):
+                self.assertEqual(caught.exception.code, error[0])
+            self.assertEqual(self.request.call_count, 1)
+            self.sleep.assert_not_called()
+
+    def test_wrong_bytes_are_refused_without_another_download(self):
+        for before in ((), ((503, 'max_conn'),)):
+            with self.subTest(before=before), self.assertRaisesRegex(ValueError, 'checksum mismatch'):
+                self.download(*before, b'changed')
+            self.assertEqual(self.request.call_count, len(before) + 1)
+            self.assertEqual(self.sleep.call_count, len(before))
+
+    def test_shared_fixture_follows_the_pin_and_uses_no_network(self):
+        source = json.loads((seeds_fixture.FIXTURE/'source.json').read_text())
+        contract = json.loads(seeds_fixture.CONTRACT.read_text())
+        self.assertEqual({k: source[k] for k in ('repository', 'commit')},
+                         {k: contract[k] for k in ('repository', 'commit')},
+                         'refresh tests/fixtures/seeds-profile for the new pin')
+        self.assertIn(source['path'], m.PROFILE_PATHS.values())
+        run = subprocess.check_output
+        with (patch('socket.socket', side_effect=AssertionError('network used')),
+              patch.object(subprocess, 'check_output', side_effect=run) as commands):
+            rows = seeds_fixture.profiles()
+        self.assertEqual(rows, [('seeds.shapes', (seeds_fixture.FIXTURE/'seeds.shapes.ttl').read_text())])
+        fetches = [c.args[0] for c in commands.call_args_list if 'fetch' in c.args[0]]
+        self.assertEqual(len(fetches), 1)
+        self.assertTrue(Path(fetches[0][-2]).is_absolute(), fetches)
 
 
 if __name__ == '__main__': unittest.main()
