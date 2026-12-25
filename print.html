@@ -1009,6 +1009,24 @@ stored queries that answer them live in
 that counts query files, not covered questions. Re-run the coverage command
 and count the 66 <code>queries/*.json</code> plus one <code>queries/*.rq</code> file to refresh
 these figures.</p>
+<h2 id="approving-the-commands-in-a-store"><a class="header" href="#approving-the-commands-in-a-store">Approving the commands in a store</a></h2>
+<p>A pendant can carry commands as facts. Importing and promoting it does not make
+them runnable. <code>cy commands approve</code> is the step that approves them.</p>
+<div class="table-wrapper"><table><thead><tr><th>command</th><th>what it does</th></tr></thead><tbody>
+<tr><td><code>cy commands approve &lt;name&gt;</code></td><td>show each new or changed command with READS or WRITES, its query or record, its inputs, its source and the recipe it replaces, and ask once</td></tr>
+<tr><td><code>cy commands list</code></td><td>every command in the store, with who approved it, or that it is not approved; also what it skips, and malformed approvals</td></tr>
+<tr><td><code>cy commands revoke &lt;name&gt;</code></td><td>withdraw the approval of every command under a name</td></tr>
+</tbody></table>
+</div>
+<p>The approval is a fact in the store, so it applies to everyone who uses that
+store. A changed command cannot run until it is approved again, also when it goes
+back to an earlier recipe. Without a terminal, <code>approve</code> prints the
+preview and a digest, and <code>--accept &lt;digest&gt;</code> approves exactly what was shown.
+That records consent; it does not stop an agent that can write to the store.</p>
+<p>The store needs Quipu 0.19.11 or newer with its governance shapes and the recipe
+shapes. This version records approvals only; running the commands is not
+implemented yet. The <a href="design/pendant-commands.html">design</a> says how a pendant
+carries a command and what comes next.</p>
 <div style="break-before: page; page-break-before: always;"></div><h1 id="governance-resources"><a class="header" href="#governance-resources">Governance resources</a></h1>
 <p>Camayoc provides an explicit offline stage for the governance catalogue and
 combined SHACL profile. It writes a new owned scratch database only after native
@@ -5902,6 +5920,113 @@ argv = ["/path/to/pin-release", "{tag}"]
 <li><a href="https://aws.amazon.com/blogs/opensource/how-open-source-projects-are-using-kani-to-write-better-software-in-rust">How open source projects are using Kani</a>; <a href="https://rustfoundation.org/?p=120341">Rust standard library verification contest</a></li>
 </ul>
 <p>Written in one session from repository docs on the Mac. The local Chaski checkout may be behind its main branch. Verification figures come from abstracts and search summaries, not full papers. No code, configuration or paper was changed by this note.</p>
+<div style="break-before: page; page-break-before: always;"></div><h1 id="design-pendant-commands"><a class="header" href="#design-pendant-commands">Design: pendant commands</a></h1>
+<p><strong>Status: accepted (2026-12-25), partly built.</strong> The State column under
+<a href="design/pendant-commands.html#build-order">Build order</a> says which parts exist. Approval is built;
+execution is not.</p>
+<p>A pendant can carry commands. Two steps in Quipu admit them to a store as facts,
+and one step in <code>cy</code> approves them. An approved command becomes a <code>cy</code>
+subcommand and an MCP tool of the same name, with no hand-written code. Pulling
+a pendant is never enough.</p>
+<h2 id="a-command-is-facts"><a class="header" href="#a-command-is-facts">A command is facts</a></h2>
+<p>There is no command file format. A command uses the terms that
+<a href="design/interfaces-v0.html">interfaces</a> already generate, so the existing SHACL shapes
+decide whether it is valid.</p>
+<div class="table-wrapper"><table><thead><tr><th>Need</th><th>Term</th></tr></thead><tbody>
+<tr><td>The command</td><td><code>q:Command</code> with <code>commandName</code> (<code>people.find</code>), <code>reach</code>, <code>runsVia "quipu"</code>, <code>competencyQuestion</code> and, for a write, <code>governedAt</code></td></tr>
+<tr><td>Help text</td><td><code>rdfs:comment</code></td></tr>
+<tr><td>Inputs</td><td><code>q:parameterShape</code>, a SHACL node shape: <code>sh:name</code>, <code>sh:datatype</code> or <code>sh:nodeKind</code>, <code>sh:minCount</code>, <code>sh:description</code></td></tr>
+<tr><td>What a read runs</td><td><code>q:Recipe</code>, <code>bodyKind "sparql"</code>, body <code>{"query": "SELECT ..."}</code>, with inputs as <code>$name</code></td></tr>
+<tr><td>What a write records</td><td>The same, body <code>{"record": "&lt;parameterShape IRI&gt;"}</code>. The inputs are the record, so there is no template to break out of</td></tr>
+<tr><td>Change detection</td><td><code>q:recipeSha256</code></td></tr>
+<tr><td>Approval</td><td><code>aegis:GateApproval</code> from Quipu's governance shapes: <code>by</code>, <code>outcome</code>, <code>evidenceHash</code></td></tr>
+</tbody></table>
+</div>
+<p>Limits of this version: one write records one node, each input takes one value,
+and <code>cy</code> refuses a SHACL constraint it does not know. Nothing is guessed.</p>
+<h2 id="from-a-pendant-to-a-command"><a class="header" href="#from-a-pendant-to-a-command">From a pendant to a command</a></h2>
+<pre><code class="language-bash">qp import ./people-pendant
+qp import promote &lt;share-id&gt; --into urn:camayoc:interfaces:people
+cy commands approve people
+</code></pre>
+<p><code>--into</code> needs a Quipu newer than 0.19.27.</p>
+<ol>
+<li><code>import</code> verifies the share and stages it. Staged commands are not on offer.</li>
+<li><code>promote --into</code> puts the facts in the graph for that name. An update replaces
+the facts of a command there. Promoting to ROOT would keep the old help text
+beside the new one.</li>
+<li><code>approve</code> shows each new or changed command: READS or WRITES, the query or the
+record it writes, its inputs, its source, its recipe hash and the recipe it
+replaces. Control characters are made visible. It asks once. Without a
+terminal it needs <code>--accept &lt;digest&gt;</code> with the digest the preview printed.
+A replaced recipe is then deleted from the graph.</li>
+</ol>
+<p><code>cy commands list</code> shows every command, with who approved it or that it is not
+approved. It also names a command it skips, because <code>cy</code> already uses that name,
+and an approval that is malformed. <code>cy commands revoke people</code> withdraws the approvals. None of the three
+is an MCP tool.</p>
+<h2 id="why-promotion-is-not-the-approval"><a class="header" href="#why-promotion-is-not-the-approval">Why promotion is not the approval</a></h2>
+<p>It admits a whole share, so promoting data would arm its commands too. A command
+written straight to the store never passes it. It records who and when as
+transaction metadata, not as a fact about one recipe.</p>
+<p>So the approval is its own fact:</p>
+<ul>
+<li><code>evidenceHash</code> covers the command, its inputs, its recipe, its source and the
+ID of the store. The recipe hash alone would miss a write relabelled as a read.</li>
+<li>It counts only in the graph <code>urn:camayoc:approvals</code>. A pendant can carry an
+approval of its own. It was made for another store, so it matches nothing here,
+whichever graph it is promoted into. A forged one could name this store, so
+never promote a share into the approvals graph.</li>
+<li>Everything in the approvals graph is untrusted text. An approval that is not
+exactly of the form <code>cy</code> writes counts for nothing and is never written back.</li>
+<li>Only the recipe the pendant has now can count. An update leaves the old recipe
+beside the new one, and the store does not record a return to a recipe that is
+still there. So while a command has two recipes, neither can run. <code>approve</code>
+offers the one that came after the last ruling and deletes the other.</li>
+<li>The latest ruling wins. Approving a changed command rejects the version it
+replaces.</li>
+<li>It applies to everyone who uses the store.</li>
+</ul>
+<h2 id="rules"><a class="header" href="#rules">Rules</a></h2>
+<ul>
+<li><strong>A changed command asks again</strong>, about that command only, and it stops until it
+is approved. That holds for its recipe, help text, inputs and source. Going back
+to an earlier recipe asks again too. If only the text, inputs or source changed
+and changed back before anyone approved, the approved version is in force again.</li>
+<li><strong>Two updates without an approval between them</strong> leave recipes that cannot be
+told apart. <code>approve</code> refuses until the ones that the pendant no longer has are
+deleted. If a pendant goes back before its update was approved, <code>approve</code> still
+offers the update. Answer no, and delete that recipe.</li>
+<li><strong>The hash is checked by <code>cy</code>.</strong> Quipu accepts a recipe whose hash belongs to
+another body.</li>
+<li><strong>No credential in a command.</strong> Text that matches camayoc's secret rules is
+refused, without repeating it.</li>
+<li><strong>Writes are marked</strong> in the CLI help and in the MCP tool annotations.</li>
+<li><strong>No unchecked write.</strong> Before a write, the record is checked against the
+parameterShape. If the store cannot do that, the write is refused. The store's
+own shapes still apply.</li>
+<li><strong>An approval is a record, not a barrier.</strong> Anyone who can write to the
+approvals graph can approve. Limiting what an agent may do is the job of
+grants.</li>
+</ul>
+<h2 id="quipus-own-command-terms"><a class="header" href="#quipus-own-command-terms">Quipu's own command terms</a></h2>
+<p><code>qp share --competency</code> compiles <code>[[command]]</code> blocks into <code>quipu:Command</code> with a
+<code>quipu:template</code>, a second vocabulary for the same thing. <code>cy</code> does not read it.
+The plan is a versioned compiler output in the terms above, with the present
+check kept for shares that already exist.</p>
+<h2 id="build-order"><a class="header" href="#build-order">Build order</a></h2>
+<div class="table-wrapper"><table><thead><tr><th>Part</th><th>What proves it</th><th>State</th></tr></thead><tbody>
+<tr><td><code>cy commands approve</code>, <code>list</code>, <code>revoke</code></td><td>A pulled pendant adds no command. The preview names query, writes and source. One changed recipe asks about that command only. A credential, a wrong hash and a pendant's own approval are refused</td><td><strong>built</strong></td></tr>
+<tr><td>Execution, as a <code>cy</code> subcommand and an MCP tool</td><td>Both appear from one query with no other file edited, and writes are marked on both</td><td>not built</td></tr>
+<tr><td>The pendant connector lists commands by the same query; it runs approved reads and refuses writes, because it has no sign-in</td><td>Adding a command to a pendant changes the list with no connector edit</td><td>not built</td></tr>
+<tr><td>A public example pendant and a parity test</td><td>Every answer and refusal has the same text on both surfaces</td><td>not built</td></tr>
+<tr><td>A how-to page</td><td>A test runs the commands on the page</td><td>not built</td></tr>
+</tbody></table>
+</div>
+<h2 id="later-external-commands"><a class="header" href="#later-external-commands">Later: external commands</a></h2>
+<p>A command that runs an installed program already has a recipe kind, <code>argv</code>. What
+is missing is a fact that says how to install the program in a given context.
+Until then <code>cy commands approve</code> refuses commands that run outside Quipu.</p>
 <div style="break-before: page; page-break-before: always;"></div><h1 id="python-as-a-command-body"><a class="header" href="#python-as-a-command-body">Python as a command body</a></h1>
 <p><strong>Status: SPIKE (2026-12-23).</strong> The probe in
 <a href="https://github.com/intigraph/camayoc/tree/main/docs/probes/python-recipe"><code>docs/probes/python-recipe/</code></a>
