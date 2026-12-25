@@ -476,7 +476,7 @@ def approve(domain, *, accept=None, taken=()) -> int:
     elif not _has_terminal():
         raise Refused(f'no terminal to ask on; to approve what is shown, repeat with --accept {digest}')
     elif not _confirmed(f'Approve {len(offered)} command(s) under "{domain}"? [y/N] '):
-        print('Nothing approved. Earlier approvals stay in force.')
+        print('Nothing approved. What is shown above cannot run.')
         return 1
     # First the recipes that give way, then the rulings: if the second write fails, nothing is approved.
     gone = [old for _, _, replaced in offered.values() for old in replaced]

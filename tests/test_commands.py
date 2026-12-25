@@ -195,6 +195,7 @@ class Approve(OnServer):
         self.assertIn('two.find  READS  not approved (changed)', self.cy('commands', 'list')[1])
         code, out, _ = self.approve('two', answer='n')
         self.assertEqual(1, code)
+        self.assertIn('What is shown above cannot run.', out)
         self.assertEqual(['Approve 1 command(s) under "two"? [y/N] '], self.questions)
         self.assertIn('two.find  READS  (changed)', out)
         old = recipes.digest('sparql', before['two.find'])
