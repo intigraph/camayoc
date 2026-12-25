@@ -92,6 +92,11 @@ The MCP tools are `people_find` and `people_record`. One function runs both
 surfaces, so the same input gives the same text, refusals included. `cy` reads the
 command, its approval and its hash from the store for every call.
 
+**Inputs.** One value has at most 10,000 characters. A number loses a plus sign and
+leading zeros, because the store compares spellings: `007`, `+7` and `7` are one
+value. If the zeros matter, the input has to be a string. An IRI with a hidden
+character, such as a direction mark, is refused.
+
 **A read** sends the approved query to the default graph, unless the query names
 another one. Each `$name` is replaced as a whole token by a typed, escaped RDF
 term. A `$name` inside a string, an IRI or a comment is text and stays. An optional
@@ -105,13 +110,25 @@ and shows 50 rows, like `cy recall`; `limit` raises that.
    refused.
 2. The store checks the record against the approved input shape with `/validate`.
    Without a clear yes, nothing is written.
-3. If the store already holds another value for one of the inputs of that node, the
-   write is refused. A command records; it does not change. This check and the write
-   are two calls, so only the store's own shapes stop two writers at the same moment.
-4. The write itself. The store's own shapes apply. The transaction carries the
+3. If the store already holds another value for one of the inputs of that node, or
+   another class for the node, the write is refused. A command records; it does not
+   change.
+4. The command and its approval are read again. If the approval was withdrawn or the
+   command changed since the start, nothing is written.
+5. The write itself. The store's own shapes apply. The transaction carries the
    recipe IRI as its source, so the record gets no fact that the preview did not
    show.
-5. The record is read back.
+6. The record is read back. If the node now has a second value or class, the answer
+   is CONFLICT, exit code 4. Nothing is deleted.
+
+What remains, because these steps are separate calls to the store:
+
+- **Two writers at the same moment.** Both values can end up in the store. The one
+  whose write came last is always told CONFLICT. The other one is told only if the
+  second value was there when it read back. The store's own shapes can forbid it.
+- **An approval withdrawn during a run.** A write misses only what happens between
+  step 4 and step 5. A read checks the approval once, at the start, so a read that
+  is already running still gives its answer. A withdrawal does not undo a record.
 
 | Exit code | Meaning |
 |---|---|
@@ -119,6 +136,11 @@ and shows 50 rows, like `cy recall`; `limit` raises that.
 | 1 | more rows than shown, and no `limit` was given |
 | 2 | refused |
 | 3 | UNKNOWN: the store did not answer, or not completely. Never shown as empty |
+| 4 | CONFLICT: the record was written, but the node now has more than one value or class |
+
+A first word that `cy` does not know, such as a typo, waits at most two seconds for
+the store. Without an answer it is the usual usage error, exit code 2, with one more
+line that the store did not answer. An unknown MCP tool gets the same line.
 
 ## Several pendants at the same time
 
@@ -126,10 +148,10 @@ Each pendant has its own graph, `urn:camayoc:interfaces:<name>`, and its own
 approvals. All of them are available together, and revoking one leaves the others
 as they are.
 
-- **Two graphs hold the same command.** It runs from neither, and `list`,
-  `approve`, the command line and MCP name both graphs. The other commands of both
-  pendants keep running. So a pendant that is promoted but not approved can stop a
-  command of another one, but it can never take its place.
+- **A graph claims a name of another graph.** A name counts only in its own graph:
+  `people.find` only in `urn:camayoc:interfaces:people`. The claim is refused by
+  name, and so is `approve` for the graph that makes it. The graph that owns the
+  name is not affected, so its command still runs and can still be approved.
 - **Two pendants are promoted into the same graph.** The command then has two
   recipes and does not run. The refusal names both sources.
 - **`cy` already uses the name.** Its own command stays, and the pendant's commands
@@ -176,7 +198,7 @@ check kept for shares that already exist.
 | Part | What proves it | State |
 |---|---|---|
 | `cy commands approve`, `list`, `revoke` | A pulled pendant adds no command. The preview names query, writes and source. One changed recipe asks about that command only. A credential, a wrong hash and a pendant's own approval are refused | **built** |
-| Execution, as a `cy` subcommand and an MCP tool | Both appear from the store with no other file edited, with the same text for answers and refusals. Writes are marked on both. Two pendants are live together, and a name clash runs from neither | **built, switched off** |
+| Execution, as a `cy` subcommand and an MCP tool | Both appear from the store with no other file edited, with the same text for answers and refusals. Writes are marked on both. Two pendants are live together, and neither can take or block a name of the other | **built, switched off** |
 | The pendant connector lists commands by the same query; it runs approved reads and refuses writes, because it has no sign-in | Adding a command to a pendant changes the list with no connector edit | not built |
 | A public example pendant and a parity test | Every answer and refusal has the same text on both surfaces | not built |
 | A how-to page | A test runs the commands on the page | not built |

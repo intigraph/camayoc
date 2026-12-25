@@ -6,15 +6,18 @@ import io
 import json
 import os
 from pathlib import Path
+import socket
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_commands as base  # noqa: E402
-from camayoc_cli import commands, interfaces, mcp, memory, pendant_commands, quipu, recipes  # noqa: E402
+from camayoc_cli import commands, interfaces, mcp, memory, pendant_commands, quipu  # noqa: E402
 from test_commands import PREFIXES, ROOT, SERVER, Server, command, people, recipe  # noqa: E402
 
 XSD = 'http://www.w3.org/2001/XMLSchema#'
@@ -81,7 +84,9 @@ class Values(unittest.TestCase):
         bad = {'integer': ('1.5', 'x', '', '1 2', True, 1.5, '٣'), 'decimal': ('1e5', '.', 1.5, True),
                'boolean': ('yes', 1, 'True'), 'date': ('2026-02-30', '2026-1-1', '2026-01-01Z', 20260101),
                'dateTime': ('2026-01-31', '2026-01-31T25:00:00Z', '2026-01-31T12:00:00+15:00', 'now'),
-               'iri': ('bob', 'ex:a b', 'http://a> <b', 'http://a"b', '_:b', '', 'http://a\nb'),
+               'iri': ('bob', 'ex:a b', 'http://a> <b', 'http://a"b', '_:b', '', 'http://a\nb',
+                       *(f'http://a/{chr(c)}b' for c in (0x80, 0x85, 0x9b, 0x9f, 0x061c, 0x200e, 0x200f, *range(0x202a, 0x202f),
+                                                         *range(0x2066, 0x206a)))),
                'string': (5, None, True, 'a\x00b', 'a\x1b[2K', '\ud800', {'a': 1}, ['a', 'b'])}
         for type_, values in bad.items():
             for value in values:
@@ -91,6 +96,20 @@ class Values(unittest.TestCase):
     def test_json_and_text_give_the_same_term(self):
         for type_, native, text in (('integer', 7, '7'), ('boolean', True, 'true'), ('decimal', 7, '7')):
             self.assertEqual(pendant_commands._term('x', type_, text), pendant_commands._term('x', type_, native))
+
+    def test_one_number_has_one_spelling(self):
+        for type_, spellings in (('integer', {'007': '7', '+7': '7', '+007': '7', '-07': '-7', '000': '0', '70': '70'}),
+                                 ('decimal', {'007': '7', '+7.50': '7.50', '-00.5': '-0.5', '.5': '.5', '0.05': '0.05'})):
+            for text, value in spellings.items():
+                with self.subTest(type_, text=text):
+                    self.assertEqual(f'"{value}"^^<{XSD}{type_}>', pendant_commands._term('x', type_, text))
+
+    def test_one_value_has_a_longest_length(self):
+        most = pendant_commands.MOST_TEXT
+        self.assertEqual(most + 2, len(pendant_commands._term('x', 'string', 'a' * most)))
+        for type_, value in (('string', 'a' * (most + 1)), ('iri', 'http://a/' + 'b' * most), ('integer', '1' * (most + 1))):
+            with self.subTest(type_), self.assertRaisesRegex(commands.Refused, f'input x is longer than {most} characters'):
+                pendant_commands._term('x', type_, value)
 
 
 class Runs(base.OnServer):
@@ -336,8 +355,8 @@ class OnBothSurfaces(Runs):
                 listed = mcp.handle({'id': 1, 'method': 'tools/list'})['result']['tools']
             self.assertLessEqual(own, {t['name'] for t in listed})
             self.assertIn('is UNKNOWN: unexpected KeyError', err.getvalue())
-            self.assertIn('UNKNOWN: unexpected KeyError', self.tool('broken_find', {'name': 'x'})[1])
-            self.assertEqual(3, self.cy('broken', 'find', '--name', 'x')[0])
+            self.assertIn('unexpected KeyError', self.tool('broken_find', {'name': 'x'})[1])
+            self.assertIn('unexpected KeyError', self.cy('broken', 'find', '--name', 'x')[2])
 
     def test_a_write_whose_answer_is_lost_is_unknown(self):
         self.put('lost', people('lost'))
@@ -346,17 +365,163 @@ class OnBothSurfaces(Runs):
         self.assertEqual(3, code)
         self.assertIn('Look for <http://example.org/lost> before you repeat the command', text)
 
-    def test_an_unreachable_store_is_unknown_on_both(self):
+    def test_an_unknown_word_waits_two_seconds_at_most(self):
+        """A store that takes the call and says nothing, one that answers in drips, and none at all."""
+        self.assertEqual(2, pendant_commands.ASK_SECONDS)
+        listener = socket.create_server(('127.0.0.1', 0))
+        self.addCleanup(listener.close)
+
+        def drip():
+            with contextlib.suppress(OSError):
+                while True:
+                    threading.Thread(target=answer, args=(listener.accept()[0],), daemon=True).start()
+
+        def answer(connection):
+            with contextlib.suppress(OSError), connection:
+                connection.sendall(b'HTTP/1.1 200 OK\r\nX: ')
+                for _ in range(20):
+                    time.sleep(0.5)
+                    connection.sendall(b'a')
+        silent = socket.create_server(('127.0.0.1', 0))
+        self.addCleanup(silent.close)
+        threading.Thread(target=drip, daemon=True).start()
+        for what, port in (('silent', silent.getsockname()[1]), ('drips', listener.getsockname()[1]), ('gone', 9)):
+            with self.subTest(what), mock.patch.dict(os.environ, QUIPU_SERVER=f'http://127.0.0.1:{port}'):
+                start = time.monotonic()
+                code, out, err = self.cy('peple', 'find', '--name', 'x')
+                between = time.monotonic()
+                ok, text = self.tool('peple_find', {'name': 'x'})
+                end = time.monotonic()
+                self.assertEqual((2, '', False), (code, out, ok))
+                self.assertIn("invalid choice: 'peple'", err)
+                self.assertTrue(err.splitlines()[-1].startswith('The store did not answer, so a pendant command peple '), err)
+                first, second = text.split('\n')
+                self.assertEqual('unknown tool peple_find', first)
+                self.assertTrue(second.startswith('The store did not answer, so a pendant command peple.find '), text)
+                for took in (between - start, end - between):
+                    self.assertLess(took, 3.5)  # two seconds, and time for a busy machine
+
+    def test_a_known_command_without_an_answer_is_unknown(self):
+        self.put('away', people('away'))
+        self.assertIn('away_find', self.tools()[0])  # this MCP server has offered it
+        declared = pendant_commands.declared(quipu.Client())
         with mock.patch.dict(os.environ, QUIPU_SERVER='http://127.0.0.1:9'):
-            code, out, err = self.cy('people', 'find', '--name', 'x')
-            self.assertEqual((3, ''), (code, out))
-            self.assertIn('whether the store has one is not known', err)
-            ok, text = self.tool('people_find', {'name': 'x'})
-            self.assertFalse(ok)
-            self.assertIn('UNKNOWN', text)
+            with mock.patch.object(pendant_commands, 'declared', return_value=declared):
+                code, text = self.both('away.find', {'name': 'x'})
+                self.assertEqual(3, code)
+                self.assertTrue(text.startswith('UNKNOWN: away.find has no reliable result'), text)
+            self.assertIn('UNKNOWN: away.find has no reliable result', self.tool('away_find', {'name': 'x'})[1])
             tools, err = self.tools()
             self.assertEqual({}, tools)
             self.assertIn('which pendant commands are approved is UNKNOWN', err)
+
+    def test_an_id_that_is_another_kind_of_node_is_refused(self):
+        self.put('kind', people('kind'))
+        node = 'http://example.org/kind'
+        for held in ('a ex:Thing', 'a ex:Thing, ex:Person'):
+            self.data(f'<{node}> {held} .')
+            before = self.held(node)
+            code, text = self.both('kind.record', {'id': node, 'name': 'K'})
+            self.assertEqual((2, f'REFUSED: <{node}> is already another kind of node than <http://example.org/Person>; '
+                                 'nothing was written'), (code, text))
+            self.assertEqual(before, self.held(node))
+
+    def test_the_same_record_twice_is_no_conflict(self):
+        self.put('twice', people('twice'))
+        for _ in range(2):
+            self.assertEqual(0, self.both('twice.record', {'id': 'http://example.org/twice', 'name': 'T'})[0])
+
+    def between(self, do):
+        """Run `do` in the gap after the checks of a write and before its approval is read again."""
+        real, done = pendant_commands._values, []
+
+        def values(*args):
+            found = real(*args)
+            if not done:
+                done.append(True)
+                do()
+            return found
+        return mock.patch.object(pendant_commands, '_values', values)
+
+    def test_what_changes_in_the_gap_before_a_write_stops_it(self):
+        def revoke(group):
+            self.assertEqual(0, self.cy('commands', 'revoke', group)[0])
+
+        def change(group):
+            self.data(command(f'{group}.record', 'write', 'Record a person', 'ex:PersonShape')
+                      + recipe(f'{group}.record', 'write', {'record': 'http://example.org/Other'}), commands.GRAPH + group)
+        cases = (('gapa', revoke, 'cy', 'not approved'), ('gapb', revoke, 'mcp', 'not approved'),
+                 ('gapc', change, 'cy', 'the store holds 2 recipes for it'),
+                 ('gapd', change, 'mcp', 'the store holds 2 recipes for it'))
+        for group, step, surface, why in cases:
+            self.put(group, people(group))
+            node = f'http://example.org/{group}'
+            with self.subTest(group), self.between(lambda: step(group)):
+                if surface == 'mcp':
+                    ok, text = self.tool(f'{group}_record', {'id': node, 'name': 'G'})
+                    self.assertFalse(ok)
+                else:
+                    code, _, text = self.cy(group, 'record', '--id', node, '--name', 'G')
+                    self.assertEqual(2, code)
+                self.assertIn(why, text)
+                self.assertIn('Nothing was written', text)
+                self.assertEqual(set(), self.held(node))
+
+    def test_other_text_or_an_unreadable_approval_before_a_write_stops_it(self):
+        self.put('again', people('again'))
+        node, real = 'http://example.org/again', pendant_commands._open
+        for second, why in ((lambda *a: {**real(*a), 'evidence': 'x'}, 'changed since it was checked, so nothing was written'),
+                            (mock.Mock(side_effect=quipu.TimedOut('late')), 'could not be read again, so nothing was written')):
+            answers = [real, second]
+            with self.subTest(why), mock.patch.object(pendant_commands, '_open', lambda *a: answers.pop(0)(*a)):
+                code, _, err = self.cy('again', 'record', '--id', node, '--name', 'A')
+                self.assertEqual(2, code)
+                self.assertIn(why, err)
+                self.assertEqual(set(), self.held(node))
+
+    def test_two_writers_at_the_same_moment_are_told(self):
+        self.put('race', people('race'))
+        for n, (held, path) in enumerate((('a ex:Person ; ex:name "Other"', 'http://example.org/name'),
+                                          ('a ex:Thing', commands.TYPE))):
+            node = f'http://example.org/race-{n}'
+            with self.subTest(held), self.between(lambda: self.data(f'<{node}> {held} .')):
+                code, out, err = self.cy('race', 'record', '--id', node, '--name', 'Mine')
+                self.assertEqual((4, ''), (code, out))
+                self.assertTrue(err.startswith(f'CONFLICT: <{node}> was recorded, but it now has more than one value '
+                                               f'for {path}: '), err)
+                self.assertIn(('name', 'Mine'), self.held(node))
+                self.assertEqual(3, len(self.held(node)))  # nothing was deleted
+
+    def test_long_values_and_numbers_go_in_and_out(self):
+        inputs = {'text': ('string', False, ''), 'count': ('integer', False, '')}
+        self.put('long', write('long.record', inputs, 'ex:Thing')
+                 + read('long.by-text', 'SELECT ?x WHERE { ?x <http://example.org/text> $text }', {'text': ('string', True, '')})
+                 + read('long.by-count', 'SELECT ?x WHERE { ?x <http://example.org/count> $count }', {'count': ('integer', True, '')}))
+        node, text = 'http://example.org/long', 'ü"\\ ' * (pendant_commands.MOST_TEXT // 4)
+        self.assertEqual(pendant_commands.MOST_TEXT, len(text))
+        self.assertEqual(0, self.both('long.record', {'id': node, 'text': text, 'count': '007'})[0])
+        self.assertEqual({('type', 'http://example.org/Thing'), ('text', text), ('count', '7')}, self.held(node))
+        found = (0, json.dumps({'x': node}))
+        self.assertEqual(found, self.both('long.by-text', {'text': text}))
+        for number in ('7', '+7', '007'):
+            self.assertEqual(found, self.both('long.by-count', {'count': number}))
+            self.assertEqual(0, self.both('long.record', {'id': node, 'count': number})[0])
+        code, told = self.both('long.by-text', {'text': text + 'x'})
+        self.assertEqual((2, 'REFUSED: input text is longer than 10000 characters'), (code, told))
+        self.assertEqual(pendant_commands.MOST_TEXT,
+                         self.tools()[0]['long_by_text']['inputSchema']['properties']['text']['maxLength'])
+
+    def test_text_of_the_store_in_an_error_is_made_visible(self):
+        self.put('esc', people('esc'))
+        with mock.patch.object(quipu.Client, 'knot', side_effect=quipu.QuipuError('bad \x1b[2K\u202e\x9b')):
+            code, text = self.both('esc.record', {'id': 'http://example.org/esc', 'name': 'E'})
+            self.assertEqual(3, code)
+            self.assertIn('bad <U+001B>[2K<U+202E><U+009B>', text)
+            for error, start in ((commands.Refused, 'REFUSED: '), (quipu.QuipuError, 'UNKNOWN: ')):
+                line, = pendant_commands._outcome('esc.record', mock.Mock(side_effect=error('\x1b\u202e'))).lines
+                self.assertTrue(line.startswith(start) and line.endswith('<U+001B><U+202E>'), line)
+            code, _, err = self.cy('commands', 'revoke', 'esc')
+            self.assertEqual((3, 'camayoc: bad <U+001B>[2K<U+202E><U+009B>\n'), (code, err))
 
     def test_a_name_that_no_pendant_has_stays_a_usage_error(self):
         code, _, err = self.cy('nosuch', 'find')
@@ -440,31 +605,23 @@ class SeveralPendants(Runs):
         self.assertEqual(0, self.both('pod.find', {'name': 'pod'})[0])
         self.assertEqual(2, self.both('plan.find', {'name': 'plan'})[0])
 
-    def test_a_clash_is_refused_by_name_on_both_sides(self):
-        self.put('left', people('left') + read('left.more', 'SELECT ?x WHERE { ?x ?p $name }', {'name': ('string', True, '')}))
-        self.assertEqual(0, self.both('left.find', {'name': 'x'})[0])
-        # A second pendant claims a command of the first one, without any approval.
-        self.put('right', people('right').replace('right.record', 'left.find'), approve=False)
-        code, text = self.both('left.find', {'name': 'x'})
-        self.assertEqual(2, code)
-        for word in ('left.find cannot be used: a name clash', commands.GRAPH + 'left', commands.GRAPH + 'right'):
-            self.assertIn(word, text)
+    def test_a_graph_that_claims_a_foreign_name_blocks_only_itself(self):
+        # Promoted and not approved. It holds the name before its owner does.
+        self.put('claim', people('claim').replace('claim.record', 'owner.find'), approve=False)
+        self.put('owner', people('owner'))  # approves
+        self.assertEqual((0, 'no rows match'), self.both('owner.find', {'name': 'x'}))
+        self.assertEqual(0, self.cy('commands', 'revoke', 'owner')[0])
+        self.assertEqual(0, self.approve('owner', answer='y')[0])
+        self.assertEqual((0, 'no rows match'), self.both('owner.find', {'name': 'x'}))
+        why = 'owner.find: it does not belong to claim, and a name counts only in its own graph'
+        code, _, err = self.approve('claim', answer='y')
+        self.assertEqual((2, f'REFUSED: {why}\n'), (code, err))
         tools, err = self.tools()
-        self.assertNotIn('left_find', tools)
-        self.assertIn('no tool for left.find: a name clash', err)
-        self.assertIn('left_more', tools)
-        self.assertEqual(0, self.both('left.more', {'name': 'x'})[0])  # only the clashing command stops
-        for group in ('left', 'right'):
-            code, _, err = self.approve(group, answer='y')
-            self.assertEqual(2, code)
-            self.assertIn('left.find', err)
-            self.assertIn('a name clash', err)
+        self.assertLessEqual({'owner_find', 'owner_record'}, set(tools))
+        self.assertIn(f'no tool for {why}', err)
         listed = self.cy('commands', 'list')[1]
-        self.assertEqual(2, listed.count('left.find  cannot be used: '))
-        # Once the second one is gone, the first one runs again.
-        plan = recipes.identify('left.find', recipes.digest('sparql', {'record': 'http://example.org/PersonShape'}))
-        quipu.Client().delete_subjects(['urn:camayoc:command:left.find', plan], commands.GRAPH + 'right', 't', 't')
-        self.assertEqual(0, self.both('left.find', {'name': 'x'})[0])
+        self.assertEqual(1, listed.count('owner.find  READS  approved by '))
+        self.assertEqual(1, listed.count('owner.find  cannot be used: it does not belong to claim'))
 
     def test_two_pendants_under_one_name_run_neither(self):
         self.put('same', people('same'))
@@ -540,9 +697,11 @@ class Locked(Runs):
         self.assertEqual(0, self.cy('commands', 'revoke', group)[0])
         return self.approve(group, answer='y')[1]
 
-    def test_the_lock_is_at_the_one_place_that_runs(self):
+    def test_no_function_that_runs_goes_past_the_lock(self):
         client = mock.Mock()
-        for run in (lambda: pendant_commands._perform(client, {}, {}), lambda: pendant_commands._open(client, 'a.b', ())):
+        for run in (lambda: pendant_commands._perform(client, {}, {}), lambda: pendant_commands._open(client, 'a.b', ()),
+                    lambda: pendant_commands._read(client, {}, {}, None),
+                    lambda: pendant_commands._write(client, {}, '<urn:x>', {}, {})):
             with self.assertRaisesRegex(commands.Refused, pendant_commands.LOCKED):
                 run()
         self.assertEqual([], client.mock_calls)

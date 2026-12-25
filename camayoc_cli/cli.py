@@ -199,7 +199,7 @@ def _main(argv: list[str] | None) -> int:
         return store_guard.main(argv[1:])
     ap = build_parser()
     from . import pendant_commands
-    code = pendant_commands.main(argv, next(a for a in ap._actions if a.dest == "command").choices)
+    code = pendant_commands.main(argv, ap)
     if code is not None:
         return code
     if argv and argv[0] == "recall" and len(argv) > 1:

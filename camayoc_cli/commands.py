@@ -218,7 +218,7 @@ def read(client, domain) -> tuple[dict[str, dict], dict[str, str]]:
             command = _Node('the command', group[iri], COMMAND)
             name = command.one(Q + 'commandName')
             if not re.fullmatch(domain + r'\.[a-z][a-z0-9-]*', name) or iri != 'urn:camayoc:command:' + name:
-                raise Invalid(f'it does not belong to {domain}')
+                raise Invalid(f'it does not belong to {domain}, and a name counts only in its own graph')
             if len(command.all(Q + 'parameterShape')) > 1:
                 raise Invalid('it has more than one parameterShape')
             shape = None
@@ -241,8 +241,6 @@ def read(client, domain) -> tuple[dict[str, dict], dict[str, str]]:
             good[name] = versions
         except Invalid as exc:
             bad[name] = str(exc)
-    from . import pendant_commands
-    pendant_commands.refuse_clashes(client, domain, good, bad)
     return good, bad
 
 
@@ -576,9 +574,9 @@ def main(args) -> int:
         return revoke(args.name)
     except (Refused, routing.RoutingError) as exc:
         sys.stdout.flush()
-        print(f'REFUSED: {exc}', file=sys.stderr)
+        print(f'REFUSED: {visible(exc)}', file=sys.stderr)
         return 2
     except quipu.QuipuError as exc:
         sys.stdout.flush()
-        print(f'camayoc: {exc}', file=sys.stderr)
+        print(f'camayoc: {visible(exc)}', file=sys.stderr)
         return 3

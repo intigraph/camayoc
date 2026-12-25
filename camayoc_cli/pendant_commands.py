@@ -3,8 +3,8 @@
 `commands.py` decides which commands count; this file only runs what it calls
 runnable. Both surfaces end in `_perform`, so the same input gives the same text.
 Each pendant keeps its own graph `urn:camayoc:interfaces:<group>`, and the commands
-of all of them are available together. A command that two graphs hold runs from
-neither.
+of all of them are available together. A name counts only in its own graph, so no
+other graph can take or block it.
 """
 from __future__ import annotations
 
@@ -12,8 +12,10 @@ import argparse
 from collections import defaultdict
 from datetime import datetime
 import json
+import queue
 import re
 import sys
+import threading
 
 from . import commands, grant, interfaces, memory, quipu, recipes, routing
 from .commands import GRAPH, SH, TYPE, XSD, Invalid, Refused, visible
@@ -26,6 +28,10 @@ LOCKED = 'running pendant commands is not enabled in this build'
 #: The cap of `cy recall`: more rows need an explicit limit.
 ROWS = 50
 MOST_ROWS = 10_000
+#: The longest value of one input, in characters.
+MOST_TEXT = 10_000
+#: How long a word that `cy` does not know may wait for the store.
+ASK_SECONDS = 2.0
 COMMAND = 'urn:camayoc:command:'
 TOOL = re.compile(r'([a-z][a-z0-9]*)_([a-z][a-z0-9_]*)')
 IRI = re.compile(r'[A-Za-z][A-Za-z0-9+.-]*:[^\s<>"{}|\\^`\x00-\x1f\x7f]+')
@@ -71,22 +77,42 @@ def declared(client) -> dict[str, set[str]]:
     return dict(out)
 
 
-def refuse_clashes(client, group, good, bad) -> None:
-    """Move a command that another pendant's graph also holds from `good` to `bad`, whoever came first."""
-    everyone = declared(client)
-    for name in [*good, *bad]:
-        others = sorted(GRAPH + other for other, held in everyone.items()
-                        if other != group and name.removeprefix(COMMAND) in held)
-        if others:
-            good.pop(name, None)
-            clash = f'a name clash: {GRAPH}{group} and {", ".join(others)} both hold it, so it runs from neither'
-            bad[name] = f'{bad[name]}; {clash}' if name in bad else clash
+def _soon(action):
+    """What `action` returns, or TimedOut after ASK_SECONDS.
+
+    A socket timeout alone is no such limit: it covers neither the name lookup nor an
+    answer that arrives in drips.
+    """
+    box = queue.SimpleQueue()
+
+    def run():
+        try:
+            box.put((action(), None))
+        except Exception as exc:  # noqa: BLE001 - raised below, where it is handled
+            box.put((None, exc))
+    threading.Thread(target=run, daemon=True).start()
+    try:
+        result, failed = box.get(timeout=ASK_SECONDS)
+    except queue.Empty:
+        raise quipu.TimedOut(f'no answer within {ASK_SECONDS:g} seconds') from None
+    if failed is not None:
+        raise failed
+    return result
 
 
-def _taken():
+def _declared_soon() -> dict[str, set[str]]:
+    client = quipu.Client(timeout=ASK_SECONDS)
+    return _soon(lambda: declared(client))
+
+
+def _not_known(name, exc) -> str:
+    return f'The store did not answer, so a pendant command {name} may exist or not: {_why(exc)}'
+
+
+def _taken(parser=None):
     """The names of cy's own commands, including the interfaces declared on this host."""
     from . import cli
-    return next(a for a in cli.build_parser()._actions if a.dest == 'command').choices
+    return next(a for a in (parser or cli.build_parser())._actions if a.dest == 'command').choices
 
 
 def _open(client, name, taken) -> dict:
@@ -110,7 +136,25 @@ def _open(client, name, taken) -> dict:
         raise Refused(f'{name}: {exc}{brought}; `cy commands approve {group}` shows it') from None
 
 
+def _still_approved(client, record) -> None:
+    """Read the command and then its approval again. Refuse unless they still cover exactly `record`."""
+    try:
+        now = _open(client, record['name'], ())
+    except quipu.QuipuError as exc:
+        raise Refused(f'the approval of {record["name"]} could not be read again, so nothing was written '
+                      f'({visible(exc)})') from None
+    except Refused as exc:
+        raise Refused(f'{exc}. Nothing was written') from None
+    if now['evidence'] != record['evidence']:
+        raise Refused(f'{record["name"]} changed since it was checked, so nothing was written')
+
+
 # Inputs
+
+def _is_iri(text) -> bool:
+    """A full IRI that shows as what it is: no control character, direction mark or other hidden one."""
+    return bool(IRI.fullmatch(text)) and text.isprintable()
+
 
 def _real(*moment) -> bool:
     try:
@@ -140,7 +184,7 @@ CHECKS = {
     'boolean': (('true', 'false').__contains__, 'true or false'),
     'date': (_date, 'a date such as 2026-01-31'),
     'dateTime': (_time, 'a time such as 2026-01-31T12:00:00Z'),
-    'iri': (IRI.fullmatch, 'a full IRI'),
+    'iri': (_is_iri, 'a full IRI without hidden characters'),
 }
 
 
@@ -153,6 +197,8 @@ def _term(name, type_, value) -> str:
     elif (type_ in ('integer', 'decimal') and isinstance(value, int) and not isinstance(value, bool)
             and abs(value) < 10 ** 100):
         value = str(value)
+    if isinstance(value, str) and len(value) > MOST_TEXT:
+        raise Refused(f'input {name} is longer than {MOST_TEXT} characters')
     if type_ == 'string':
         if not isinstance(value, str):
             raise Refused(f'input {name} must be text')
@@ -162,6 +208,9 @@ def _term(name, type_, value) -> str:
     check, wanted = CHECKS[type_]
     if not isinstance(value, str) or not check(value) or re.search('[\ud800-\udfff]', value):
         raise Refused(f'input {name} must be {wanted}')
+    if type_ in ('integer', 'decimal'):
+        # The store compares spellings: 007, +7 and 7 would be three values. One number gets one.
+        value = re.sub(r'^([+-]?)0+(?=[0-9])', r'\1', value).removeprefix('+')
     return f'<{value}>' if type_ == 'iri' else f'{memory.lit(value)}^^<{XSD}{type_}>'
 
 
@@ -188,8 +237,8 @@ def _inputs(record, arguments) -> tuple[str | None, dict[str, str], int | None]:
 
 
 def _iri(record, text) -> str:
-    if not IRI.fullmatch(text):
-        raise Refused(f'{record["name"]} uses {visible(text)}, which is not a full IRI')
+    if not _is_iri(text):
+        raise Refused(f'{record["name"]} uses {visible(text)}, which is not a full IRI without hidden characters')
     return f'<{text}>'
 
 
@@ -257,6 +306,7 @@ def _line(row) -> str:
 
 
 def _read(client, record, terms, limit) -> memory.Outcome:
+    _unlocked()
     query = fill(record['recipe']['body']['query'], terms, record['parameters'])
     if any(record['parameters'][name]['pattern'] is not None for name in terms):
         node = '<urn:camayoc:input:values>'
@@ -281,7 +331,21 @@ def _read(client, record, terms, limit) -> memory.Outcome:
     return memory.Outcome(0 if limit else 1, [*lines, warning], {'overflow': True})
 
 
+def _values(client, node, facts) -> list[tuple[str, bool]]:
+    """(property, is it the value in `facts`) for each value that the node has in a property of `facts`."""
+    pairs = ' '.join(f'({path} {term})' for path, term in facts)
+    rows = client.query(f'SELECT ?p (sameTerm(?old, ?new) AS ?same) WHERE {{ VALUES (?p ?new) {{ {pairs} }} '
+                        f'{node} ?p ?old }}', require_complete=True)
+    return [(quipu.value(row['p']), quipu.value(row['same']).lower() == 'true') for row in rows]
+
+
+def _others(values) -> str:
+    """The properties that hold something else than the record says, or an empty text."""
+    return visible(', '.join(sorted({path for path, same in values if not same})))
+
+
 def _write(client, record, node, terms, arguments) -> memory.Outcome:
+    _unlocked()
     name, class_ = record['name'], _iri(record, record['class'])
     if any(spec['path'] == TYPE for spec in record['parameters'].values()):
         raise Refused(f'{name} has an input that would set the class of the record')
@@ -289,37 +353,42 @@ def _write(client, record, node, terms, arguments) -> memory.Outcome:
         rules = find_secrets(str(arguments[key]))
         if rules:
             raise Refused(f'input {key} looks like it holds a secret ({", ".join(rules)}); nothing was written')
-    facts = f'{node} a {class_}' + ''.join(f' ; {_path(record, key)} {term}' for key, term in terms.items())
+    facts = [(f'<{TYPE}>', class_), *((_path(record, key), term) for key, term in terms.items())]
+    turtle = f'{node} ' + ' ; '.join(f'{path} {term}' for path, term in facts) + ' .'
     shape = _shape(record, f'<{SH}targetClass> {class_} ; <{SH}nodeKind> <{SH}IRI>')
-    _conforms(client, record, shape, facts + ' .', 'nothing was written')
-    if terms:
-        # The shape saw this record only. Every input takes one value, so another one in the store is a conflict.
-        pairs = ' '.join(f'({_path(record, key)} {term})' for key, term in terms.items())
-        try:
-            other = client.query(f'SELECT ?p WHERE {{ VALUES (?p ?new) {{ {pairs} }} {node} ?p ?old '
-                                 'FILTER(!sameTerm(?old, ?new)) }', require_complete=True)
-        except quipu.QuipuError as exc:
-            raise Refused(f'the store could not say what it holds about {node}, so nothing was written '
-                          f'({visible(exc)})') from None
-        if other:
-            paths = ', '.join(sorted({quipu.value(row['p']) for row in other}))
-            raise Refused(f'{node} already has another value for {visible(paths)}; {name} records, '
-                          'it does not change. Nothing was written')
+    _conforms(client, record, shape, turtle, 'nothing was written')
+    # The shape saw this record only. A record has one class and one value for each input,
+    # so anything else that the store holds there is a conflict.
+    try:
+        before = _values(client, node, facts)
+    except quipu.QuipuError as exc:
+        raise Refused(f'the store could not say what it holds about {visible(node)}, so nothing was written '
+                      f'({visible(exc)})') from None
+    if (TYPE, False) in before:
+        raise Refused(f'{visible(node)} is already another kind of node than {visible(class_)}; nothing was written')
+    if _others(before):
+        raise Refused(f'{visible(node)} already has another value for {_others(before)}; {name} records, '
+                      'it does not change. Nothing was written')
+    _still_approved(client, record)  # last: whatever comes between this and the write can miss a withdrawal
     try:
         # The transaction names the approved recipe. The record gets nothing that the preview did not show.
-        client.knot(facts + ' .', None, commands._actor(), record['recipe_iri'])
-        seen = client._request('/query', {'query': f'ASK {{ {facts} }}', 'verbose': True}).get('result') is True
+        client.knot(turtle, None, commands._actor(), record['recipe_iri'])
+        after = _values(client, node, facts)
     except quipu.Refused as exc:
         raise Refused(f'the store refused the record, so nothing was written: {visible(exc)}') from None
     except quipu.QuipuError as exc:
         raise quipu.QuipuError(f'{exc}. Look for {node} before you repeat the command') from None
-    if not seen:
+    if {path for path, same in after if same} != {path[1:-1] for path, _ in facts}:
         raise quipu.QuipuError(f'the record was sent, but the store does not show {node}')
-    return memory.Outcome(0, [f'Recorded {node} as {class_}.'])
+    if _others(after):
+        return memory.Outcome(4, [f'CONFLICT: {visible(node)} was recorded, but it now has more than one value for '
+                                  f'{_others(after)}: something else wrote it at the same moment. Nothing was '
+                                  'deleted; decide which value is right and remove the other one'])
+    return memory.Outcome(0, [f'Recorded {visible(node)} as {visible(class_)}.'])
 
 
 def _perform(client, record, arguments) -> memory.Outcome:
-    """The one place where a command runs, for both surfaces."""
+    """The one way to run a command, for both surfaces."""
     _unlocked()
     arguments = {key: value for key, value in grant.observe(record['name'], arguments).items() if value is not None}
     node, terms, limit = _inputs(record, arguments)
@@ -339,7 +408,7 @@ def _outcome(name, action) -> memory.Outcome:
     try:
         return action()
     except (Refused, Invalid, routing.RoutingError) as exc:
-        return memory.Outcome(2, [f'REFUSED: {exc}'])
+        return memory.Outcome(2, [f'REFUSED: {visible(exc)}'])
     except Exception as exc:  # noqa: BLE001 - one bad answer must not take the MCP server down
         return memory.Outcome(3, [f'UNKNOWN: {visible(name)} has no reliable result: {_why(exc)}'])
 
@@ -347,10 +416,10 @@ def _outcome(name, action) -> memory.Outcome:
 # The MCP surface
 
 SCHEMAS = {
-    'string': {'type': 'string'}, 'integer': {'type': 'integer'}, 'boolean': {'type': 'boolean'},
+    'string': {'type': 'string', 'maxLength': MOST_TEXT}, 'integer': {'type': 'integer'}, 'boolean': {'type': 'boolean'},
     'decimal': {'type': 'string', 'description': 'A decimal number, as text.'},
     'date': {'type': 'string', 'format': 'date'}, 'dateTime': {'type': 'string', 'format': 'date-time'},
-    'iri': {'type': 'string', 'description': 'A full IRI.'},
+    'iri': {'type': 'string', 'maxLength': MOST_TEXT, 'description': 'A full IRI.'},
 }
 ID_HELP = 'The full IRI of the record to write.'
 LIMIT_HELP = f'Most rows to show; {ROWS} without it.'
@@ -371,7 +440,7 @@ def _about(spec) -> str:
 def _tool(record) -> dict:
     write, properties, required = record['reach'] == 'write', {}, []
     if write:
-        properties['id'] = {'type': 'string', 'description': ID_HELP}
+        properties['id'] = {**SCHEMAS['iri'], 'description': ID_HELP}
         required.append('id')
     for name, spec in sorted(record['parameters'].items()):
         properties[name] = {**SCHEMAS[spec['type']], 'description': _about(spec)}
@@ -387,6 +456,9 @@ def _tool(record) -> dict:
                         'required': [key for key in required if key not in bound]},
         'annotations': {'readOnlyHint': not write, 'destructiveHint': False, 'openWorldHint': False},
     }
+
+
+_offered = set()  # the tools that this server has listed, so that it knows them when the store is away
 
 
 def tools() -> list[dict]:
@@ -411,6 +483,7 @@ def tools() -> list[dict]:
                 print(f'camayoc: no tool for {visible(name)}: {visible(why)}', file=sys.stderr)
     except Exception as exc:  # noqa: BLE001 - the other tools must stay on offer
         print(f'camayoc: which pendant commands are approved is UNKNOWN: {_why(exc)}', file=sys.stderr)
+    _offered.update(tool['name'] for tool in out)
     return out
 
 
@@ -420,15 +493,17 @@ def call_tool(tool, arguments) -> memory.Outcome | None:
     if not match:
         return None
     # A group has no underscore and a command only hyphens, so this undoes `tool_name`.
-    name, client = f'{match[1]}.{match[2].replace("_", "-")}', quipu.Client()
-    try:
-        if name not in declared(client).get(match[1], ()):
-            return None
-    except Exception as exc:  # noqa: BLE001
-        return memory.Outcome(3, [f'unknown tool {tool}; whether a pendant has it is UNKNOWN: {_why(exc)}'])
+    name = f'{match[1]}.{match[2].replace("_", "-")}'
+    if tool not in _offered:
+        try:
+            if name not in _declared_soon().get(match[1], ()):
+                return None
+        except Exception as exc:  # noqa: BLE001
+            return memory.Outcome(2, [f'unknown tool {tool}', _not_known(name, exc)])
 
     def run():
         _unlocked()
+        client = quipu.Client()
         return _perform(client, _open(client, name, _taken()), arguments)
     return _outcome(name, run)
 
@@ -476,19 +551,26 @@ def _arguments(argv, parser) -> dict:
     return {key: value[0] if len(value) == 1 else value for key, value in values.items() if value is not None}
 
 
-def main(argv, taken) -> int | None:
-    """Handle `cy <group> ...` for a group from the store, or None if the store has no such group."""
+def main(argv, parser) -> int | None:
+    """Handle `cy <group> ...` for a group from the store, or None if the store has no such group.
+
+    `parser` is cy's own. Without an answer in time, its usage error is the answer to an unknown word.
+    """
     from . import cli
+    taken = _taken(parser)
     if not argv or argv[0] in taken or not commands.NAME.fullmatch(argv[0]):
         return None
-    group, client = argv[0], quipu.Client()
+    group = argv[0]
     try:
-        if group not in declared(client):
+        if group not in _declared_soon():
             return None
     except Exception as exc:  # noqa: BLE001
-        print(f'UNKNOWN: cy has no command {group} of its own, and whether the store has one is not known: '
-              f'{_why(exc)}', file=sys.stderr)
-        return 3
+        try:
+            parser.parse_args(argv)  # prints the usage error, and exits
+        finally:
+            print(_not_known(group, exc), file=sys.stderr)
+        return 2
+    client = quipu.Client()
     verb = argv[1] if len(argv) > 1 and not argv[1].startswith('-') else None
 
     def run():
