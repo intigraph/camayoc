@@ -2,9 +2,12 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import github_ingress as ingress
 from scripts import github_graph_census as tool
 
 
@@ -84,3 +87,157 @@ class CensusTests(unittest.TestCase):
                      b'<urn:s> <urn:p> "bad\\q" <urn:other> .'):
             with self.subTest(tail=tail):
                 self.run_tool(BASE.encode() + tail, 1, 2)
+
+
+WHEN = "2026-01-02T03:04:05Z"
+BASE_ID, FORK_ID, OTHER_ID = "R_base", "R_fork", "R_other"
+NAMES = {BASE_ID: "example/widget", FORK_ID: "other/widget", OTHER_ID: "example/gadget"}
+
+
+def repo(node_id):
+    return dict(node_id=node_id, full_name=NAMES[node_id])
+
+
+def pull_request(base=BASE_ID, head=None, node="PR_test"):
+    payload = dict(repository=repo(base), action="opened", pull_request=dict(
+        number=7, node_id=node, created_at=WHEN, state="open",
+        base=dict(ref="main", repo=repo(base)),
+        head=dict(ref="topic", sha="a" * 40, repo=repo(head or base))))
+    return payload, ingress.episode_for("pull_request", payload, actor="example")[0]
+
+
+def push(node_id):
+    payload = dict(repository=repo(node_id), ref="refs/heads/topic",
+                   before="b" * 40, after="a" * 40)
+    return payload, ingress.episode_for("push", payload, actor="example", occurred_at=WHEN)[0]
+
+
+def entity(name):
+    return f"<urn:{name}>"
+
+
+def stored(*bodies):
+    """Quads for one /episode write: four generic facts per node, three for the episode."""
+    body = bodies[0] if len(bodies) == 1 else ingress.merge_episodes(list(bodies))
+    episode = entity("episode:" + body["name"])
+    rows = [(episode, p, json.dumps(o)) for p, o in
+            (("urn:label", body["name"]), ("urn:source", body["source"]))]
+    rows.append((episode, tool.TYPE.value, "<urn:Episode>"))
+    for node in body["nodes"]:
+        s = entity(node["name"])
+        rows += [(s, tool.TYPE.value, entity(node["type"])), (s, "urn:label", json.dumps(node["name"])),
+                 (s, "urn:comment", json.dumps(node["description"])),
+                 (s, tool.GENERATED.value, episode)]
+        rows += [(s, "urn:" + k, json.dumps(str(v))) for k, v in node["properties"].items()]
+    rows += [(entity(e["source"]), "urn:" + e["relation"], entity(e["target"])) for e in body["edges"]]
+    return {quad(*row, graph=ingress.graph_iri()) for row in rows}
+
+
+FORK_BRANCH = push(FORK_ID)[1]["nodes"][-1]["name"]
+FORK_TYPES = [["github." + FORK_ID, "GitHubRepository"], [FORK_BRANCH, "GitHubBranch"]]
+
+
+class DeliveryAttributionTests(unittest.TestCase):
+    def census(self, quads, deliveries=None, status=1, watches=(BASE_ID, FORK_ID, OTHER_ID),
+               types=FORK_TYPES, graph=None):
+        with tempfile.TemporaryDirectory() as directory:
+            snapshot, evidence = Path(directory) / "s.nq", Path(directory) / "e.json"
+            snapshot.write_text("".join(sorted(quads)))
+            args = [str(snapshot), "--graph", graph or ingress.graph_iri(), "--namespace", "urn:",
+                    "--expected", str(len(quads))]
+            if deliveries is not None:
+                evidence.write_text(json.dumps(dict(
+                    watches=[repo(w) for w in watches], admitted_types=types,
+                    deliveries=[dict(authenticated_id=p["repository"]["node_id"], payload=p, body=b)
+                                for p, b in deliveries])))
+                args += ["--deliveries", str(evidence)]
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                code = tool.main(args)
+            self.assertEqual(code, status, out.getvalue())
+            if status == 2:
+                self.assertEqual(out.getvalue(), "")
+                return
+            result = json.loads(out.getvalue())
+            self.assertTrue(result["reconciled"])
+            return result
+
+    def counts(self, result):
+        owned = {k.removeprefix("urn:github."): v["quads"] for k, v in result["repositories"].items()}
+        return owned, result.get("foreign"), result["ambiguous"], result["unassigned"]
+
+    def test_mixed_batch_is_attributed_per_delivery(self):
+        batch = [pull_request(), pull_request(OTHER_ID, node="PR_other")]
+        quads = stored(*(b for _, b in batch))
+        self.assertEqual(len(quads), 83)
+        self.assertEqual(self.counts(self.census(quads)), ({}, None, 83, 0))
+        # The merged episode's own three quads have no single owner.
+        result = self.census(quads, batch)
+        self.assertEqual(self.counts(result), ({BASE_ID: 40, OTHER_ID: 40}, 0, 3, 0))
+        self.assertFalse(result["qualified"])
+
+    def test_fork_descriptions_are_foreign(self):
+        fork = pull_request(head=FORK_ID)
+        quads = stored(fork[1])
+        self.assertEqual(self.counts(self.census(quads)), ({BASE_ID: 37}, None, 12, 0))
+        for watches in ([BASE_ID], [BASE_ID, FORK_ID]):
+            result = self.census(quads, [fork], 0, watches)
+            self.assertEqual(self.counts(result), ({BASE_ID: 37}, 12, 0, 0))
+
+    def test_fork_with_its_own_delivery_keeps_one_owner(self):
+        deliveries = [pull_request(head=FORK_ID), push(FORK_ID)]
+        separate = set().union(*(stored(b) for _, b in deliveries))
+        result = self.census(separate, deliveries, 0)
+        self.assertEqual(self.counts(result), ({BASE_ID: 37, FORK_ID: 34}, 2, 0, 0))
+        merged = self.census(stored(*(b for _, b in deliveries)), deliveries)
+        self.assertEqual(self.counts(merged), ({BASE_ID: 34, FORK_ID: 31}, 0, 3, 0))
+        # A second, unplanned description is not proven foreign.
+        result = self.census(separate, deliveries[:1])
+        self.assertEqual(result["deliveries"]["unplanned_episodes"], 1)
+        self.assertFalse(result["qualified"])
+
+    def test_missing_proof_stays_ambiguous(self):
+        fork = pull_request(head=FORK_ID)
+        quads = stored(fork[1])
+        for change in (dict(types=[]), dict(types=FORK_TYPES[:1]), dict(watches=[]),
+                       dict(watches=[FORK_ID]), dict(watches=[BASE_ID, BASE_ID])):
+            with self.subTest(change=change):
+                result = self.census(quads, [fork], **change)
+                self.assertEqual(self.counts(result), ({BASE_ID: 37}, 0, 12, 0))
+                self.assertEqual(result["deliveries"],
+                                 dict(supplied=1, reconciled=0, refused=1, unplanned_episodes=1))
+        batch = [pull_request(), pull_request(OTHER_ID, node="PR_other")]
+        quads = stored(*(b for _, b in batch))
+        for supplied, watches in ((batch[:1], (BASE_ID, OTHER_ID)), ([], (BASE_ID, OTHER_ID)),
+                                  (batch, (BASE_ID,))):
+            with self.subTest(supplied=len(supplied), watches=watches):
+                self.assertEqual(self.counts(self.census(quads, supplied, watches=watches)),
+                                 ({}, 0, 83, 0))
+
+    def test_plan_needs_membership_in_the_snapshot(self):
+        fork = pull_request(head=FORK_ID)
+        link = quad(entity(FORK_BRANCH), MEMBER, entity("github." + FORK_ID), ingress.graph_iri())
+        result = self.census(stored(fork[1]) - {link}, [fork])
+        self.assertEqual(self.counts(result), ({BASE_ID: 37}, 6, 5, 0))
+        batch = [pull_request(), pull_request(OTHER_ID, node="PR_other")]
+        quads = stored(*(b for _, b in batch))
+        link = quad(entity("github.PR_test"), MEMBER, entity("github." + BASE_ID), ingress.graph_iri())
+        self.assertIn(link, quads)
+        result = self.census(quads - {link}, batch)
+        self.assertEqual(self.counts(result), ({BASE_ID: 32, OTHER_ID: 40}, 0, 10, 0))
+
+    def test_unknown_subject_in_a_mixed_batch_stays_ambiguous(self):
+        batch = [pull_request(), pull_request(OTHER_ID, node="PR_other")]
+        body = ingress.merge_episodes([b for _, b in batch])
+        extra = quad("<urn:stray>", tool.GENERATED.value, entity("episode:" + body["name"]),
+                     ingress.graph_iri())
+        result = self.census(stored(*(b for _, b in batch)) | {extra}, batch)
+        self.assertEqual(self.counts(result), ({BASE_ID: 40, OTHER_ID: 40}, 0, 4, 0))
+
+    def test_invalid_evidence_is_refused_without_totals(self):
+        same = pull_request()
+        quads = stored(same[1])
+        self.assertEqual(self.counts(self.census(quads, [same], 0)), ({BASE_ID: 43}, 0, 0, 0))
+        self.census(quads, [same, same], 2)
+        self.census(quads, [(same[0], {})], 2)
+        self.census(quads, [same], 2, graph="urn:g")
