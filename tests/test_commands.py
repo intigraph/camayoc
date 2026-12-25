@@ -20,13 +20,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from camayoc_cli import cli, commands, mcp, quipu, recipes  # noqa: E402
 from examples_pendant import Server  # noqa: E402
-from quipu_bin_guard import QUIPU_GITHUB_SERVER, QUIPU_SERVER, _guard  # noqa: E402
+from quipu_bin_guard import QUIPU_GITHUB_SERVER, QUIPU_PROMOTE, _guard  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-# `import promote --into` needs quipu 0.16.1; the integration job's QUIPU_BIN is older.
-QUIPU = os.environ.get('QUIPU_PROVENANCE_BIN') or shutil.which('quipu')
-# An approval is bound to the store_id in /stats, which the job's oldest server does not report.
-SERVER = QUIPU_GITHUB_SERVER or QUIPU_SERVER
+QUIPU = QUIPU_PROMOTE or shutil.which('quipu')
+# An approval is bound to the store_id in /stats. The server in QUIPU_SERVER_BIN is too old to
+# report one, so it is no fallback here.
+SERVER = QUIPU_GITHUB_SERVER or shutil.which('quipu-server')
 PREFIXES = '''@prefix q: <https://scbrown.github.io/quechua/ns#> . @prefix sh: <http://www.w3.org/ns/shacl#> .
 @prefix prov: <http://www.w3.org/ns/prov#> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix xsd: <http://www.w3.org/2001/XMLSchema#> . @prefix ex: <http://example.org/> .
@@ -82,7 +82,7 @@ def requires_store_id(target):
 
 
 def requires_promote_into(target):
-    return _guard(target, QUIPU, 'QUIPU_PROVENANCE_BIN', 'quipu')
+    return _guard(target, QUIPU, 'QUIPU_PROMOTE_BIN', 'quipu')
 
 
 class OnServer(unittest.TestCase):
@@ -405,11 +405,12 @@ class FromAPendant(OnServer):
             code, _, err = self.approve('people', answer='y')
             self.assertEqual(2, code)
             self.assertIn('holds no commands', err)  # staged facts are not on offer
-        # Its own approval counts nowhere, not even in the graph where approvals live.
-        for graph in (None, commands.APPROVALS):
-            share_id = json.loads((first / 'manifest.json').read_text())['share_id']
-            self.quipu('import', str(first), '--db', mine)
-            self.quipu('import', 'promote', share_id, *(('--into', graph) if graph else ()), '--db', mine)
+        # The carried approval counts nowhere, not even in the graph where approvals live.
+        for name, more, target in (('root', people('other'), ()), ('forced', '', ('--into', commands.APPROVALS))):
+            share = self.pendant(name, more + carried)
+            self.quipu('import', str(share), '--db', mine)
+            share_id = json.loads((share / 'manifest.json').read_text())['share_id']
+            self.quipu('import', 'promote', share_id, *target, '--db', mine)
         pull(first, promote=True)
         with Server(SERVER, Path(mine)) as server:
             self.use(server)

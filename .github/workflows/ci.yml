@@ -234,8 +234,10 @@ jobs:
           curl -fsSL --retry 3 -o "github-server/$asset" \
             "https://github.com/intigraph/quipu/releases/download/${QUIPU_TAG}/${asset}"
           echo "${QUIPU_SHA256}  github-server/$asset" | sha256sum -c -
-          tar -xzf "github-server/$asset" -C github-server ./quipu-server
+          tar -xzf "github-server/$asset" -C github-server ./quipu-server ./quipu
           echo "QUIPU_GITHUB_SERVER_BIN=$PWD/github-server/quipu-server" >> "$GITHUB_ENV"
+          # `import promote --into` is in no stable release through 0.19.27.
+          echo "QUIPU_PROMOTE_BIN=$PWD/github-server/quipu" >> "$GITHUB_ENV"
       - name: Install just
         uses: ./.github/actions/install-just
       # Captured rather than merely printed. `unittest` exits 0 when every test

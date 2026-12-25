@@ -36,6 +36,8 @@ qp import promote <share-id> --into urn:camayoc:interfaces:people
 cy commands approve people
 ```
 
+`--into` needs a Quipu newer than 0.19.27.
+
 1. `import` verifies the share and stages it. Staged commands are not on offer.
 2. `promote --into` puts the facts in the graph for that name. An update replaces
    the facts of a command there. Promoting to ROOT would keep the old help text
