@@ -105,6 +105,11 @@ ROUTES: dict[str, str] = {
 }
 
 
+#: Bytes kept of an error answer. A shape refusal names its constraint and node
+#: at about 250, and a caller that stores 500 characters still keeps all of it.
+ERROR_BODY_LIMIT = 400
+
+
 class PlaneError(RuntimeError):
     """A plane operation failed. Never swallowed into a silent ROOT write.
 
@@ -338,7 +343,7 @@ def _post(path: str, body: dict, *, client: str, form: bool = False,
         # is diagnostic only, so its read is bounded and best-effort.
         kind = "timeout" if e.code == 408 else "server_error" if e.code >= 500 else None
         try:
-            detail = repr(e.read(200)[:200])
+            detail = repr(e.read(ERROR_BODY_LIMIT)[:ERROR_BODY_LIMIT])
         except Exception as body_error:  # noqa: BLE001 - diagnostics never mask the status
             detail = f"<body unreadable: {type(body_error).__name__}>"
         failure = PlaneError(f"{path} failed: HTTP {e.code} {detail}")
