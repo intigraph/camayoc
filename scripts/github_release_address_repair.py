@@ -18,6 +18,10 @@ says so; run it again later. Every write is noted beside the plan before it is
 sent, so the count per hour also holds after a restart. Two dry runs are equal
 if they print the same ``result_sha256``.
 
+The hourly limit counts per plan file, not per store. Use exactly one plan file
+and never copy or move it: another file starts a count of its own. The plan that
+``reverse`` writes is such a file, so its writes are counted extra.
+
 The input of ``plan`` has one JSON object per line: node_id, tag and url, as
 GitHub reports them for the published release.
 
@@ -42,6 +46,8 @@ CLIENT = gi.CLIENT
 SOURCE = "github:release-address-repair"
 _URL = re.compile(r"(https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/tag/)([^\s\"<>\\?#]+)")
 _NODE = re.compile(r"[A-Za-z0-9_-]{1,200}=*")
+_COUNT = ("The hourly limit counts per plan file, not per store. Use exactly one plan file and never copy or "
+          "move it: another file starts a count of its own. A reverse plan is counted extra.")
 
 
 class Stop(Exception):
@@ -210,10 +216,10 @@ def run(rows: list[dict], *, confirm: bool, limit: int | None, pause: float, act
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
+    parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0], epilog=_COUNT)
     sub = parser.add_subparsers(dest="command", required=True)
     for name in ("plan", "reverse", "check", "apply"):
-        p = sub.add_parser(name)
+        p = sub.add_parser(name, epilog=_COUNT)
         p.add_argument("input", type=Path)
         if name in ("plan", "reverse"):
             p.add_argument("--out", type=Path, required=True)
@@ -222,7 +228,8 @@ def main(argv: list[str] | None = None) -> int:
         if name == "apply":
             p.add_argument("--expect-sha256", required=True, help="the approved plan")
             p.add_argument("--confirm", action="store_true", help="without it nothing is written")
-            p.add_argument("--max-per-hour", type=positive, required=True)
+            p.add_argument("--max-per-hour", type=positive, required=True,
+                           help="writes in any 60 minutes, counted for this plan file only")
             p.add_argument("--quiet-minutes", type=minute_range, required=True, metavar="FIRST-LAST",
                            help="minutes of every hour without a write, both included")
             p.add_argument("--limit", type=positive, help="replace at most this many, then end")
