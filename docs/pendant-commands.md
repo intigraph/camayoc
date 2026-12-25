@@ -37,7 +37,7 @@ qp import promote "$(jq -r .share_id people-pendant/manifest.json)" --into urn:c
 cy commands approve people
 ```
 
-**3. Run it.** Running is still switched off in this build: until then `cy` refuses and says so, and step 4 lists no tool.
+**3. Run it.** `cy people --help` shows the inputs. Without the approval of step 2, `cy` refuses and step 4 lists no tool.
 
 ```bash
 cy people find --name Bob
