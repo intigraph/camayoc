@@ -3,8 +3,7 @@
 **Status: accepted (2026-12-25), partly built.** The State column under
 [Build order](#build-order) says which parts exist. Approval is built.
 Execution is built and switched off: every run is refused with "running pendant
-commands is not enabled in this build" until an approval that was forged for one
-store counts for nothing.
+commands is not enabled in this build". Switching it on is a change of its own.
 
 A pendant can carry commands. Two steps in Quipu admit them to a store as facts,
 and one step in `cy` approves them. An approved command becomes a `cy`
@@ -112,6 +111,7 @@ The MCP tools of Quipu call the same routes.
 | `/episode`, `/episodes/complete` | always `episode:...` | named by the client | kept | no |
 | `PUT` and `POST /rdf-graph-store` | always `graph-store-...` | none, or who signed in | none | no |
 | `/entity_ref` | named by the client | none | kept | no |
+| `/attest/commit`, off by default | always `attested-write` | the enrolled signer | kept | no |
 | `/cas`, `/fluent/observations`, `/align/apply`, `/project` | set by Quipu | varies | kept | no |
 | `/graph/thaw` | copied from the archive, so it can be forged | copied too | none | no |
 | `qp unpack`, `qp graph import` | copied from that database, so it can be forged | copied too | none, also when the database has one | no |
@@ -125,14 +125,32 @@ The other write routes put no chosen fact into that graph:
 - `/overlay/create`, `/overlay/write`: an overlay is another graph.
 - `/retract`, `/retract/source`, `/episode/retract` and `DELETE /rdf-graph-store`
   only take facts away.
-- `/mapping/apply`, `/propose`, `/proposal/reject`, `/deck/*`, `/attest/*`, `/shapes`,
+- `/mapping/apply`, `/propose`, `/proposal/reject`, `/deck/*`, `/attest/challenge`, `/shapes`,
   `/queries`, `/datasets`, `/subscriptions`, `/events/commit`, `/events/graph/commit`,
   `/graph/create`, `/graph/label`, `/graph/freeze`, `/mini/hold`, `/mini/recover`,
   `/knot/cancel`, `/update/seal`, `/owner/knot/seal` and `/embed_*` keep records of
   their own.
 - `/share/asof` and `/replicate/*` write no fact.
 
-What this does not cover:
+`/attest/commit` writes up to 64 chosen facts that an enrolled person signed on their
+own device, and only into a graph that the operator opened for such writes. So it can
+write every fact of an approval. It cannot count, because Quipu sets the source itself
+and the request has no field for it.
+
+### What reading the approvals costs
+
+One query reads all rulings. The history of each ruling is a read of its own, by index.
+To run a command, `cy` reads only the histories of rulings about exactly that command,
+and `cy mcp` only of those about the commands on offer. With two approved commands and
+50 promoted rulings about others, that is 4 requests instead of 54, and 14 ms instead of
+166 ms. `list`, `approve` and `revoke` still read all of them.
+
+Quipu can also give the history of the whole graph in one request (`/changes`), but
+that walks the log of the whole store. In a small store it took 4 ms, against 70 ms for
+50 single reads. In a store with 2.3 million transactions the last 100,000 of them took
+0.6 seconds, so the whole log would take longer than the time limit of `cy mcp`.
+
+### What this does not cover
 
 - A client with write access that sends the same source and actor as `cy` is not
   told apart from it. See the last rule below.
@@ -151,7 +169,8 @@ transaction log keeps both. `approve` does the same with the version it replaces
 
 The rejection comes first, so a withdrawal that stops half way leaves the command
 not approved. It then ends with an error that names the approvals still in the
-store. Running it again finishes the work.
+store. Running it again finishes the work. The clock that dated an approval may have
+been ahead, so a ruling is always dated after the earlier ones about the same command.
 
 ## Approvals from the first version
 
@@ -173,10 +192,18 @@ The MCP tools are `people_find` and `people_record`. One function runs both
 surfaces, so the same input gives the same text, refusals included. `cy` reads the
 command, its approval and its hash from the store for every call.
 
-**Inputs.** One value has at most 10,000 characters. A number loses a plus sign and
-leading zeros, because the store compares spellings: `007`, `+7` and `7` are one
-value. If the zeros matter, the input has to be a string. An IRI with a hidden
-character, such as a direction mark, is refused.
+**Inputs.** One value has at most 10,000 characters. An IRI with a hidden character,
+such as a direction mark, is refused.
+
+**Numbers.** The store compares spellings, so `cy` gives each number one spelling:
+`007` and `+7` are `7`, `7.50` is `7.5`, `.5` is `0.5`, and `-0` is `0`. If the zeros
+matter, the input has to be a string. Another program can have stored `7.50`:
+
+- A read that matches no row says which spelling it looked for. If only some rows are
+  spelled that way, it shows only those. A query that compares with
+  `FILTER(?price = $price)` finds every spelling.
+- A write to a node that has the same number in another spelling is refused, and the
+  refusal shows that spelling.
 
 **A read** sends the approved query to the default graph, unless the query names
 another one. Each `$name` is replaced as a whole token by a typed, escaped RDF
@@ -202,6 +229,10 @@ and shows 50 rows, like `cy recall`; `limit` raises that.
 6. The record is read back. If the node now has a second value or class, the answer
    is CONFLICT, exit code 4. Nothing is deleted.
 
+If graph routes send the default graph to another store, steps 2, 3, 5 and 6 all ask
+that store. The command and its approval stay in the store at home. A read asks the store
+at home too, so it does not find such a record.
+
 What remains, because these steps are separate calls to the store:
 
 - **Two writers at the same moment.** Both values can end up in the store. The one
@@ -223,6 +254,10 @@ A first word that `cy` does not know, such as a typo, waits at most two seconds 
 the store. Without an answer it is the usual usage error, exit code 2, with one more
 line that the store did not answer. An unknown MCP tool gets the same line.
 
+The list of MCP tools waits at most five seconds for the store, all its reads together.
+After that no pendant command is offered, standard error says that they are UNKNOWN, and
+the other tools of `cy mcp` are listed as usual.
+
 ## Several pendants at the same time
 
 Each pendant has its own graph, `urn:camayoc:interfaces:<name>`, and its own
@@ -235,6 +270,8 @@ as they are.
   name is not affected, so its command still runs and can still be approved.
 - **Two pendants are promoted into the same graph.** The command then has two
   recipes and does not run. The refusal names both sources.
+- **Two commands in one graph claim the same name.** Neither counts. The name is
+  refused everywhere: when run, in `--help`, in the MCP tools and by `approve`.
 - **`cy` already uses the name.** Its own command stays, and the pendant's commands
   are refused by name.
 

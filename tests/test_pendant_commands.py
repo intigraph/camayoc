@@ -98,8 +98,10 @@ class Values(unittest.TestCase):
             self.assertEqual(pendant_commands._term('x', type_, text), pendant_commands._term('x', type_, native))
 
     def test_one_number_has_one_spelling(self):
-        for type_, spellings in (('integer', {'007': '7', '+7': '7', '+007': '7', '-07': '-7', '000': '0', '70': '70'}),
-                                 ('decimal', {'007': '7', '+7.50': '7.50', '-00.5': '-0.5', '.5': '.5', '0.05': '0.05'})):
+        for type_, spellings in (('integer', {'007': '7', '+7': '7', '+007': '7', '-07': '-7', '000': '0', '70': '70',
+                                              '-0': '0', '+0': '0', '-00': '0'}),
+                                 ('decimal', {'007': '7', '+7.50': '7.5', '-00.5': '-0.5', '.5': '0.5', '0.05': '0.05', '7.': '7',
+                                              '7.0': '7', '-0': '0', '-.0': '0', '100': '100', '100.10': '100.1'})):
             for text, value in spellings.items():
                 with self.subTest(type_, text=text):
                     self.assertEqual(f'"{value}"^^<{XSD}{type_}>', pendant_commands._term('x', type_, text))
@@ -511,6 +513,58 @@ class OnBothSurfaces(Runs):
         self.assertEqual(pendant_commands.MOST_TEXT,
                          self.tools()[0]['long_by_text']['inputSchema']['properties']['text']['maxLength'])
 
+    def test_a_number_in_another_spelling_is_never_a_silent_miss(self):
+        inputs = {'price': ('decimal', False, ''), 'count': ('integer', False, '')}
+        self.put('num', write('num.record', inputs, 'ex:Thing')
+                 + ''.join(read(f'num.by-{key}', f'SELECT ?x WHERE {{ ?x <http://example.org/{key}> ${key} }}',
+                                {key: (type_, True, '')}) for key, (type_, _, _) in inputs.items()))
+        node = 'http://example.org/num'
+        for price, count in (('7.50', '-0'), ('7.5', '0'), ('+07.500', '00')):
+            self.assertEqual(0, self.both('num.record', {'id': node, 'price': price, 'count': count})[0])
+            self.assertEqual({('type', 'http://example.org/Thing'), ('price', '7.5'), ('count', '0')}, self.held(node))
+            self.assertEqual((0, json.dumps({'x': node})), self.both('num.by-price', {'price': price}))
+            self.assertEqual((0, json.dumps({'x': node})), self.both('num.by-count', {'count': count}))
+        # Something else than cy wrote these.
+        other = 'http://example.org/num-other'
+        self.data(f'<{other}> a ex:Thing ; ex:price "8.50"^^xsd:decimal ; ex:count "007"^^xsd:integer .')
+        held = self.held(other)
+        for key, value, looked in (('price', '8.50', '8.5'), ('count', '007', '7')):
+            self.assertEqual((0, 'no rows match; the store may compare numbers by their spelling, and this looked for '
+                                 f'{key} as {looked}'), self.both(f'num.by-{key}', {key: value}))
+            code, text = self.both('num.record', {'id': other, key: value})
+            self.assertEqual((2, f'REFUSED: <{other}> already has the same value for http://example.org/{key} as {value}, '
+                                 'which the store would keep as a second value. Nothing was written'), (code, text))
+        code, text = self.both('num.record', {'id': other, 'price': '9'})
+        self.assertIn('already has another value for http://example.org/price', text)
+        self.assertEqual(held, self.held(other))
+
+    def test_a_slow_store_does_not_hold_up_the_other_tools(self):
+        """Every single answer is in time. All of them together are not."""
+        self.assertEqual(5, pendant_commands.TOOLS_SECONDS)
+        self.put('slow', people('slow'))
+        real, sent = quipu.Client._request_once, []
+
+        def slow(client, path, body=None, timeout=None):
+            sent.append(path)
+            time.sleep(0.4)
+            return real(client, path, body, timeout)
+        own = {t['name'] for t in json.loads(mcp.TOOLS.read_text())['tools']}
+        with (mock.patch.object(pendant_commands, 'TOOLS_SECONDS', 1.0), mock.patch.object(quipu.Client, '_request_once', slow),
+              contextlib.redirect_stderr(io.StringIO()) as err):
+            start = time.monotonic()
+            listed = {t['name'] for t in mcp.tools()}
+            took = time.monotonic() - start
+            self.assertLess(took, 2)
+            self.assertGreater(len(sent), 1)
+            time.sleep(1)  # what was left running stops at the same deadline
+            before = len(sent)
+            time.sleep(1)
+            self.assertEqual(before, len(sent))
+        self.assertLessEqual(own, listed)
+        self.assertNotIn('slow_find', listed)
+        self.assertIn('which pendant commands are approved is UNKNOWN', err.getvalue())
+        self.assertIn('slow_find', self.tools()[0])
+
     def test_text_of_the_store_in_an_error_is_made_visible(self):
         self.put('esc', people('esc'))
         with mock.patch.object(quipu.Client, 'knot', side_effect=quipu.QuipuError('bad \x1b[2K\u202e\x9b')):
@@ -623,6 +677,26 @@ class SeveralPendants(Runs):
         self.assertEqual(1, listed.count('owner.find  READS  approved by '))
         self.assertEqual(1, listed.count('owner.find  cannot be used: it does not belong to claim'))
 
+    def test_a_name_claimed_twice_in_one_graph_is_offered_nowhere(self):
+        self.put('dup', people('dup'))
+        self.assertEqual(0, self.both('dup.find', {'name': 'x'})[0])
+        self.data(command('dup.other', 'read', 'Other', 'ex:FindInput').replace('commandName "dup.other"', 'commandName "dup.find"'),
+                  commands.GRAPH + 'dup')
+        why = '2 commands in urn:camayoc:interfaces:dup claim this name, so none of them counts'
+        self.assertEqual((2, f'REFUSED: dup.find cannot be used: {why}'), self.both('dup.find', {'name': 'x'}))
+        tools, err = self.tools()
+        self.assertNotIn('dup_find', tools)
+        self.assertIn('dup_record', tools)
+        self.assertIn(f'no tool for dup.find: {why}', err)
+        code, out, _ = self.cy('dup', '--help')
+        self.assertEqual(0, code)
+        self.assertNotIn('READS.', out)
+        self.assertIn('WRITES one http://example.org/Person.', ' '.join(out.split()))
+        self.assertIn(f'dup.find cannot run: {why}', out)
+        listed = self.cy('commands', 'list')[1]
+        self.assertIn(f'dup.find  cannot be used: {why}', listed)
+        self.assertNotIn('dup.find  READS', listed)
+
     def test_two_pendants_under_one_name_run_neither(self):
         self.put('same', people('same'))
         other = {'query': base.FIND.format(field='label')}
@@ -656,6 +730,67 @@ class SeveralPendants(Runs):
             self.assertIn('geo.find: `cy geo` already exists', self.tool('geo_find', {'name': 'x'})[1])
             self.assertIn('geo.find  skipped: `cy geo` already exists', self.cy('commands', 'list')[1])
             self.assertEqual(2, self.cy('geo', 'find', '--name', 'x')[0])
+
+
+@base.requires_store_id
+class WritesGoToAnotherStore(Runs):
+    """Graph routes send the default graph elsewhere. The command and its approval stay at home."""
+    @classmethod
+    def setUpClass(cls):
+        cls.serve()
+        cls.home = cls.server
+        cls.serve()
+        cls.away, cls.server = cls.server, cls.home
+
+    def test_the_conflict_check_and_the_read_back_ask_the_store_that_was_written_to(self):
+        self.put('routed', people('routed'))
+        node, other = 'http://example.org/routed', 'http://example.org/routed-other'
+        with mock.patch.dict(os.environ, QUIPU_SERVER=self.away.base):
+            self.away.request('/knot', {'turtle': PREFIXES + f'<{other}> a ex:Person ; ex:name "Away" .', 'actor': 't', 'source': 't'})
+        self.data(f'<{node}> a ex:Person ; ex:name "Home" .')  # no conflict: nothing is written here
+        self.routes(quipu.ROOT_GRAPH, endpoint=self.away.base)
+        asked, once = [], quipu.Client._request_once
+        with mock.patch.object(quipu.Client, '_request_once', lambda c, *a: asked.append((c.written, a[0])) or once(c, *a)):
+            self.assertEqual((0, f'Recorded <{node}> as <http://example.org/Person>.\n', ''),
+                             self.cy('routed', 'record', '--id', node, '--name', 'Mine'))
+        self.assertEqual(2, asked.count((quipu.ROOT_GRAPH, '/query')))  # before and after
+        code, _, err = self.cy('routed', 'record', '--id', other, '--name', 'Mine')
+        self.assertEqual(2, code)
+        self.assertIn('already has another value for http://example.org/name', err)
+        self.assertEqual({('type', 'http://example.org/Person'), ('name', 'Home')}, self.held(node))
+        self.assertEqual(set(), self.held(other))
+        with mock.patch.dict(os.environ, QUIPU_SERVER=self.away.base):
+            self.assertEqual({('type', 'http://example.org/Person'), ('name', 'Mine')}, self.held(node))
+            self.assertEqual({('type', 'http://example.org/Person'), ('name', 'Away')}, self.held(other))
+
+    def test_a_second_value_that_arrives_there_is_a_conflict(self):
+        self.put('race2', people('race2'))
+        node = 'http://example.org/race2'
+        self.routes(quipu.ROOT_GRAPH, endpoint=self.away.base)
+        real, seen = pendant_commands._values, []
+
+        def values(*args):
+            found = real(*args)
+            if not seen:
+                self.away.request('/knot', {'turtle': PREFIXES + f'<{node}> a ex:Person ; ex:name "Other" .', 'actor': 't', 'source': 't'})
+            seen.append(found)
+            return found
+        with mock.patch.object(pendant_commands, '_values', values):
+            code, _, err = self.cy('race2', 'record', '--id', node, '--name', 'Mine')
+        self.assertEqual(4, code, err)
+        self.assertIn('more than one value for http://example.org/name', err)
+
+    def test_the_route_lends_its_own_credential(self):
+        self.routes(quipu.ROOT_GRAPH, endpoint=self.away.base)
+        sent = []
+
+        def urlopen(request, timeout):
+            sent.append((request.full_url, request.get_header('Authorization')))
+            return contextlib.nullcontext(io.BytesIO(b'{"rows": []}'))
+        with mock.patch.dict(os.environ, QUIPU_AUTH_TOKEN='home'), mock.patch('urllib.request.urlopen', urlopen):
+            quipu.Client().query('SELECT ?s WHERE { ?s ?p ?o }')
+            quipu.Client(written=quipu.ROOT_GRAPH).query('SELECT ?s WHERE { ?s ?p ?o }')
+        self.assertEqual([(self.home.base + '/query', 'Bearer home'), (self.away.base + '/query', 'Bearer example')], sent)
 
 
 @base.requires_store_id

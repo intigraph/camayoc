@@ -7,7 +7,8 @@
   version of `cy commands` do not count; `cy commands list` names them. What that
   version revoked stays not approved.
 - `cy commands revoke` takes back every approval of a command, whoever gave it. If
-  it stops half way it says what is left, and running it again finishes the work.
+  it stops half way it says what is left, and running it again finishes the work. It
+  also holds if the clock that dated the approval was ahead.
 
 ## 0.1.17 — preparation
 
