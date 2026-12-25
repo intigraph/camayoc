@@ -27,6 +27,9 @@ passes otherwise.
   if no single entry has the group head, if the comparison with the base is
   unreadable, incomplete or longer than 250 commits, or if a commit on that path
   is not the head of a single entry.
+  The queue can change while it is read. A failed or inconsistent read is
+  therefore repeated from the start, up to five times within about 30 seconds,
+  before the group fails.
 - Labels are read live through the REST API at run time and never taken from
   the event payload. A re-run therefore reports the label state at the time it
   runs.

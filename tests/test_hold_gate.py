@@ -37,6 +37,12 @@ if path == "graphql":
     # "graphql" is one response, or {"pages": {cursor: response}} where the
     # first page is keyed by "".
     answer = fixture["graphql"]
+    # A list holds one answer per call; the last one repeats. None fails the call.
+    if isinstance(answer, list):
+        call = open(os.environ["HOLD_GATE_CALLS"]).read().split().count("graphql")
+        answer = answer[min(call, len(answer)) - 1]
+        if answer is None:
+            sys.exit("502 Bad Gateway")
     if isinstance(answer, dict) and "pages" in answer:
         if after not in answer["pages"]:
             sys.exit("unknown cursor " + after)
@@ -143,6 +149,9 @@ class HoldGate(unittest.TestCase):
             gh = tmp / "gh"
             gh.write_text(STUB)
             gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
+            pause = tmp / "sleep"
+            pause.write_text('#!/bin/sh\necho "sleep-$1" >> "$HOLD_GATE_CALLS"\n')
+            pause.chmod(pause.stat().st_mode | stat.S_IXUSR)
             fixture = tmp / "fixture.json"
             data = {"labels": labels, "graphql": graphql,
                     "compare": compare(HEAD) if cmp is None else cmp}
@@ -294,6 +303,32 @@ class HoldGate(unittest.TestCase):
         self.assertIn("Cannot read the merge queue", result.stdout)
         self.assertNotIn("PASS", result.stdout)
         self.assertNotIn("repos/o/r/issues/20/labels", calls)
+
+    def test_queue_that_changes_during_the_read_is_read_again(self):
+        good = queue((1, HEAD, 20))
+        # The page holds fewer entries than its own total, or the call fails.
+        for name, first in (("short page", queue((1, HEAD, 20), total=2)), ("no answer", None)):
+            for labels, code in (([], 0), (["hold"], 1)):
+                with self.subTest(name, labels=labels):
+                    result, calls = self.run_gate(group(20), {"20": labels}, [first, first, good])
+                    self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                    self.assertEqual(calls, ["graphql", "sleep-2", "graphql", "sleep-4", "graphql",
+                                             COMPARE, "repos/o/r/issues/20/labels"])
+
+    def test_an_entry_of_an_abandoned_read_does_not_count(self):
+        # The first read still lists #19 with this head. Only the second counts.
+        result, calls = self.run_gate(group(20), {"19": ["hold"], "20": []},
+                                      [queue((1, HEAD, 19), total=2), queue((1, HEAD, 20))])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("repos/o/r/issues/19/labels", calls)
+
+    def test_queue_that_never_answers_completely_fails_closed_after_five_reads(self):
+        result, calls = self.run_gate(group(20), {"20": []}, queue((1, HEAD, 20), total=2))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("::error::The merge queue for 'main' answered incompletely", result.stdout)
+        self.assertNotIn("PASS", result.stdout)
+        self.assertEqual(calls, ["graphql", "sleep-2", "graphql", "sleep-4", "graphql",
+                                 "sleep-8", "graphql", "sleep-16", "graphql"])
 
     def test_long_queue_with_unbuilt_entries_passes_when_none_held(self):
         # A 44-entry queue: entries behind the building groups have no head

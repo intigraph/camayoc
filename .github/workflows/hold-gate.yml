@@ -17,8 +17,9 @@ name: Hold gate
 # exactly one queue entry, and those entries are the PRs checked. Queue positions
 # do not name members, because an entry listed ahead need not be in the group.
 # Other entries, including ones not yet built (no head commit), are counted but
-# not checked. Commit subjects are never trusted either. Any incomplete or
-# inconsistent answer fails the group.
+# not checked. Commit subjects are never trusted either. An incomplete or
+# inconsistent answer is read again, up to five times in all, and then fails the
+# group.
 #
 # A hold added after the group's run has already passed is not caught here;
 # hold-dequeue.yml removes the PR from the queue and disarms auto-merge when the
@@ -81,66 +82,81 @@ jobs:
               # the rows must add up to the queue's totalCount on every page,
               # or the group fails.
               base_branch="${QUEUE_BASE_REF#refs/heads/}"
-              rows=""
-              total=""
-              cursor=""
-              pages=0
-              while :; do
-                pages=$((pages + 1))
-                if [ "$pages" -gt 50 ]; then
-                  echo "::error::The merge queue for '$base_branch' did not end within 50 pages; refusing to guess its members."
-                  exit 1
-                fi
-                after=()
-                if [ -n "$cursor" ]; then after=(-f after="$cursor"); fi
-                if ! page="$(gh api graphql \
-                  -F owner="${REPO%%/*}" -F name="${REPO#*/}" -f branch="$base_branch" "${after[@]}" \
-                  -f query='query($owner: String!, $name: String!, $branch: String!, $after: String) {
-                    repository(owner: $owner, name: $name) {
-                      mergeQueue(branch: $branch) {
-                        entries(first: 100, after: $after) {
-                          totalCount
-                          pageInfo { hasNextPage endCursor }
-                          nodes { position headCommit { oid } pullRequest { number } }
+              # One read can be inconsistent while entries join or leave the
+              # queue. It is read again, whole, before the group fails.
+              read_queue() {
+                rows=""
+                total=""
+                cursor=""
+                pages=0
+                while :; do
+                  pages=$((pages + 1))
+                  if [ "$pages" -gt 50 ]; then
+                    problem="The merge queue for '$base_branch' did not end within 50 pages; refusing to guess its members."
+                    return 1
+                  fi
+                  after=()
+                  if [ -n "$cursor" ]; then after=(-f after="$cursor"); fi
+                  if ! page="$(gh api graphql \
+                    -F owner="${REPO%%/*}" -F name="${REPO#*/}" -f branch="$base_branch" "${after[@]}" \
+                    -f query='query($owner: String!, $name: String!, $branch: String!, $after: String) {
+                      repository(owner: $owner, name: $name) {
+                        mergeQueue(branch: $branch) {
+                          entries(first: 100, after: $after) {
+                            totalCount
+                            pageInfo { hasNextPage endCursor }
+                            nodes { position headCommit { oid } pullRequest { number } }
+                          }
                         }
                       }
-                    }
-                  }' \
-                  --jq '.data.repository.mergeQueue.entries
-                    | "total \(.totalCount)",
-                      "next \(.pageInfo.hasNextPage) \(.pageInfo.endCursor)",
-                      (.nodes[] | "\(.position) \(.headCommit.oid // "-") \(.pullRequest.number)")')"; then
-                  echo "::error::Cannot read the merge queue for '$base_branch'."
-                  exit 1
+                    }' \
+                    --jq '.data.repository.mergeQueue.entries
+                      | "total \(.totalCount)",
+                        "next \(.pageInfo.hasNextPage) \(.pageInfo.endCursor)",
+                        (.nodes[] | "\(.position) \(.headCommit.oid // "-") \(.pullRequest.number)")')"; then
+                    problem="Cannot read the merge queue for '$base_branch'."
+                    return 1
+                  fi
+                  page_total="$(printf '%s\n' "$page" | sed -n 's/^total //p')"
+                  if ! printf '%s\n' "$page_total" | grep -Eqx '[0-9]+' \
+                    || { [ -n "$total" ] && [ "$page_total" != "$total" ]; }; then
+                    problem="The merge queue for '$base_branch' answered incompletely; refusing to guess its members."
+                    return 1
+                  fi
+                  total="$page_total"
+                  page_rows="$(printf '%s\n' "$page" | grep -Ev '^(total|next) ' || true)"
+                  rows="$(printf '%s\n%s' "$rows" "$page_rows")"
+                  next="$(printf '%s\n' "$page" | sed -n 's/^next //p')"
+                  case "$next" in
+                    "false "*) break ;;
+                    "true "?*)
+                      new_cursor="${next#true }"
+                      if [ "$new_cursor" = "null" ] || [ "$new_cursor" = "$cursor" ]; then
+                        problem="The merge queue for '$base_branch' answered incompletely; refusing to guess its members."
+                        return 1
+                      fi
+                      cursor="$new_cursor" ;;
+                    *)
+                      problem="The merge queue for '$base_branch' answered incompletely; refusing to guess its members."
+                      return 1 ;;
+                  esac
+                done
+                rows="$(printf '%s' "$rows" | grep . || true)"
+                if [ "$(printf '%s\n' "$rows" | grep -Ecx '[0-9]+ ([0-9a-f]{40}|-) [0-9]+')" -ne "$total" ] \
+                  || [ "$(printf '%s\n' "$rows" | grep . | awk '{print $1}' | sort -u | grep -c .)" -ne "$total" ]; then
+                  problem="The merge queue for '$base_branch' answered incompletely; refusing to guess its members."
+                  return 1
                 fi
-                page_total="$(printf '%s\n' "$page" | sed -n 's/^total //p')"
-                if ! printf '%s\n' "$page_total" | grep -Eqx '[0-9]+' \
-                  || { [ -n "$total" ] && [ "$page_total" != "$total" ]; }; then
-                  echo "::error::The merge queue for '$base_branch' answered incompletely; refusing to guess its members."
-                  exit 1
-                fi
-                total="$page_total"
-                page_rows="$(printf '%s\n' "$page" | grep -Ev '^(total|next) ' || true)"
-                rows="$(printf '%s\n%s' "$rows" "$page_rows")"
-                next="$(printf '%s\n' "$page" | sed -n 's/^next //p')"
-                case "$next" in
-                  "false "*) break ;;
-                  "true "?*)
-                    new_cursor="${next#true }"
-                    if [ "$new_cursor" = "null" ] || [ "$new_cursor" = "$cursor" ]; then
-                      echo "::error::The merge queue for '$base_branch' answered incompletely; refusing to guess its members."
-                      exit 1
-                    fi
-                    cursor="$new_cursor" ;;
-                  *)
-                    echo "::error::The merge queue for '$base_branch' answered incompletely; refusing to guess its members."
-                    exit 1 ;;
-                esac
+              }
+              problem=""
+              for pause in 2 4 8 16 stop; do
+                if read_queue; then problem=""; break; fi
+                if [ "$pause" = stop ]; then break; fi
+                echo "$problem Reading it again in $pause s."
+                sleep "$pause"
               done
-              rows="$(printf '%s' "$rows" | grep . || true)"
-              if [ "$(printf '%s\n' "$rows" | grep -Ecx '[0-9]+ ([0-9a-f]{40}|-) [0-9]+')" -ne "$total" ] \
-                || [ "$(printf '%s\n' "$rows" | grep . | awk '{print $1}' | sort -u | grep -c .)" -ne "$total" ]; then
-                echo "::error::The merge queue for '$base_branch' answered incompletely; refusing to guess its members."
+              if [ -n "$problem" ]; then
+                echo "::error::$problem"
                 exit 1
               fi
               mine="$(printf '%s\n' "$rows" | awk -v head="$QUEUE_HEAD" '$2 == head')"
