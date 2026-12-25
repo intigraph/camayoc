@@ -42,7 +42,8 @@ def destination(home, path, body):
     Refuse rather than guessing targets from a regex or partially committing.
     An update whose caller names its one graph goes where that graph's writes go.
     """
-    if path in ('/query', '/ask', '/resolve', '/health', '/search', '/search/nodes', '/search_nodes', '/stats'):
+    if path in ('/query', '/ask', '/resolve', '/health', '/search', '/search/nodes', '/search_nodes', '/stats',
+                '/entity_history'):
         return home, None
     table = routes()
     if not table:

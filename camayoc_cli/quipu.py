@@ -23,7 +23,7 @@ from . import routing
 
 DEFAULT_SERVER = "http://localhost:3030"
 ROOT_GRAPH = "urn:quipu:graph:root"
-READ_PATHS = {"/query", "/ask", "/resolve", "/health", "/search"}
+READ_PATHS = {"/query", "/ask", "/resolve", "/health", "/search", "/entity_history"}
 _UNSAFE = re.compile(r"[^\x21-\x7e ]")
 
 

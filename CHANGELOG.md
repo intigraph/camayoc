@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Give your command approvals again.** `cy commands` now counts an approval only
+  if it wrote it in this store, for the approver it names. Approvals from the first
+  version of `cy commands` do not count; `cy commands list` names them. What that
+  version revoked stays not approved.
+- `cy commands revoke` takes back every approval of a command, whoever gave it. If
+  it stops half way it says what is left, and running it again finishes the work.
+
 ## 0.1.17 — preparation
 
 Supersedes 0.1.16, 0.1.15 and 0.1.14, which were prepared and merged but never
