@@ -28,3 +28,25 @@ Measured on 2026-11-28: **124 competency questions** across eleven slices —
 that counts query files, not covered questions. Re-run the coverage command
 and count the 66 `queries/*.json` plus one `queries/*.rq` file to refresh
 these figures.
+
+## Approving the commands in a store
+
+A pendant can carry commands as facts. Importing and promoting it does not make
+them runnable. `cy commands approve` is the step that approves them.
+
+| command | what it does |
+|---|---|
+| `cy commands approve <name>` | show each new or changed command with READS or WRITES, its query or record, its inputs, its source and the recipe it replaces, and ask once |
+| `cy commands list` | every command in the store, with who approved it, or that it is not approved; also what it skips, and malformed approvals |
+| `cy commands revoke <name>` | withdraw the approval of every command under a name |
+
+The approval is a fact in the store, so it applies to everyone who uses that
+store. A changed command cannot run until it is approved again, also when it goes
+back to an earlier recipe. Without a terminal, `approve` prints the
+preview and a digest, and `--accept <digest>` approves exactly what was shown.
+That records consent; it does not stop an agent that can write to the store.
+
+The store needs Quipu 0.19.11 or newer with its governance shapes and the recipe
+shapes. This version records approvals only; running the commands is not
+implemented yet. The [design](design/pendant-commands.md) says how a pendant
+carries a command and what comes next.
