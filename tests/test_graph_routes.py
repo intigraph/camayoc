@@ -94,6 +94,27 @@ class GraphRouteTests(unittest.TestCase):
             quipu.Client(self.home)._request('/update', {'update': 'INSERT DATA { GRAPH <urn:local> {} }'})
         self.assertEqual({'home': [], 'store': []}, self.writes)
 
+    def test_store_identity_is_read_at_home(self):
+        self.config.write_text(json.dumps({quipu.ROOT_GRAPH: {'endpoint': self.store,
+                                                              'credential_file': str(self.root / 'credential')}}))
+        self.assertEqual((self.home, None), routing.destination(self.home, '/stats', None))
+        self.assertEqual(self.store, routing.destination(self.home, '/knot', {})[0])
+
+    def test_an_update_of_one_named_graph_follows_that_graph(self):
+        update = {'update': 'DELETE DATA {}'}
+        self.assertEqual(self.store, routing.destination(self.home, '/update', {**update, 'graph': GRAPH})[0])
+        self.assertEqual((self.home, None), routing.destination(self.home, '/update', {**update, 'graph': 'urn:local'}))
+        with self.assertRaises(routing.RoutingError):
+            routing.destination(self.home, '/update', {**update, 'graph': ''})
+
+    def test_a_deletion_sends_nothing_for_text_that_is_no_iri(self):
+        client = quipu.Client(self.home)
+        for subject in ('urn:x> ?p ?o } } ; DROP ALL #', 'urn:x y', '?s', '_:b', ''):
+            with self.subTest(subject), patch.object(client, '_request') as sent:
+                with self.assertRaisesRegex(quipu.QuipuError, 'not an IRI'):
+                    client.delete_subjects(['urn:ok', subject], GRAPH, 'example', 'test')
+                sent.assert_not_called()
+
     def test_home_recall_returns_store_provenance_and_coverage(self):
         result = memory.recall('directive', {}, query='example rule', client=quipu.Client(self.home))
         self.assertEqual(0, result.code)

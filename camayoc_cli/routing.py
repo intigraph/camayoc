@@ -40,13 +40,14 @@ def destination(home, path, body):
 
     Unscoped SPARQL updates cannot be safely split between independent stores.
     Refuse rather than guessing targets from a regex or partially committing.
+    An update whose caller names its one graph goes where that graph's writes go.
     """
-    if path in ('/query', '/ask', '/resolve', '/health', '/search', '/search/nodes', '/search_nodes'):
+    if path in ('/query', '/ask', '/resolve', '/health', '/search', '/search/nodes', '/search_nodes', '/stats'):
         return home, None
     table = routes()
     if not table:
         return home, None
-    if path == '/update':
+    if path == '/update' and not (body or {}).get('graph'):
         raise RoutingError('SPARQL updates require a single explicit graph write when graph routes are configured; no write sent')
     body = body or {}
     if 'graph' in body and 'graphs' in body:

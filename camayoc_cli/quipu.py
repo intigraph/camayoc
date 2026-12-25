@@ -15,6 +15,7 @@ import re
 import socket
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -147,6 +148,9 @@ class Client:
         if bearer:
             headers["Authorization"] = f"Bearer {bearer}"
         data = None if body is None else json.dumps(body).encode()
+        if path == "/update" and body is not None:  # the SPARQL protocol has no JSON body; `graph` only routes it
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+            data = urllib.parse.urlencode({k: v for k, v in body.items() if k != "graph"}).encode()
         req = urllib.request.Request(endpoint + path, data=data, headers=headers,
                                      method="GET" if body is None else "POST")
         request_timeout = timeout or self.timeout
@@ -220,6 +224,20 @@ class Client:
             issues = out.get("issues") or []
             raise Refused(refusal_lines(issues) or ["Not recorded: the store refused the write."], issues)
         return out
+
+    def delete_subjects(self, subjects: list[str], graph: str, actor: str, source: str) -> dict:
+        """Retract every fact of `subjects` in one named graph; /retract only knows ROOT."""
+        wanted = " ".join(_iri(subject) for subject in subjects)
+        return self._request("/update", {
+            "graph": graph, "actor": actor, "source": source,
+            "update": f"DELETE {{ GRAPH {_iri(graph)} {{ ?s ?p ?o }} }} "
+                      f"WHERE {{ GRAPH {_iri(graph)} {{ VALUES ?s {{ {wanted} }} ?s ?p ?o }} }}"})
+
+
+def _iri(text: str) -> str:
+    if not re.fullmatch(r'[a-z][a-z0-9+.-]*:[^\s<>"{}|\\^`\x00-\x1f\x7f]+', text, re.IGNORECASE):
+        raise QuipuError("not an IRI; nothing was sent")
+    return f"<{text}>"
 
 
 def refusal_lines(issues: list[dict]) -> list[str]:
