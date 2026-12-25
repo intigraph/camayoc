@@ -326,7 +326,14 @@ def _thread(payload: dict, key: str, repo: dict) -> dict:
     cls = "GitHubDiscussion" if key == "discussion" else "GitHubPullRequest" if is_pr else "GitHubIssue"
     full = repo["properties"]["githubFullName"]
     number = _need(obj, "number", key, int)
-    return _entity(cls, obj, key, repo, number=True, label=f"{full}#{number}")
+    entity = _entity(cls, obj, key, repo, number=True, label=f"{full}#{number}")
+    if key == "issue" and is_pr:
+        # A comment describes the issue behind the pull request. That issue has its
+        # own database id, and its creation time can be a second later. The shape
+        # allows one time, so only the pull request's own payload states these two.
+        for name in ("githubCreatedAt", "githubDatabaseId"):
+            entity["properties"].pop(name, None)
+    return entity
 
 
 def _label(payload: dict, repo: dict) -> dict:
@@ -1764,7 +1771,12 @@ def merged_nodes(bodies: list[dict], candidate: dict) -> int:
 
 def merge_episodes(bodies: list[dict]) -> dict:
     """One deterministic episode, retaining activity identities and source evidence."""
-    nodes = {node["name"]: node for body in bodies for node in body["nodes"]}
+    nodes: dict[str, dict] = {}
+    for node in (node for body in bodies for node in body["nodes"]):
+        # As with separate writes: a later payload that leaves a property out
+        # does not take back what an earlier one stated.
+        earlier = nodes.get(node["name"], {}).get("properties", {})
+        nodes[node["name"]] = {**node, "properties": {**earlier, **node.get("properties", {})}}
     edges = {json.dumps(edge, sort_keys=True): edge for body in bodies for edge in body["edges"]}
     identity = _digest(*(json.dumps(body, sort_keys=True) for body in bodies))
     return dict(bodies[0], name=f"github:batch:{identity}",
