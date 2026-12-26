@@ -145,15 +145,20 @@ archive drops and the backfill are not counted.
 | `text_changed` | known item, title or body not seen before |
 | `baseline` | first sighting above version 1; may be an old item, so not classed |
 | `unchanged` | replay, status-only edit, or text already counted for this item |
-| `eligible`, `oversized`, `blank` | class of each `created` or `text_changed` text; the check accepts at most 2048 bytes of serialized title and body |
+| `eligible`, `blank` | class of each `created` or `text_changed` text |
+| `oversized` | each delivery above 2048 UTF-8 bytes of serialized title and body, including replays |
 | `over_limit` | the item's digest file was full; nothing was written |
 | `hook_error` | counting failed; the error type alone goes to stderr |
 
-Text is compared by a SHA-256 digest after NFC, LF and trailing-space
+Oversized deliveries increment only `oversized`. They bypass digest calculation
+and leave item files untouched. The next in-limit delivery compares against
+the saved history, or counts as a first sighting if none exists.
+
+In-limit text is compared by a SHA-256 digest after NFC, LF and trailing-space
 normalization. Each item has one file, named by a digest of its ID. Every file
 is mode 0600 and at most 2048 bytes; a larger state is never truncated or
 written. No title, body or item ID is stored.
 
 Limits: a create that is edited before its first delivery is a `baseline`; an
 interruption between the two file writes loses one count; one small file per
-observed item remains until the directory is removed.
+item observed within the limit remains until the directory is removed.

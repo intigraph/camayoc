@@ -21,8 +21,8 @@ MAX_TEXT_STATE = 2048
 MAX_STATE_FILE = 2048
 SCHEMA = 'seed-eligibility/v1'
 #: Each observation adds one of created, text_changed, baseline, unchanged,
-#: over_limit or hook_error. Only created and text_changed also add one of
-#: eligible, oversized or blank. A first sighting above version 1 may be an old
+#: oversized, over_limit or hook_error. Only created and text_changed also add
+#: eligible or blank. A first sighting above version 1 may be an old
 #: item, so it is a baseline and never enters the eligible denominator.
 COUNTERS = ('created', 'text_changed', 'baseline', 'unchanged',
             'eligible', 'oversized', 'blank', 'over_limit', 'hook_error')
@@ -45,10 +45,10 @@ def text_digest(title, body):
 
 def text_class(title, body):
     """Whether the advisory check would accept this exact, untruncated text."""
-    if not title.strip():
-        return 'blank'
     size = len(json.dumps({'title': title, 'body': body}, ensure_ascii=False).encode())
-    return 'eligible' if size <= MAX_TEXT_STATE else 'oversized'
+    if size > MAX_TEXT_STATE:
+        return 'oversized'
+    return 'eligible' if title.strip() else 'blank'
 
 
 def write_state(path, value):
@@ -80,7 +80,7 @@ def read_state(path):
 
 
 class Counters:
-    """One directory: `counters.json` plus one digest file per observed item.
+    """One directory: `counters.json` plus one digest file per in-limit item.
 
     The caller's existing single-writer lock covers this directory too.
     """
@@ -104,6 +104,9 @@ class Counters:
     def _observe(self, item, envelope):
         record = json.loads(envelope['description'])
         title, body, version = record['title'], record['description'], envelope['version']
+        classification = text_class(title, body)
+        if classification == 'oversized':
+            return ('oversized',)
         digest = text_digest(title, body)
         path = self._item_path(item)
         stored = read_state(path)
@@ -116,13 +119,13 @@ class Counters:
             return ('over_limit',)
         if stored is None and version != 1:
             return ('baseline',)
-        return ('created' if stored is None else 'text_changed', text_class(title, body))
+        return ('created' if stored is None else 'text_changed', classification)
 
     def observe(self, item, envelope):
         """Count one acknowledged delivery. Never raises an ordinary error.
 
-        The digest is stored before the counters, so an interruption between
-        the two loses one count and can never count the same text twice.
+        Oversized deliveries only increment a total, including on replay.
+        For other text, an interruption after storing the digest can lose a count.
         """
         try:
             self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)

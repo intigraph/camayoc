@@ -29,7 +29,7 @@ def envelope(title='Title', body='Body', version=1):
 
 def body_of(size):
     """A body whose {title, body} state serializes to exactly `size` bytes."""
-    return 'x' * (size - len(json.dumps({'title': 'T', 'body': ''}).encode()))
+    return 'é' + 'x' * (size - 2 - len(json.dumps({'title': 'T', 'body': ''}).encode()))
 
 
 class Store(unittest.TestCase):
@@ -91,7 +91,7 @@ class Counting(Store):
         for size, name in ((2048, 'eligible'), (2049, 'oversized')):
             with self.subTest(size=size):
                 body = body_of(size)
-                self.assertEqual(len(json.dumps({'title': 'T', 'body': body}).encode()), size)
+                self.assertEqual(len(json.dumps({'title': 'T', 'body': body}, ensure_ascii=False).encode()), size)
                 self.assertEqual(eligibility.text_class('T', body), name)
                 if name == 'eligible':
                     self.assertEqual(seed_schedule.request('T', body)['state']['body'], body)
@@ -99,9 +99,16 @@ class Counting(Store):
                     with self.assertRaises(ValueError):
                         seed_schedule.request('T', body)
         self.assertEqual(eligibility.text_class('T', '\u00e9' * 1024), 'oversized')  # bytes, not characters
-        for _ in range(2):  # an oversized text is still counted only once
-            self.hook.observe('demo-a', envelope(title='T', body=body_of(2049)))
-        self.assertEqual(self.counts(), {'created': 1, 'oversized': 1, 'unchanged': 1})
+
+    def test_oversized_replays_skip_all_item_state(self):
+        with mock.patch.object(eligibility, 'text_digest') as digest, \
+                mock.patch.object(self.hook, '_item_path') as path:
+            for title in ('T', 'T', ' '):
+                self.hook.observe('demo-a', envelope(title, body_of(2049), version=2))
+            digest.assert_not_called()
+            path.assert_not_called()
+        self.assertEqual(self.counts(), {'oversized': 3})
+        self.assertEqual(set(self.files()), {'counters.json'})
 
 
 class StateFiles(Store):
@@ -201,6 +208,36 @@ class Delivery(Store):
         receipt = self.tick(self.hook.observe, **self.version(1))[0]
         self.assertEqual((receipt['verified'], receipt['envelope_witness']['branch']), (1, 'stored-readback'))
         self.assertEqual((self.counts(), self.writes), ({'created': 1, 'eligible': 1}, 1))
+
+    def check_ack_boundary(self, lost_response):
+        for tx, size in enumerate((2049, 2048, 2049, 2048), start=10):
+            self.j.retain(page(tx))
+            changes = {nw.SCHEMA + 'name': 'T', nw.RDFS + 'label': 'T',
+                       nw.SCHEMA + 'description': body_of(size), **self.version(1)}
+            self.drop = lost_response
+            if lost_response:
+                self.assertEqual(self.tick(self.hook.observe, **changes)[0]['status'], 'UNKNOWN')
+            receipt = self.tick(self.hook.observe, **changes)[0]
+            self.assertEqual(receipt['verified'], 1)
+            if lost_response:
+                self.assertEqual(receipt['envelope_witness']['branch'], 'stored-readback')
+            files = self.files()
+            del files['counters.json']
+            if tx == 10:
+                self.assertEqual(files, {})
+                self.assertEqual(self.counts(), {'oversized': 1})
+            elif tx == 11:
+                self.assertEqual(len(files), 1)
+                saved = files
+            else:
+                self.assertEqual(files, saved)
+        self.assertEqual(self.counts(), {'oversized': 2, 'created': 1, 'eligible': 1, 'unchanged': 1})
+
+    def test_final_ack_byte_boundary(self):
+        self.check_ack_boundary(False)
+
+    def test_stored_readback_byte_boundary(self):
+        self.check_ack_boundary(True)
 
     def test_disabled_enabled_and_failing_hooks_deliver_identically(self):
         def broken(*_):
