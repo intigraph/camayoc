@@ -75,6 +75,17 @@ class HostLocalDeclarations(unittest.TestCase):
         self.assertNotIn('sample_list', {t['name'] for t in mcp.tools()})
         self.assertNotEqual(0, mcp.call('sample_list', {}).code)
 
+    def test_caller_context_refused_where_no_receipt_is_written(self):
+        self.configure(self.declarations)
+        with patch.object(adapter, 'cmd_list') as run:
+            for caller in (('reaction', 'event'), ('reaction', None)):
+                result = interfaces.call('sample.list', {'kind': 'contact'}, caller)
+                self.assertEqual(2, result.code)
+                self.assertIn('caller context', result.lines[0])
+            run.assert_not_called()
+            interfaces.call('sample.list', {'kind': 'contact'})
+            run.assert_called_once()
+
     def test_config_loads_a_local_declaration(self):
         self.configure(self.declarations)
         self.assertEqual([self.declarations], interfaces.declarations_dirs())

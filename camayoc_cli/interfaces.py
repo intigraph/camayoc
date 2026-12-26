@@ -134,11 +134,36 @@ def enabled():
     return {name for name in definitions() if (folder / (name + '.toml')).is_file()}
 
 
+def add_caller_options(parser):
+    """Accept caller context before the verb, apart from every declared parameter."""
+    # Dotted dests cannot collide with a declared parameter name.
+    parser.add_argument('--caller-reaction', dest='caller.reaction', metavar='LABEL',
+                        help='attribution only: label of the reaction making this call (needs --caller-event)')
+    parser.add_argument('--caller-event', dest='caller.event', metavar='EVENT_ID',
+                        help='attribution only: event ID of the firing (needs --caller-reaction)')
+    parser.add_argument('--caller-attempt', dest='caller.attempt', metavar='UUID4',
+                        help='attribution only: canonical lowercase UUIDv4 the caller made for this one attempt '
+                             '(needs --caller-reaction and --caller-event)')
+
+
+def split_caller(values):
+    """Separate parsed caller options from command arguments: (arguments, caller or None)."""
+    values = dict(values)
+    pair = (values.pop('caller.reaction', None), values.pop('caller.event', None))
+    attempt = values.pop('caller.attempt', None)
+    # An attempt without its pair stays visible here, so the call refuses it.
+    if attempt is not None:
+        return values, (*pair, attempt)
+    return values, None if pair == (None, None) else pair
+
+
 def add_parsers(sub):
     for name, domain in definitions().items():
         if name in sub.choices:
             raise DeclarationError(f'interface {name!r} conflicts with a built-in command')
-        verbs = sub.add_parser(name, help=f'{name}: declared interface commands').add_subparsers(dest='interface_verb', required=True)
+        domain_parser = sub.add_parser(name, help=f'{name}: declared interface commands')
+        add_caller_options(domain_parser)
+        verbs = domain_parser.add_subparsers(dest='interface_verb', required=True)
         for command in domain['commands']:
             from . import grant
             bindings = grant.bound(command['name'])
@@ -197,7 +222,7 @@ def resolve(name):
     return adapter.Domain(repo, cfg)
 
 
-def call(name, arguments):
+def call(name, arguments, caller=None):
     from . import grant
     arguments = grant.observe(name, arguments)
     domain_name, verb = name.split('.', 1)
@@ -207,7 +232,9 @@ def call(name, arguments):
         if command['runsVia'] in ('external-cli', 'quipu'):
             from . import external_cli
             config = Path.home() / '.config/camayoc/interfaces' / (domain_name + '.toml')
-            return external_cli.call(declaration, command, arguments, config)
+            return external_cli.call(declaration, command, arguments, config, caller)
+        if caller is not None:
+            raise adapter.Refused('caller context needs a command that writes receipts')
         specs = command.get('parameters', {})
         if set(arguments) - set(specs):
             raise adapter.Refused('unknown parameters')

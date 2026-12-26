@@ -225,7 +225,9 @@ def _main(argv: list[str] | None) -> int:
         return commands.main(args)
     if args.command in interfaces.definitions():
         command = args.command + "." + args.interface_verb
-        return _emit(interfaces.call(command, {k: v for k, v in vars(args).items() if k not in ("command", "interface_verb")}), False)
+        values, caller = interfaces.split_caller(
+            {k: v for k, v in vars(args).items() if k not in ("command", "interface_verb")})
+        return _emit(interfaces.call(command, values, caller), False)
     if args.command == "backlog":
         from . import offline
         print(json.dumps(offline.backlog()))

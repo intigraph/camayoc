@@ -171,5 +171,70 @@ bindings or unavailable recipes can therefore produce rejected receipts
 without program evidence. Verify receipts alongside the corresponding
 command bundle. Host paths, secrets and receipt files stay local.
 
+## Caller context
+
+An event-driven caller can name the firing that caused a call, and which of its
+attempts at that firing made it. The options go between the interface and the
+verb, so they never mix with command parameters:
+
+```bash
+cy brief --caller-reaction rikuy-release-pin --caller-event EVENT_ID \
+  --caller-attempt 3f2b8c1e-5d47-4a90-8e6b-0c9d1f2a3b4c \
+  rikuy-pin rikuy-v1.2.3
+```
+
+| Option | Value | Recorded on the Receipt as |
+| --- | --- | --- |
+| `--caller-reaction` | Reaction label | `https://w3id.org/intigraph/camayoc/core/ns#callerReaction` |
+| `--caller-event` | Stable event ID of the firing | `https://scbrown.github.io/quechua/ns#eventId` |
+| `--caller-attempt` (optional) | UUIDv4 of this one attempt | `https://w3id.org/intigraph/camayoc/core/ns#callerAttempt` |
+
+The Receipt already names its CommandCall, and the call names the command, so
+one receipt links reaction, firing and command. The reaction label and event ID
+together identify the firing. `eventId` is the existing term for a producer
+event identity. `callerReaction` and `callerAttempt` are new.
+`ontology/command-receipts.ttl` declares them, and the namespace builder carries
+them into the core namespace document. The public document lists them only after
+that generated file is next published. All three sit on the Receipt because the
+CommandCall shape is closed.
+
+- **Pairing.** Supply reaction and event together or not at all. Each value is 1 to 256
+  characters: an ASCII letter or digit, then letters, digits or
+  `._:/#@?&=+,~%-`. Half a pair or an invalid value is refused with exit 2 and
+  `REFUSED: invalid caller context` before any lookup or program runs. The
+  rejected Receipt has reason `validation` and never stores the refused value.
+- **Attempt.** The attempt needs the complete pair. It must be a canonical
+  lowercase UUIDv4, 36 characters with hyphens. An attempt without the pair, or
+  any other spelling, gets the same refusal as an invalid pair, and none of the
+  three values is stored. The caller makes a new UUID for each attempt and saves
+  it before the call, so it can find the Receipt of an attempt whose result it
+  never saw.
+- **Outcomes.** Asserted, no-op and rejected Receipts all carry a valid pair,
+  and the attempt when one was given.
+  A usage error from argument parsing still writes no Receipt.
+- **Attribution only.** These values are the caller's unverified statement. They
+  are not a warrant, and they are absent from the grant observation, argument digest,
+  recipe arguments, program environment and command output.
+- **No event deduplication here.** A replay under another event reuses evidence
+  by command and arguments as before, and its new Receipt names the new event.
+  One delivery per reaction and event stays the caller's responsibility.
+- **One Receipt per call.** Each call that reaches the adapter writes its own
+  Receipt, with its own ID and outcome. `cy` neither merges the Receipts of
+  repeated attempts nor checks that an attempt UUID is new. The caller keeps the
+  one logical record per event, reaction and command, and links these Receipts to
+  it. An attempt with no Receipt has an unknown result, not a successful one.
+- **Scope.** Commands that run via `external-cli` or `quipu` accept caller
+  context. Local-graph commands write no Receipt and refuse it. MCP tools do not
+  offer it. No environment variable sets it.
+
+Direct calls and calls with only the pair need no change. Direct Receipts carry
+none of the three properties, and pair-only Receipts carry no attempt. Older
+`cy` versions reject an option they do not know as a usage error, also with exit
+2 and no Receipt. A caller must therefore confirm that `cy <interface> --help`
+lists each option before passing it. A caller that requires attribution holds the
+call when an option is missing, rather than calling without it. To roll back,
+stop the caller from passing the options, then install the earlier version. It
+reads Receipts that carry these values.
+
 The shipped example is `interfaces/brief.toml`. For personal domains see
 [the public scope review](../public-scope-review.md).
