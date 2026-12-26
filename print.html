@@ -1085,6 +1085,26 @@ that adapter is implemented or independently certified.</p>
 unknown types and invalid mixed transactions leave every submitted subject
 absent; a valid proposed AdmissionPolicy is the positive writer control.</p>
 <div style="break-before: page; page-break-before: always;"></div><h1 id="releases"><a class="header" href="#releases">Releases</a></h1>
+<h2 id="v0121--preparation"><a class="header" href="#v0121--preparation">v0.1.21 — preparation</a></h2>
+<p>This is the first release in which approved pendant commands run. It selects the
+source through <code>d2dd25b70b9480c8299bc777718b6b1c87b63bb5</code>, after v0.1.20. This preparation changes versions,
+the changelog and this page only. Publication is pending the existing Release
+workflow; no tag, artifact digest or installation is claimed here.</p>
+<p>What users need to know is in the <a href="https://github.com/intigraph/camayoc/blob/main/CHANGELOG.md">changelog</a>:
+commands approved with an earlier version start to run after the upgrade, and a
+Quipu that contains <code>b181dc3a</code> (intigraph/quipu#1729) is needed to bring a
+pendant's commands into a store.</p>
+<p>The release runs of v0.1.17 and v0.1.20 ended red although both releases exist:</p>
+<div class="table-wrapper"><table><thead><tr><th>Run</th><th>Failed job</th><th>Missing from the release</th><th>Now</th></tr></thead><tbody>
+<tr><td>v0.1.17</td><td>Verify repository pendant assets, after 40 minutes</td><td>The repository pendant, for good: the receiver refused its <code>owl:sameAs</code> aliases</td><td>Fixed by #390</td></tr>
+<tr><td>v0.1.20, first try</td><td>Verify repository pendant assets, after 40 minutes</td><td>Nothing: the pendant arrived 81 minutes after the release, and that job passed when run again</td><td>Can happen again when the pendant producer is late</td></tr>
+<tr><td>v0.1.20, both tries</td><td>Notify signed apt repository: no token is configured</td><td>Nothing: the apt schedule packages releases without the notice</td><td>Fixed by #458, which warns instead</td></tr>
+</tbody></table>
+</div>
+<p>If only "Verify repository pendant assets" fails, look for the three
+<code>*-repository.pendant.tar.gz*</code> files on the release. Once they are there, run that
+job again alone. Do not move the tag or run the publish job again.</p>
+<p>Keep v0.1.20 for rollback and never overwrite a published tag.</p>
 <h2 id="v0117--preparation"><a class="header" href="#v0117--preparation">v0.1.17 — preparation</a></h2>
 <p>This release preparation selects the source changes through
 <code>0ebacb478c095335307ace929b659fc46b5abefc</code>, after v0.1.13. Publication is
