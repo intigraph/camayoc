@@ -8,6 +8,7 @@
 - [Claude Desktop extension](desktop-extension.md)
 - [Windows install guide](windows-desktop.md)
 - [Using it with agents](agents.md)
+- [Commands from a pendant](pendant-commands.md)
 - [Reference](reference.md)
 - [Governance resources](governance.md)
 - [Source releases](releases.md)
