@@ -1,0 +1,140 @@
+"""ask_signed_answers_v1 against synthetic cross-graph evidence, read by the reference reader."""
+import json
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from rdflib_guard import HAVE_RDFLIB, requires_rdflib
+import ask_answer_fixture as fx
+import ask_answer_reader as reader
+
+if HAVE_RDFLIB:
+    import rdflib
+
+QUERY = json.loads((Path(__file__).resolve().parents[1] / "queries/ask_signed_answers_v1.json").read_text())
+
+
+def render(asks, **graphs):
+    values = {p["name"]: p.get("default") for p in QUERY["params"]}
+    values.update(dict(project=fx.PROJECT, requests=fx.REQUESTS, answers=fx.ANSWERS), **graphs)
+    values.update({f"ask{i}": ask for i, ask in enumerate(asks, 1)})
+    text = QUERY["template"]
+    for name, value in values.items():
+        text = text.replace("{" + name + "}", value)
+    return text
+
+
+@requires_rdflib
+class AskSignedAnswers(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.asks = list(fx.want)
+        cls.sparql = render(cls.asks)
+        cls.store = rdflib.Dataset()
+        cls.store.parse(data=fx.nquads(), format="nquads")
+        cls.response = cls.ask(cls.sparql)
+
+    @classmethod
+    def ask(cls, sparql):
+        with patch("rdflib.plugins.sparql.SPARQL_LOAD_GRAPHS", False):
+            rows = [{str(k): v.toPython() if isinstance(v, rdflib.Literal) else str(v)
+                     for k, v in row.asdict().items()} for row in cls.store.query(sparql)]
+        return dict(query=QUERY["name"], sparql=sparql, rows=rows, count=len(rows), truncated=False)
+
+    def read(self, response=None, sparql=None, seen=None, listing=fx.LISTING, trust=fx.TRUST):
+        return reader.read(response or self.response, sparql or self.sparql, self.asks, trust,
+                           seen or fx.SEEN, listing)
+
+    def test_every_case(self):
+        got = self.read()
+        for ask, expected in fx.want.items():
+            with self.subTest(ask=ask):
+                self.assertEqual((got[ask]["state"], got[ask]["reason"]), expected)
+
+    def test_old_choice_is_history_with_the_revision_it_was_signed_at(self):
+        got = self.read()
+        for name in ("edited", "closed"):
+            old, = got[fx.PREFIX + name]["history"]
+            self.assertEqual((old["option"], old["signed_revision"]), ("Yes", 3))
+        again = got[fx.PREFIX + "asked-again"]
+        self.assertEqual((again["answer"]["option"], again["answer"]["signed_revision"]), ("Yes", 4))
+        self.assertEqual([h["option"] for h in again["history"]], ["No"])
+
+    def assertAllUnknown(self, got, reason):
+        self.assertEqual({(v["state"], v["reason"]) for v in got.values()}, {("unknown", reason)})
+
+    def test_incomplete_or_unadmitted_read_is_unknown_for_every_ask(self):
+        r = self.response
+        self.assertAllUnknown(self.read(dict(r, sparql=r["sparql"] + " ")), "query_not_admitted")
+        self.assertAllUnknown(self.read(dict(r, query="other")), "query_not_admitted")
+        self.assertAllUnknown(self.read(dict(r, error="partial")), "query_not_admitted")
+        self.assertAllUnknown(self.read(dict(r, truncated=True)), "incomplete")
+        self.assertAllUnknown(self.read(dict(r, count=r["count"] + 1)), "incomplete")
+        full = r["rows"] + [r["rows"][0]] * (reader.CAP - r["count"])
+        self.assertAllUnknown(self.read(dict(r, rows=full, count=len(full))), "incomplete")
+
+    def test_altered_evidence_in_one_row_is_unknown_for_that_ask(self):
+        def expect(row, change):
+            return dict(expect=json.dumps(change(json.loads(row["expect"]))))
+
+        def version_as_text(conditions):
+            return [dict(e, o=dict(e["o"], kind="str")) if e["p"] == fx.S + "version" else e for e in conditions]
+
+        for name, reason, change in (
+                ("answered", "wrong_ask", lambda r: expect(r, lambda e: e + e)),
+                ("answered", "wrong_ask", lambda r: expect(r, version_as_text)),
+                ("answered", "malformed", lambda r: dict(decision="urn:fixture:decision")),
+                ("later", "undeclared_action", lambda r: dict(action="comment")),
+                ("later", "undeclared_action", lambda r: dict(option="Yes"))):
+            with self.subTest(name=name, reason=reason):
+                ask = fx.PREFIX + name
+                rows = [dict(r, **change(r)) if r["ask"] == ask else r for r in self.response["rows"]]
+                got = self.read(dict(self.response, rows=rows))
+                self.assertEqual((got[ask]["state"], got[ask]["reason"]), ("unknown", reason))
+                self.assertEqual(got[fx.PREFIX + "retired-key"]["state"], "answered")
+
+    def test_ask_that_moved_since_the_consumer_read_it_is_unknown(self):
+        ask = fx.PREFIX + "answered"
+        got = self.read(seen=dict(fx.SEEN, **{ask: 4}))
+        self.assertEqual((got[ask]["state"], got[ask]["reason"]), ("unknown", "revision_moved"))
+
+    def test_a_graph_that_is_not_the_pinned_one_is_unknown_for_every_ask(self):
+        entry, = fx.LISTING["graphs"]
+        wrong = [dict(entry, iri="https://example.test/other"), dict(entry, **{"class": "draft"}), dict(entry, g=8),
+                 dict(entry, creation=dict(entry["creation"], timestamp="2030-01-02T00:00:00Z"))]
+        listings = [None, {}, dict(count=0, graphs=[]), dict(count=2, graphs=[entry]), dict(count=1, graphs=[entry] * 2)]
+        for listing in listings + [dict(count=1, graphs=[graph]) for graph in wrong]:
+            with self.subTest(listing=listing):
+                self.assertAllUnknown(self.read(listing=listing), "graph_not_verified")
+
+    def test_missing_operator_evidence_is_unknown_for_every_ask(self):
+        for name in fx.TRUST["evidence"]:
+            for value in (None, ""):
+                with self.subTest(name=name, value=value):
+                    trust = dict(fx.TRUST, evidence=dict(fx.TRUST["evidence"], **{name: value}))
+                    self.assertAllUnknown(self.read(trust=trust), "not_admitted")
+
+    def test_no_response_is_unknown_for_every_ask(self):
+        got = reader.read(None, self.sparql, self.asks, fx.TRUST, fx.SEEN, fx.LISTING)
+        self.assertAllUnknown(got, "query_not_admitted")
+
+    def test_missing_or_changed_control_is_unknown_for_every_ask(self):
+        control = fx.TRUST["control"]
+        for change in (dict(ask=fx.PREFIX + "missing"), dict(ask=fx.PREFIX + "wrong-signer"), dict(option="No"),
+                       dict(signed_revision=4), dict(attestation="urn:quipu:attest:" + "0" * 64)):
+            with self.subTest(change=change):
+                got = self.read(trust=dict(fx.TRUST, control=dict(control, **change)))
+                self.assertAllUnknown(got, "control_missing")
+        self.assertAllUnknown(self.read(trust=dict(fx.TRUST, signers={("fixture-retired", "urn:fixture:operator")})),
+                              "control_missing")
+
+    def test_an_absent_answers_graph_has_rows_but_no_decision_and_is_unknown(self):
+        sparql = render(self.asks, answers="https://example.test/absent")
+        response = self.ask(sparql)
+        self.assertEqual({r["ask"] for r in response["rows"]}, set(fx.SEEN))
+        self.assertFalse([r for r in response["rows"] if "decision" in r])
+        self.assertAllUnknown(self.read(response, sparql), "control_missing")
+
+
+if __name__ == "__main__":
+    unittest.main()
