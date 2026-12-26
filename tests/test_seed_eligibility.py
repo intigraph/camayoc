@@ -213,7 +213,7 @@ class Delivery(Store):
         for tx, size in enumerate((2049, 2048, 2049, 2048), start=10):
             self.j.retain(page(tx))
             changes = {nw.SCHEMA + 'name': 'T', nw.RDFS + 'label': 'T',
-                       nw.SCHEMA + 'description': body_of(size), **self.version(1)}
+                       nw.SCHEMA + 'description': body_of(size), **self.version(tx - 9)}
             self.drop = lost_response
             if lost_response:
                 self.assertEqual(self.tick(self.hook.observe, **changes)[0]['status'], 'UNKNOWN')
@@ -231,7 +231,7 @@ class Delivery(Store):
                 saved = files
             else:
                 self.assertEqual(files, saved)
-        self.assertEqual(self.counts(), {'oversized': 2, 'created': 1, 'eligible': 1, 'unchanged': 1})
+        self.assertEqual(self.counts(), {'oversized': 2, 'baseline': 1, 'unchanged': 1})
 
     def test_final_ack_byte_boundary(self):
         self.check_ack_boundary(False)
