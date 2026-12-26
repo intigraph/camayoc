@@ -22,6 +22,38 @@ labels retain their scope. All records must parse, including other graphs.
 Only the selected graph contributes evidence or counts. The parser preserves
 distinct literal lexical forms. Repeated RDF quads count once.
 
+## Attribute deliveries before batches
+
+An ingress batch merges several deliveries into one episode. The snapshot
+alone cannot say which delivery described which subject, so a batch across
+repositories stays ambiguous, and so do the fork descriptions of a pull
+request. Add `--deliveries evidence.json` to attribute each delivery with
+the [delivery plan](github-delivery-plan.md) first. The JSON object holds
+
+- `watches`, a list of authorized `node_id` and `full_name` bindings.
+- `admitted_types`, a list of `[entity name, class]` pairs proven without
+  the fork descriptions themselves.
+- `deliveries`, a list with one `authenticated_id`, `payload` and full
+  mapper `body` per activity, before batching and repository elision.
+
+The evidence contains webhook payloads. Keep it with the snapshot. It
+requires the configured ingress graph and can be at most 64 MiB.
+
+An episode is reconciled only when every activity it generated has a plan
+and the snapshot states that activity's planned repository. Each planned
+subject then takes the owner from its own delivery, if the snapshot states
+that membership too. Fork descriptions count as `foreign`, outside every
+repository. A fork with its own delivery keeps its quads, and only the
+link to the base delivery's episode is foreign. Everything else keeps the
+episode-wide rule below. The quads of a merged episode itself have no
+single owner and stay ambiguous when its deliveries span repositories.
+
+The report adds `foreign` and `deliveries`, with `supplied`, `reconciled`,
+`refused` and `unplanned_episodes` counts. A refused plan, a delivery
+missing from the snapshot or an unplanned episode prevents qualification.
+Malformed evidence or two deliveries for one activity exit 2. The
+[owner layout](github-owner-layouts.md) comparison refuses these reports.
+
 ## Reading the report
 
 - `source` counts distinct selected quads. `duplicates` counts extra selected
@@ -39,7 +71,8 @@ distinct literal lexical forms. Repeated RDF quads count once.
   `foreign_references` within the source repository's `quads`, never an
   extra quad. Unknown targets cannot establish a foreign reference.
 - Exit 0 requires a nonempty graph, the expected total, conservation
-  (`assigned + ambiguous + unassigned = source`) and zero unresolved quads.
+  (`assigned + foreign + ambiguous + unassigned = source`, with `foreign`
+  zero without delivery evidence) and zero unresolved quads.
   Exit 1 emits an unqualified report. Exit 2 refuses input or processing
   errors without totals. Limits are 8 MiB per LF-delimited line, 10,000
   reported repositories and three distinct ownership candidates per source

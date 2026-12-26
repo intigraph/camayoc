@@ -16,6 +16,7 @@ GENERATED = NamedNode("http://www.w3.org/ns/prov#wasGeneratedBy")
 DERIVED = NamedNode("http://www.w3.org/ns/prov#wasDerivedFrom")
 MAX_REPOSITORIES = 10000
 MAX_LINE = 8 * 1024 * 1024
+MAX_EVIDENCE = 64 * 1024 * 1024
 
 
 def ingest(db, stream, graph, membership, repository):
@@ -44,13 +45,92 @@ def ingest(db, stream, graph, membership, repository):
     return records
 
 
-def resolve(db, ns, total):
+def load_plans(path, ns):
+    """Plan every supplied delivery alone. Return plans by activity and the refused count."""
+    # Only evidence mode needs the ingress mapper.
+    import github_delivery_plan as planner
+
+    with path.open("rb") as stream:
+        raw = stream.read(MAX_EVIDENCE + 1)
+    if len(raw) > MAX_EVIDENCE:
+        raise ValueError("oversized delivery evidence")
+    plans, refused = {}, 0
+    try:
+        evidence = json.loads(raw)
+        watches = [planner.Watch(w["node_id"], w["full_name"]) for w in evidence["watches"]]
+        types = {(name, cls) for name, cls in evidence["admitted_types"]}
+        for delivery in evidence["deliveries"]:
+            try:
+                plan = planner.plan_delivery(
+                    delivery["body"], delivery["payload"], watches=watches,
+                    authenticated_id=delivery["authenticated_id"], admitted_types=types)
+            except planner.Refused:
+                refused += 1
+                continue
+            activity, _, repository = (str(NamedNode(ns + n["name"])) for n in plan.episode["nodes"][:3])
+            if activity in plans:
+                raise ValueError
+            owned = {str(NamedNode(ns + n["name"])) for n in plan.episode["nodes"]}
+            fork = plan.fork and str(NamedNode(ns + plan.fork.repository))
+            foreign = {fork, str(NamedNode(ns + plan.fork.branch))} if fork else set()
+            plans[activity] = repository, owned, fork, foreign
+    except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
+        raise ValueError("invalid or duplicate delivery evidence") from None
+    return plans, refused
+
+
+def attribute(db, ns, plans):
+    """Replace episode-wide inheritance with per-delivery owners where proven.
+
+    An episode qualifies only when each of its activities has a plan whose
+    repository the snapshot confirms. Return reconciled plans and the number
+    of activity episodes left to the episode-wide rule.
+    """
+    member, repository = str(NamedNode(ns + "inGitHubRepository")), str(NamedNode(ns + "GitHubRepository"))
+
+    def stated(s, p, o):
+        return db.execute("SELECT 1 FROM facts WHERE s=? AND p=? AND o=?", (s, p, o)).fetchone()
+
+    episodes = {}
+    for episode, activity in db.execute(
+            "SELECT g.o, g.s FROM facts a JOIN facts g ON g.s=a.s AND g.p=? WHERE a.p=? AND a.o=?",
+            (str(GENERATED), str(TYPE), str(NamedNode(ns + "GitHubActivity")))):
+        episodes.setdefault(episode, []).append(activity)
+    reconciled, unplanned = set(), 0
+    for episode, activities in episodes.items():
+        if not all(a in plans and stated(a, member, plans[a][0]) for a in activities):
+            unplanned += 1
+            continue
+        reconciled.update(activities)
+        owned, foreign, unproven = set(), set(), set()
+        for activity in activities:
+            base, names, fork, references = plans[activity]
+            for repo, subjects, group in ((base, names, owned), (fork, references, foreign)):
+                for s in subjects:
+                    # A plan claim the snapshot does not state competes with
+                    # the inherited evidence. It never replaces it.
+                    proven = (stated(s, str(TYPE), repository) if s == repo
+                              else stated(s, member, repo))
+                    (group if proven else unproven).add(s)
+                    db.execute("INSERT OR IGNORE INTO claims SELECT ?,? WHERE EXISTS "
+                               "(SELECT 1 FROM facts WHERE s=?)", (s, repo, s))
+        for s in (owned | foreign) - unproven:
+            db.execute("DELETE FROM provenance WHERE origin=? AND subject=?", (episode, s))
+            if s not in owned and stated(s, str(GENERATED), episode):
+                db.execute("INSERT INTO foreign_links VALUES (?,?)", (s, episode))
+    return len(reconciled), unplanned
+
+
+def resolve(db, ns, total, plans=None):
     # Only an activity anchors an episode in reverse. A fork branch
     # described by the same episode must never make it a fork delivery.
     db.execute("CREATE TABLE candidates(s, repo, PRIMARY KEY(s,repo)) WITHOUT ROWID")
     db.execute("CREATE TABLE provenance(origin, subject, PRIMARY KEY(origin,subject)) WITHOUT ROWID")
     db.execute("INSERT OR IGNORE INTO provenance SELECT o,s FROM facts WHERE p IN (?,?)",
                (str(GENERATED), str(DERIVED)))
+    db.execute("CREATE TABLE claims(s, repo, PRIMARY KEY(s,repo)) WITHOUT ROWID")
+    db.execute("CREATE TABLE foreign_links(s, episode, PRIMARY KEY(s,episode)) WITHOUT ROWID")
+    attributed = attribute(db, ns, plans) if plans is not None else None
     # UNION terminates cycles. Reject pathological fan-out rather than
     # silently counting a truncated set of competing ownership claims.
     limit = 3 * total + 1
@@ -60,6 +140,7 @@ def resolve(db, ns, total):
             SELECT s, o FROM facts WHERE p = :member
             UNION SELECT o, o FROM facts WHERE p = :member
             UNION SELECT s, s FROM facts WHERE p = :type AND o = :repository
+            UNION SELECT s, repo FROM claims
             UNION SELECT g.o, m.o FROM facts a
                 JOIN facts g ON g.s = a.s AND g.p = :generated
                 JOIN facts m ON m.s = a.s AND m.p = :member
@@ -82,9 +163,22 @@ def resolve(db, ns, total):
     db.execute("""INSERT INTO owners
                   SELECT s, CASE WHEN count(*) = 1 THEN min(repo) END
                   FROM candidates GROUP BY s""")
+    # Descriptions are foreign only when every origin is a planned fork reference.
+    db.execute("""CREATE TABLE foreign_subjects AS SELECT DISTINCT s FROM foreign_links l
+                  WHERE NOT EXISTS (SELECT 1 FROM facts f WHERE f.s = l.s AND f.p IN (?,?)
+                      AND NOT EXISTS (SELECT 1 FROM foreign_links k WHERE k.s = f.s
+                                      AND k.episode = f.o AND f.p = ?))""",
+               (str(GENERATED), str(DERIVED), str(GENERATED)))
+    return attributed
 
 
-def census(path, graph, namespace, expected):
+def census(path, graph, namespace, expected, deliveries=None):
+    plans = None
+    if deliveries is not None:
+        import github_ingress as ingress
+        if graph != ingress.graph_iri():
+            raise ValueError("delivery plans cover only the ingress graph")
+        plans, refused = load_plans(deliveries, namespace)
     graph = NamedNode(graph)
     member = NamedNode(namespace + "inGitHubRepository")
     repository = NamedNode(namespace + "GitHubRepository")
@@ -95,15 +189,20 @@ def census(path, graph, namespace, expected):
             records = ingest(db, stream, graph, member, repository)
         total, links = db.execute("SELECT count(*), count(CASE WHEN p=? THEN 1 END) FROM facts",
                                   (str(member),)).fetchone()
-        resolve(db, namespace, total)
+        attributed = resolve(db, namespace, total, plans)
         repositories = {}
-        ambiguous = unassigned = assigned = 0
-        for repo, missing, count, foreign in db.execute("""
-            SELECT a.repo, a.s IS NULL, count(*), count(CASE WHEN b.repo <> a.repo THEN 1 END)
+        ambiguous = unassigned = assigned = excluded = 0
+        for repo, missing, fork, count, foreign in db.execute("""
+            SELECT a.repo, a.s IS NULL, a.repo IS NOT NULL AND (
+                       f.s IN (SELECT s FROM foreign_subjects) OR f.p = ? AND EXISTS (
+                           SELECT 1 FROM foreign_links l WHERE l.s = f.s AND l.episode = f.o)) AS fork,
+                   count(*), count(CASE WHEN b.repo <> a.repo THEN 1 END)
             FROM facts f LEFT JOIN owners a ON a.s = f.s LEFT JOIN owners b ON b.s = f.o
-            GROUP BY a.repo, a.s IS NULL
-        """):
-            if missing:
+            GROUP BY a.repo, a.s IS NULL, fork
+        """, (str(GENERATED),)):
+            if fork:
+                excluded += count
+            elif missing:
                 unassigned = count
             elif repo is None:
                 ambiguous = count
@@ -112,11 +211,18 @@ def census(path, graph, namespace, expected):
                     raise ValueError("repository report exceeds census bound")
                 assigned += count
                 repositories[repo[1:-1]] = dict(quads=count, foreign_references=foreign)
-        reconciled = assigned + ambiguous + unassigned == total == expected
-        return dict(graph=graph.value, expected=expected, source=total, duplicates=records - total,
+        reconciled = assigned + excluded + ambiguous + unassigned == total == expected
+        report = dict(graph=graph.value, expected=expected, source=total, duplicates=records - total,
                     memberships=links, assigned=assigned, ambiguous=ambiguous, unassigned=unassigned,
                     repositories=repositories, reconciled=reconciled,
                     qualified=bool(total and reconciled and not (ambiguous or unassigned)))
+        if plans is not None:
+            matched, unplanned = attributed
+            supplied = len(plans) + refused
+            report.update(foreign=excluded, deliveries=dict(
+                supplied=supplied, reconciled=matched, refused=refused, unplanned_episodes=unplanned))
+            report["qualified"] = report["qualified"] and matched == supplied and not unplanned
+        return report
 
 
 def main(argv=None):
@@ -125,9 +231,11 @@ def main(argv=None):
     parser.add_argument("--graph", required=True)
     parser.add_argument("--namespace", required=True, help="GitHub vocabulary base including delimiter")
     parser.add_argument("--expected", type=int, required=True, help="independent unique source graph count")
+    parser.add_argument("--deliveries", type=Path,
+                        help="JSON watches, admitted_types and per-delivery mapper evidence")
     args = parser.parse_args(argv)
     try:
-        result = census(args.snapshot, args.graph, args.namespace, args.expected)
+        result = census(args.snapshot, args.graph, args.namespace, args.expected, args.deliveries)
     except (OSError, ValueError, sqlite3.Error) as exc:
         print(f"census refused: {exc}", file=sys.stderr)
         return 2
