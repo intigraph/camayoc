@@ -1,18 +1,46 @@
 # Changelog
 
-## Unreleased
+## 0.1.21 — preparation
 
-- **Give your command approvals again.** `cy commands` now counts an approval only
-  if it wrote it in this store, for the approver it names. Approvals from the first
-  version of `cy commands` do not count; `cy commands list` names them. What that
-  version revoked stays not approved.
+**Approved pendant commands run.** A pendant can bring commands. Each one runs as
+`cy <name> <command>` and as the MCP tool `<name>_<command>`, but only after
+`cy commands approve <name>` in the store that uses it. See
+[Commands from a pendant](docs/pendant-commands.md).
+
+Before you upgrade:
+
+- **Commands approved with an earlier version start to run after the upgrade.** There
+  is no setting that keeps them off. Look at `cy commands list` first, and take back
+  what you do not want with `cy commands revoke <name>`. This concerns you only if you
+  ran `cy` from a source checkout: no earlier release has `cy commands`.
+- **Approvals from the very first version of `cy commands` do not count. Give them
+  again.** `cy commands list` names them. What that version revoked stays not
+  approved.
+- **You need a Quipu that contains commit `b181dc3a` (intigraph/quipu#1729).** Without
+  it, `qp import promote --into` is refused and a pendant's commands cannot reach your
+  store. No stable Quipu release up to 0.19.27 contains it; the nightly builds since
+  2026-12-20 do.
+
+More about commands:
+
+- An approval counts only if `cy commands approve` wrote it in this store, for the
+  approver it names.
 - `cy commands revoke` takes back every approval of a command, whoever gave it. If
   it stops half way it says what is left, and running it again finishes the work. It
   also holds if the clock that dated the approval was ahead.
-- **Approved pendant commands run**, as `cy <name> <command>` and as the MCP tool
-  `<name>_<command>`. Only an approval that `cy commands approve` wrote in the store
-  makes a command run; there is no setting for it. If you approved commands before,
-  look at `cy commands list` before you upgrade.
+
+Also new since 0.1.20:
+
+- `cy mcp` stops its local store when the client ends it, so the next session can
+  start (#461). The Claude Desktop extension does the same (#468).
+- Host-local interface declarations can come from several folders (#499).
+
+## 0.1.20 — 2026-12-23
+
+- The repository pendant no longer publishes `owl:sameAs` aliases, which receivers
+  refuse (#390).
+
+0.1.19 and 0.1.18 were prepared but never tagged.
 
 ## 0.1.17 — preparation
 
