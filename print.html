@@ -982,6 +982,42 @@ vertical slice, recorded by skill-guided agents; harness record parsers
 (shantytown, git) are optional <code>observed</code>-tier enrichment, never a
 dependency.
 <a href="design/task-lifecycle-slice.html">docs/design/task-lifecycle-slice.md</a></p>
+<div style="break-before: page; page-break-before: always;"></div><h1 id="commands-from-a-pendant"><a class="header" href="#commands-from-a-pendant">Commands from a pendant</a></h1>
+<p>A pendant can bring its own commands. None of them runs until a person approves it in the store that uses it.</p>
+<p><strong>1. Declare a command.</strong> It is a few facts. In a camayoc checkout, with Quipu newer than 0.19.27:</p>
+<pre><code class="language-bash">body='{"query":"SELECT ?person WHERE { ?person &lt;http://example.org/name&gt; $name }"}'
+sha=$(printf '{"sparql":%s}' "$body" | sha256sum | cut -d' ' -f1)  # a wrong hash is refused later
+cat &gt; people.ttl &lt;&lt;END
+@prefix q: &lt;https://scbrown.github.io/quechua/ns#&gt; . @prefix sh: &lt;http://www.w3.org/ns/shacl#&gt; .
+@prefix ex: &lt;http://example.org/&gt; .
+&lt;urn:camayoc:command:people.find&gt; a q:Command ; q:commandName "people.find" ; q:reach "read" ;
+  &lt;http://www.w3.org/2000/01/rdf-schema#comment&gt; "Find people by name" ;
+  q:competencyQuestion "Who has this name?" ; q:runsVia "quipu" ; q:parameterShape ex:Find .
+ex:Find a sh:NodeShape ; sh:property ex:Find-name .
+ex:Find-name sh:path ex:name ; sh:name "name" ; sh:minCount 1 ; sh:maxCount 1 ;
+  sh:datatype &lt;http://www.w3.org/2001/XMLSchema#string&gt; .
+&lt;urn:camayoc:recipe:people.find:$sha&gt; a q:Recipe ; q:implementsCommand &lt;urn:camayoc:command:people.find&gt; ;
+  q:reach "read" ; q:bodyKind "sparql" ; q:recipeBody '$body' ; q:recipeSha256 "$sha" ;
+  &lt;http://www.w3.org/ns/prov#wasDerivedFrom&gt; ex:people-pendant .
+END
+qp shapes load capability vendor/quechua/capability.shapes.ttl --db people.db
+qp shapes load recipes camayoc_cli/data/recipes.shapes.ttl --db people.db
+qp knot people.ttl --db people.db
+qp share --output people-pendant --destination internal --db people.db
+</code></pre>
+<p><strong>2. Approve it.</strong> In your own store, here <code>store.db</code> behind <code>QUIPU_SERVER</code>, with
+<a href="https://github.com/intigraph/quipu/blob/main/shapes/governance.ttl">Quipu's governance shapes</a> loaded.
+The last line is the approval: it shows the query and asks once.</p>
+<pre><code class="language-bash">qp shapes load people people-pendant/shapes.ttl --db store.db
+qp import people-pendant --db store.db
+qp import promote "$(jq -r .share_id people-pendant/manifest.json)" --into urn:camayoc:interfaces:people --db store.db
+cy commands approve people
+</code></pre>
+<p><strong>3. Run it.</strong> <code>cy people --help</code> shows the inputs. Without the approval of step 2, <code>cy</code> refuses and step 4 lists no tool.</p>
+<pre><code class="language-bash">cy people find --name Bob
+</code></pre>
+<p><strong>4. Use it as an MCP tool.</strong> Add <code>{"command": "cy", "args": ["mcp"]}</code> to your MCP client. The tool is <code>people_find</code>.</p>
+<p><strong>5. Take the approval back.</strong> <code>cy commands revoke people</code>. More: <a href="design/pendant-commands.html">design</a>.</p>
 <div style="break-before: page; page-break-before: always;"></div><h1 id="reference"><a class="header" href="#reference">Reference</a></h1>
 <p>Every entry point is a script under <code>scripts/</code>, most with a <code>just</code> recipe.
 Each takes <code>--help</code>.</p>
