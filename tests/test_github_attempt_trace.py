@@ -1,0 +1,105 @@
+"""Offline synthetic delivery histories. No receiver, credentials or store."""
+
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import github_ingress as gi
+
+
+def pushes(count=1):
+    spool = gi.Spool(":memory:")
+    for i in range(count):
+        payload = {"repository": {"node_id": "R_fixture", "full_name": "fixture/project",
+                                  "pushed_at": 1700000000},
+                   "ref": f"refs/heads/example-{i}", "before": "a" * 40, "after": "b" * 40}
+        spool.add(f"private-delivery-{i}", "push", payload, now=0)
+    return spool
+
+
+class AttemptTests(unittest.TestCase):
+    def test_refused_parent_and_isolated_children(self):
+        trace = gi.AttemptTrace()
+        writer = Mock(batch=True, side_effect=[gi.EpisodeRefused("batch"),
+                                               gi.EpisodeRefused("first"), None])
+        spool = pushes(2)
+        self.assertEqual({"refused": 1, "written": 1},
+                         gi.drain_once(spool, actor="test", writer=writer, now=1, trace=trace))
+        a, b, first, second = trace.snapshot()
+        self.assertNotEqual(a.delivery, b.delivery)
+        self.assertEqual([a.delivery, b.delivery], [first.delivery, second.delivery])
+        self.assertEqual([(1, None, "refused", "split")] * 2 +
+                         [(2, 1, "refused", "quarantined"), (3, 1, "written", "written")],
+                         [row[1:] for row in trace.snapshot()])
+        self.assertEqual({"quarantined": 1, "written": 1}, spool.counts())
+
+    def test_retry_schedule_requests_and_results_match_default(self):
+        def replay(**options):
+            spool = pushes()
+            history = []
+            writer = Mock(batch=True, side_effect=[TimeoutError("private-error"), None])
+            for now in (1, 5, 6):
+                out = gi.drain_once(spool, actor="test", writer=writer, now=now, **options)
+                history.append((out, spool.conn.execute(
+                    "SELECT state, attempts, next_at FROM deliveries").fetchone()))
+            return history, writer.call_args_list
+
+        trace = gi.AttemptTrace()
+        baseline = replay()
+        self.assertEqual(baseline, replay(trace=trace))
+        self.assertEqual([{"retry": 1}, {}, {"written": 1}], [out for out, _ in baseline[0]])
+        failed, written = trace.snapshot()
+        self.assertEqual(failed.delivery, written.delivery)
+        self.assertEqual((1, None, "failed", "retry"), failed[1:])
+        self.assertEqual((2, None, "written", "written"), written[1:])
+        with patch.object(trace, "_record", side_effect=RuntimeError):
+            self.assertEqual(baseline, replay(trace=trace))
+
+    def test_uncertain_batch_reconciles_without_another_writer_call(self):
+        def lost(body):
+            raise gi.EpisodeUncertain("private-error", body)
+
+        spool, trace = pushes(2), gi.AttemptTrace()
+        writer = Mock(batch=True, side_effect=lost)
+        writer.confirmed.return_value = True
+        self.assertEqual({"retry": 2}, gi.drain_once(spool, actor="test", writer=writer,
+                                                     now=1, trace=trace))
+        for now in (6, 7):
+            gi.drain_once(spool, actor="test", writer=writer, now=now, trace=trace)
+        writer.assert_called_once()
+        self.assertEqual({"written": 2}, spool.counts())
+        rows = trace.snapshot()
+        self.assertEqual([(1, None, "uncertain", "retry")] * 2 +
+                         [(None, None, "reconcile", "written")] * 2, [r[1:] for r in rows])
+        self.assertCountEqual([r.delivery for r in rows[:2]], [r.delivery for r in rows[2:]])
+
+    def test_stopped_pass_budget_exhaustion_is_still_pending(self):
+        spool, trace = pushes(), gi.AttemptTrace()
+        error = TimeoutError("private-error")
+        error.transport = "timeout"
+        writer = Mock(batch=True, side_effect=error)
+        for now in (1, 6, 16):
+            result = gi.drain_once(spool, actor="test", writer=writer, now=now, trace=trace)
+        self.assertEqual({"retry": 1, "set_aside": 1}, result)
+        self.assertEqual([1, 2, 3, None], [r.attempt for r in trace.snapshot()])
+        self.assertEqual(["retry"] * 3 + ["pending"], [r.disposition for r in trace.snapshot()])
+        self.assertEqual(1, len({r.delivery for r in trace.snapshot()}))
+        self.assertEqual(("pending", 3, 16 + gi.SET_ASIDE_SECONDS),
+                         spool.conn.execute("SELECT state, attempts, next_at FROM deliveries").fetchone())
+
+    def test_retention_and_privacy(self):
+        for invalid in (0, None, gi.MAX_PENDING + 1):
+            with self.assertRaises(ValueError):
+                gi.AttemptTrace(invalid)
+        tokens = []
+        for _ in range(2):
+            trace = gi.AttemptTrace(1)
+            writer = Mock(batch=False, side_effect=ValueError("private-error"))
+            gi.drain_once(pushes(2), actor="test", writer=writer, now=1, trace=trace)
+            row, = trace.snapshot()
+            self.assertRegex(row.delivery, r"^[0-9a-f]{64}$")
+            self.assertEqual((2, None, "failed", "retry"), row[1:])
+            tokens.append(row.delivery)
+        self.assertNotEqual(*tokens)
