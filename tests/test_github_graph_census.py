@@ -256,6 +256,13 @@ class DeliveryAttributionTests(unittest.TestCase):
         link = quad(entity(FORK_BRANCH), MEMBER, entity("github." + FORK_ID), ingress.graph_iri())
         result = self.census(stored(fork[1]) - {link}, [fork])
         self.assertEqual(self.counts(result), ({BASE_ID: 37}, 6, 5, 0))
+        generated = quad(entity(FORK_BRANCH), tool.GENERATED.value,
+                         entity("episode:" + fork[1]["name"]), ingress.graph_iri())
+        orphaned = stored(fork[1]) - {link, generated}
+        self.assertEqual(len(orphaned), 47)
+        result = self.census(orphaned, [fork], status=1, expected=47)
+        self.assertEqual(self.counts(result), ({BASE_ID: 37}, 6, 0, 4))
+
         batch = [pull_request(), pull_request(OTHER_ID, node="PR_other")]
         quads = stored(*(b for _, b in batch))
         link = quad(entity("github.PR_test"), MEMBER, entity("github." + BASE_ID), ingress.graph_iri())

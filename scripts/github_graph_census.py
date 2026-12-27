@@ -177,7 +177,6 @@ def resolve(db, ns, total, plans=None):
             SELECT s, o FROM facts WHERE p = :member
             UNION SELECT o, o FROM facts WHERE p = :member
             UNION SELECT s, s FROM facts WHERE p = :type AND o = :repository
-            UNION SELECT s, repo FROM claims
             UNION SELECT g.o, m.o FROM facts a
                 JOIN facts g ON g.s = a.s AND g.p = :generated
                 JOIN facts m ON m.s = a.s AND m.p = :member
@@ -187,6 +186,10 @@ def resolve(db, ns, total, plans=None):
             SELECT * FROM seeds
             UNION
             SELECT f.subject, e.repo FROM evidence e JOIN provenance f ON f.origin = e.s
+            UNION
+            -- Claims can contest snapshot evidence but cannot seed ownership.
+            SELECT c.s, c.repo FROM evidence e JOIN claims c ON c.s = e.s
+                WHERE c.repo <> e.repo
             LIMIT :bound
         )
         INSERT INTO candidates SELECT * FROM evidence
