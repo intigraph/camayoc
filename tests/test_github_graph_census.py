@@ -51,7 +51,7 @@ class CensusTests(unittest.TestCase):
         data += quad("<urn:o>", MEMBER, "<urn:r>", "urn:other")
         data += quad("<urn:o>", "urn:name", '"unknown"') + quad("<urn:r>", "urn:name", '"repo"')
         result = self.run_tool(data, 5, 1)
-        self.assertTrue(result["reconciled"])
+        self.assertEqual(result["reconciled"], result["expected"] == len(set(quads)))
         self.assertEqual((result["assigned"], result["ambiguous"], result["unassigned"]), (1, 3, 1))
 
     def test_episode_activity_and_blank_node_chain(self):
@@ -139,12 +139,12 @@ FORK_TYPES = [["github." + FORK_ID, "GitHubRepository"], [FORK_BRANCH, "GitHubBr
 
 class DeliveryAttributionTests(unittest.TestCase):
     def census(self, quads, deliveries=None, status=1, watches=(BASE_ID, FORK_ID, OTHER_ID),
-               types=FORK_TYPES, graph=None):
+               types=FORK_TYPES, graph=None, expected=None):
         with tempfile.TemporaryDirectory() as directory:
             snapshot, evidence = Path(directory) / "s.nq", Path(directory) / "e.json"
             snapshot.write_text("".join(sorted(quads)))
             args = [str(snapshot), "--graph", graph or ingress.graph_iri(), "--namespace", "urn:",
-                    "--expected", str(len(quads))]
+                    "--expected", str(len(set(quads)) if expected is None else expected)]
             if deliveries is not None:
                 evidence.write_text(json.dumps(dict(
                     watches=[repo(w) for w in watches], admitted_types=types,
@@ -159,7 +159,11 @@ class DeliveryAttributionTests(unittest.TestCase):
                 self.assertEqual(out.getvalue(), "")
                 return
             result = json.loads(out.getvalue())
-            self.assertTrue(result["reconciled"])
+            self.assertEqual(result["reconciled"], result["expected"] == len(set(quads)))
+            self.assertEqual(result["assigned"], sum(r["quads"] for r in result["repositories"].values()))
+            self.assertEqual(result["assigned"] + result.get("foreign", 0) + result.get("shared", 0)
+                             + result["ambiguous"] + result["unassigned"], len(set(quads)))
+            self.assertEqual(result["qualified"], status == 0)
             return result
 
     def counts(self, result):
@@ -173,8 +177,40 @@ class DeliveryAttributionTests(unittest.TestCase):
         self.assertEqual(self.counts(self.census(quads)), ({}, None, 83, 0))
         # The merged episode's own three quads have no single owner.
         result = self.census(quads, batch)
-        self.assertEqual(self.counts(result), ({BASE_ID: 40, OTHER_ID: 40}, 0, 3, 0))
+        self.assertEqual(self.counts(result), ({BASE_ID: 40, OTHER_ID: 40}, 0, 0, 0))
+        self.assertEqual(result["shared"], 3)
+        self.assertEqual(result["deliveries"]["mixed_episodes"], 1)
         self.assertFalse(result["qualified"])
+
+    def test_shared_duplicates_do_not_inflate_the_source(self):
+        batch = [pull_request(), pull_request(OTHER_ID, node="PR_other")]
+        quads = stored(*(b for _, b in batch))
+        repeated = list(quads) + [q for q in quads if q.startswith("<urn:episode:")]
+        result = self.census(repeated, batch, expected=len(repeated))
+        self.assertEqual((result["source"], result["duplicates"], result["shared"]), (83, 3, 3))
+        self.assertFalse(result["reconciled"])
+
+    def test_only_proven_batch_metadata_is_shared(self):
+        batch = [pull_request(), pull_request(OTHER_ID, node="PR_other")]
+        quads = stored(*(b for _, b in batch))
+        body = ingress.merge_episodes([b for _, b in batch])
+        episode = entity("episode:" + body["name"])
+        extra = quad(episode, "urn:source", '"unknown"', ingress.graph_iri())
+        result = self.census(quads | {extra}, batch)
+        self.assertEqual((result["shared"], result["ambiguous"]), (3, 1))
+        source = quad(episode, "urn:source", json.dumps(body["source"]), ingress.graph_iri())
+        result = self.census(quads - {source} | {extra}, batch)
+        self.assertEqual((result["shared"], result["ambiguous"]), (0, 3))
+        # Even with no episode rows, mixed delivery plans cannot qualify.
+        result = self.census({q for q in quads if not q.startswith(episode)}, batch)
+        self.assertEqual((result["shared"], result["ambiguous"]), (0, 0))
+
+    def test_conflicting_activity_membership_prevents_sharing(self):
+        batch = [pull_request(), pull_request(OTHER_ID, node="PR_other")]
+        activity = entity(batch[0][1]["nodes"][0]["name"])
+        extra = quad(activity, MEMBER, entity("github." + OTHER_ID), ingress.graph_iri())
+        result = self.census(stored(*(b for _, b in batch)) | {extra}, batch)
+        self.assertEqual((result["shared"], result["ambiguous"]), (0, 84))
 
     def test_fork_descriptions_are_foreign(self):
         fork = pull_request(head=FORK_ID)
@@ -190,7 +226,8 @@ class DeliveryAttributionTests(unittest.TestCase):
         result = self.census(separate, deliveries, 0)
         self.assertEqual(self.counts(result), ({BASE_ID: 37, FORK_ID: 34}, 2, 0, 0))
         merged = self.census(stored(*(b for _, b in deliveries)), deliveries)
-        self.assertEqual(self.counts(merged), ({BASE_ID: 34, FORK_ID: 31}, 0, 3, 0))
+        self.assertEqual(self.counts(merged), ({BASE_ID: 34, FORK_ID: 31}, 0, 0, 0))
+        self.assertEqual(merged["shared"], 3)
         # A second, unplanned description is not proven foreign.
         result = self.census(separate, deliveries[:1])
         self.assertEqual(result["deliveries"]["unplanned_episodes"], 1)
@@ -205,7 +242,7 @@ class DeliveryAttributionTests(unittest.TestCase):
                 result = self.census(quads, [fork], **change)
                 self.assertEqual(self.counts(result), ({BASE_ID: 37}, 0, 12, 0))
                 self.assertEqual(result["deliveries"],
-                                 dict(supplied=1, reconciled=0, refused=1, unplanned_episodes=1))
+                                 dict(supplied=1, reconciled=0, refused=1, unplanned_episodes=1, mixed_episodes=0))
         batch = [pull_request(), pull_request(OTHER_ID, node="PR_other")]
         quads = stored(*(b for _, b in batch))
         for supplied, watches in ((batch[:1], (BASE_ID, OTHER_ID)), ([], (BASE_ID, OTHER_ID)),
@@ -224,7 +261,7 @@ class DeliveryAttributionTests(unittest.TestCase):
         link = quad(entity("github.PR_test"), MEMBER, entity("github." + BASE_ID), ingress.graph_iri())
         self.assertIn(link, quads)
         result = self.census(quads - {link}, batch)
-        self.assertEqual(self.counts(result), ({BASE_ID: 32, OTHER_ID: 40}, 0, 10, 0))
+        self.assertEqual(self.counts(result), ({BASE_ID: 32, OTHER_ID: 40}, 0, 7, 0))
 
     def test_unknown_subject_in_a_mixed_batch_stays_ambiguous(self):
         batch = [pull_request(), pull_request(OTHER_ID, node="PR_other")]
@@ -232,7 +269,7 @@ class DeliveryAttributionTests(unittest.TestCase):
         extra = quad("<urn:stray>", tool.GENERATED.value, entity("episode:" + body["name"]),
                      ingress.graph_iri())
         result = self.census(stored(*(b for _, b in batch)) | {extra}, batch)
-        self.assertEqual(self.counts(result), ({BASE_ID: 40, OTHER_ID: 40}, 0, 4, 0))
+        self.assertEqual(self.counts(result), ({BASE_ID: 40, OTHER_ID: 40}, 0, 1, 0))
 
     def test_invalid_evidence_is_refused_without_totals(self):
         same = pull_request()

@@ -3,13 +3,14 @@
 
 import argparse
 from contextlib import closing
+from dataclasses import dataclass
 import json
 from pathlib import Path
 import sqlite3
 import sys
 from tempfile import TemporaryDirectory
 
-from pyoxigraph import BlankNode, NamedNode, RdfFormat, parse
+from pyoxigraph import BlankNode, Literal, NamedNode, RdfFormat, parse
 
 TYPE = NamedNode("http://www.w3.org/1999/02/22-rdf-syntax-ns#type")
 GENERATED = NamedNode("http://www.w3.org/ns/prov#wasGeneratedBy")
@@ -45,6 +46,16 @@ def ingest(db, stream, graph, membership, repository):
     return records
 
 
+@dataclass
+class Delivery:
+    repository: str
+    owned: set[str]
+    fork: str | None
+    foreign: set[str]
+    position: int
+    body: dict
+
+
 def load_plans(path, ns):
     """Plan every supplied delivery alone. Return plans by activity and the refused count."""
     # Only evidence mode needs the ingress mapper.
@@ -73,7 +84,7 @@ def load_plans(path, ns):
             owned = {str(NamedNode(ns + n["name"])) for n in plan.episode["nodes"]}
             fork = plan.fork and str(NamedNode(ns + plan.fork.repository))
             foreign = {fork, str(NamedNode(ns + plan.fork.branch))} if fork else set()
-            plans[activity] = repository, owned, fork, foreign
+            plans[activity] = Delivery(repository, owned, fork, foreign, len(plans), delivery["body"])
     except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
         raise ValueError("invalid or duplicate delivery evidence") from None
     return plans, refused
@@ -82,30 +93,55 @@ def load_plans(path, ns):
 def attribute(db, ns, plans):
     """Replace episode-wide inheritance with per-delivery owners where proven.
 
-    An episode qualifies only when each of its activities has a plan whose
+    An episode reconciles only when each of its activities has a plan whose
     repository the snapshot confirms. Return reconciled plans and the number
-    of activity episodes left to the episode-wide rule.
+    of unplanned and mixed episodes.
     """
     member, repository = str(NamedNode(ns + "inGitHubRepository")), str(NamedNode(ns + "GitHubRepository"))
 
     def stated(s, p, o):
         return db.execute("SELECT 1 FROM facts WHERE s=? AND p=? AND o=?", (s, p, o)).fetchone()
 
+    def confirmed(activity):
+        if activity not in plans:
+            return False
+        memberships = db.execute("SELECT o FROM facts WHERE s=? AND p=?", (activity, member))
+        return memberships.fetchmany(2) == [(plans[activity].repository,)]
+
     episodes = {}
     for episode, activity in db.execute(
             "SELECT g.o, g.s FROM facts a JOIN facts g ON g.s=a.s AND g.p=? WHERE a.p=? AND a.o=?",
             (str(GENERATED), str(TYPE), str(NamedNode(ns + "GitHubActivity")))):
         episodes.setdefault(episode, []).append(activity)
-    reconciled, unplanned = set(), 0
+    reconciled, unplanned, mixed = set(), 0, 0
     for episode, activities in episodes.items():
-        if not all(a in plans and stated(a, member, plans[a][0]) for a in activities):
+        if not all(map(confirmed, activities)):
             unplanned += 1
             continue
         reconciled.update(activities)
+        if len({plans[a].repository for a in activities}) > 1:
+            mixed += 1
+            # Only the exact metadata of the reconstructed batch is shared.
+            # Keep all other facts and provenance subject to normal resolution.
+            import github_ingress as ingress
+
+            ordered = sorted(activities, key=lambda a: plans[a].position)
+            try:
+                batch = ingress.merge_episodes([plans[a].body for a in ordered])
+            except (AttributeError, KeyError, TypeError, RecursionError):
+                raise ValueError("invalid batch evidence") from None
+            metadata = [
+                (episode, str(TYPE), str(NamedNode(ns + "Episode"))),
+                (episode, str(NamedNode(ns + "label")), str(Literal(batch["name"]))),
+                (episode, str(NamedNode(ns + "source")), str(Literal(batch["source"]))),
+            ]
+            if all(stated(*row) for row in metadata):
+                db.executemany("INSERT INTO shared VALUES (?,?,?)", metadata)
         owned, foreign, unproven = set(), set(), set()
         for activity in activities:
-            base, names, fork, references = plans[activity]
-            for repo, subjects, group in ((base, names, owned), (fork, references, foreign)):
+            plan = plans[activity]
+            for repo, subjects, group in ((plan.repository, plan.owned, owned),
+                                          (plan.fork, plan.foreign, foreign)):
                 for s in subjects:
                     # A plan claim the snapshot does not state competes with
                     # the inherited evidence. It never replaces it.
@@ -118,7 +154,7 @@ def attribute(db, ns, plans):
             db.execute("DELETE FROM provenance WHERE origin=? AND subject=?", (episode, s))
             if s not in owned and stated(s, str(GENERATED), episode):
                 db.execute("INSERT INTO foreign_links VALUES (?,?)", (s, episode))
-    return len(reconciled), unplanned
+    return len(reconciled), unplanned, mixed
 
 
 def resolve(db, ns, total, plans=None):
@@ -130,6 +166,7 @@ def resolve(db, ns, total, plans=None):
                (str(GENERATED), str(DERIVED)))
     db.execute("CREATE TABLE claims(s, repo, PRIMARY KEY(s,repo)) WITHOUT ROWID")
     db.execute("CREATE TABLE foreign_links(s, episode, PRIMARY KEY(s,episode)) WITHOUT ROWID")
+    db.execute("CREATE TABLE shared(s, p, o, PRIMARY KEY(s,p,o)) WITHOUT ROWID")
     attributed = attribute(db, ns, plans) if plans is not None else None
     # UNION terminates cycles. Reject pathological fan-out rather than
     # silently counting a truncated set of competing ownership claims.
@@ -191,6 +228,7 @@ def census(path, graph, namespace, expected, deliveries=None):
                                   (str(member),)).fetchone()
         attributed = resolve(db, namespace, total, plans)
         repositories = {}
+        shared = db.execute("SELECT count(*) FROM shared").fetchone()[0]
         ambiguous = unassigned = assigned = excluded = 0
         for repo, missing, fork, count, foreign in db.execute("""
             SELECT a.repo, a.s IS NULL, a.repo IS NOT NULL AND (
@@ -198,6 +236,7 @@ def census(path, graph, namespace, expected, deliveries=None):
                            SELECT 1 FROM foreign_links l WHERE l.s = f.s AND l.episode = f.o)) AS fork,
                    count(*), count(CASE WHEN b.repo <> a.repo THEN 1 END)
             FROM facts f LEFT JOIN owners a ON a.s = f.s LEFT JOIN owners b ON b.s = f.o
+            WHERE NOT EXISTS (SELECT 1 FROM shared x WHERE x.s=f.s AND x.p=f.p AND x.o=f.o)
             GROUP BY a.repo, a.s IS NULL, fork
         """, (str(GENERATED),)):
             if fork:
@@ -211,17 +250,18 @@ def census(path, graph, namespace, expected, deliveries=None):
                     raise ValueError("repository report exceeds census bound")
                 assigned += count
                 repositories[repo[1:-1]] = dict(quads=count, foreign_references=foreign)
-        reconciled = assigned + excluded + ambiguous + unassigned == total == expected
+        reconciled = assigned + excluded + shared + ambiguous + unassigned == total == expected
         report = dict(graph=graph.value, expected=expected, source=total, duplicates=records - total,
                     memberships=links, assigned=assigned, ambiguous=ambiguous, unassigned=unassigned,
                     repositories=repositories, reconciled=reconciled,
                     qualified=bool(total and reconciled and not (ambiguous or unassigned)))
         if plans is not None:
-            matched, unplanned = attributed
+            matched, unplanned, mixed = attributed
             supplied = len(plans) + refused
-            report.update(foreign=excluded, deliveries=dict(
-                supplied=supplied, reconciled=matched, refused=refused, unplanned_episodes=unplanned))
-            report["qualified"] = report["qualified"] and matched == supplied and not unplanned
+            report.update(shared=shared, foreign=excluded, deliveries=dict(
+                supplied=supplied, reconciled=matched, refused=refused, unplanned_episodes=unplanned,
+                mixed_episodes=mixed))
+            report["qualified"] = report["qualified"] and matched == supplied and not unplanned and not mixed
         return report
 
 
