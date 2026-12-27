@@ -806,6 +806,27 @@ or `failed` (nothing was sent). `bytes` is measured before the writer trims
 repeated repository metadata, and `seconds` includes the writer's own
 follow-up requests. The line never contains names, IDs, payloads or error text.
 
+### Local attempt history for offline diagnostics
+
+Pass the same `AttemptTrace(capacity=1024)` as `trace=` to successive
+`drain_once` calls on one serial drain. The default is off. Each
+`trace.snapshot()` returns the most recent delivery rows in order. Capacity
+is 1 to 10,000 rows. A large batch can evict part of its own history.
+A fresh trace starts a new sequence and uses a new random HMAC key for
+delivery tokens. Nothing exports these rows to logs, metrics or the spool.
+
+Group rows by delivery token to follow retries. A writer call gets one
+attempt number shared by its whole batch. A refused batch records `split`
+for each member and each child call names that parent attempt. The result
+describes the writer call and the disposition describes local handling.
+Only `written` and `quarantined` dispositions end a write path. Reconciliation
+and the stopped-pass guard have no writer attempt number. After three
+consecutive stops at the head, the delivery remains pending for later retry.
+
+A local receipt cannot establish remote acceptance. A writer can fail
+before sending or after a remote change. Missing or evicted rows leave
+history unknown. The trace is best effort and disappears on restart.
+
 ### Batched writes: measured throughput
 
 Since #349 the `Writer` advertises `batch = True`, so one drain pass merges

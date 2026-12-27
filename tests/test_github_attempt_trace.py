@@ -75,6 +75,42 @@ class AttemptTests(unittest.TestCase):
                          [(None, None, "reconcile", "written")] * 2, [r[1:] for r in rows])
         self.assertCountEqual([r.delivery for r in rows[:2]], [r.delivery for r in rows[2:]])
 
+    def test_lost_response_then_incomplete_lookup_then_resend(self):
+        import planes
+
+        def replay(**options):
+            spool = pushes()
+            sends, reads = [], []
+
+            def post(path, body, **kwargs):
+                if path == "/episode":
+                    sends.append(body)
+                    if len(sends) == 1:
+                        error = planes.PlaneError("private-error")
+                        error.transport = "timeout"
+                        raise error
+                if path == "/query" and not body["query"].startswith("ASK"):
+                    reads.append(body)
+                    return {"rows": [], "truncated": len(reads) == 1}
+                return {}
+
+            with patch.object(planes, "_post", side_effect=post) as transport:
+                writer = gi.Writer()
+                writer.index_prs = False
+                outcomes = [gi.drain_once(spool, actor="test", writer=writer, now=now, **options)
+                            for now in (1, 6, 16)]
+            self.assertEqual([{"retry": 1}, {"retry": 1}, {"written": 1}], outcomes)
+            self.assertEqual(2, len(reads))
+            self.assertEqual(2, len(sends))
+            self.assertEqual(sends[0], sends[1])
+            return transport.call_args_list
+
+        trace = gi.AttemptTrace()
+        self.assertEqual(replay(), replay(trace=trace))
+        self.assertEqual([(1, None, "uncertain", "retry"), (None, None, "reconcile", "retry"),
+                          (2, None, "written", "written")], [r[1:] for r in trace.snapshot()])
+        self.assertEqual(1, len({r.delivery for r in trace.snapshot()}))
+
     def test_stopped_pass_budget_exhaustion_is_still_pending(self):
         spool, trace = pushes(), gi.AttemptTrace()
         error = TimeoutError("private-error")
