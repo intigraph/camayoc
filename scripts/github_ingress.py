@@ -1495,7 +1495,7 @@ class Spool:
                     break
                 start = time.monotonic()
                 try:
-                    deadline = min(end, start + 1.0)
+                    deadline = min(end, start + 1.0) - 0.05
                     count = self._purge_batch(sql, cutoff, deadline)
                 finally:
                     self.lock.release()
@@ -1516,9 +1516,9 @@ class Spool:
     def _purge_batch(self, sql: str, cutoff: float, deadline: float) -> int | None:
         """Yield to competing writers. Interrupt expensive scans before the next pass."""
         # SQLite skips the progress callback during busy waits and filesystem I/O.
-        # Disable waits only while holding the connection lock for maintenance.
+        # Allow a receiver commit to finish, reserving time for this wait.
         timeout = self.conn.execute("PRAGMA busy_timeout").fetchone()[0]
-        self.conn.execute("PRAGMA busy_timeout=0")
+        self.conn.execute("PRAGMA busy_timeout=50")
         try:
             self.conn.set_progress_handler(lambda: time.monotonic() >= deadline, 100)
             if time.monotonic() >= deadline:

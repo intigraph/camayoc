@@ -110,7 +110,7 @@ class RetentionTests(unittest.TestCase):
             stack.callback(receiver.conn.close)
             drain.conn.execute('BEGIN')
             drain.conn.executemany(
-                "INSERT INTO deliveries(id,event,body,received_at,state) VALUES (?,'check_run',? ,?,'written')",
+                "INSERT INTO deliveries(id,event,body,received_at,state) VALUES (?,'check_run',?,?,'written')",
                 ((str(i), b'x' * 1024, i) for i in range(7200)))
             drain.conn.commit()
             stop = threading.Event()
