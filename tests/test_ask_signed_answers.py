@@ -93,6 +93,32 @@ class AskSignedAnswers(unittest.TestCase):
                 self.assertEqual((got[ask]["state"], got[ask]["reason"]), ("unknown", reason))
                 self.assertEqual(got[fx.PREFIX + "retired-key"]["state"], "answered")
 
+    def test_malformed_decision_or_control(self):
+        for ask in (fx.PREFIX + "answered", fx.TRUST["control"]["ask"]):
+            row = next(r for r in self.response["rows"] if r["ask"] == ask)
+            manifest = json.loads(row["manifest"])
+            conditions = json.loads(row["expect"])
+            version = next(e["o"] for e in conditions if e["p"] == fx.S + "version")
+            version["value"] = "3"
+            changes = [
+                dict(option="Y", manifest=json.dumps(dict(manifest, options="Yes"))),
+                dict(manifest=json.dumps(dict(manifest, options=["Yes", None]))),
+                dict(manifest=json.dumps(dict(manifest, actions="choose"))),
+                dict(manifest=json.dumps(dict(manifest, revision=True))),
+                dict(manifest=json.dumps(dict(manifest, itemRevision="3")), expect=json.dumps(conditions)),
+                dict(request_revision=True), dict(ask_revision=3.0), dict(recorded_at="1"),
+                dict(decision=None), dict(attestation=[]), dict(manifest="[]"), dict(expect="null"),
+            ]
+            invalid = [dict(row, **change) for change in changes]
+            invalid += [{k: v for k, v in row.items() if k != key} for key in row]
+            for i, bad in enumerate(invalid):
+                with self.subTest(ask=ask, case=i):
+                    rows = [bad if r is row else r for r in self.response["rows"]]
+                    got = self.read(dict(self.response, rows=rows))
+                    self.assertEqual(got[ask]["state"], "unknown")
+                    if ask == fx.TRUST["control"]["ask"]:
+                        self.assertEqual({v["state"] for v in got.values()}, {"unknown"})
+
     def test_ask_that_moved_since_the_consumer_read_it_is_unknown(self):
         ask = fx.PREFIX + "answered"
         got = self.read(seen=dict(fx.SEEN, **{ask: 4}))

@@ -96,6 +96,14 @@ for name, option, later in (("conflict", "No", 60), ("conflict-reversed", "No", 
     request(name, 3, 2); decide(name, 3, 2, option=option, at=1893456000 + later)
 simple("two-attestations", "unknown", "conflicting", attested=2)
 simple("later-two-attestations", "unknown", "conflicting", action="later", option=None, attested=2)
+case("bare-decision", "unknown", "not_attested")
+bare = "urn:rikuy:operation:" + "0" * 64
+q(ANSWERS, bare, TYPE, Iri(R + "Decision"))
+q(ANSWERS, bare, R + "seed", Iri(PREFIX + "bare-decision"))
+simple("partial-second", "unknown", "conflicting", attested=2)
+quads.pop()  # Drop only the second attestation's expect condition.
+simple("partial-only", "unknown", "malformed")
+quads.pop()
 simple("foreign-receipt", "unknown", "malformed", receipt="urn:fixture:receipt:")
 simple("unattested", "unknown", "not_attested", attested=0)
 simple("wrong-signer", "unknown", "not_authorized", signer="other-signer")
