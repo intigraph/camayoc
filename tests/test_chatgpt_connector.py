@@ -43,6 +43,16 @@ class ChatGPTConnector(core.ConnectorCase):
                    f'<{topic}> a <{memory.ns()}MemoryTopic> .',
                    RdfFormat.TURTLE, to_graph=NamedNode(quipu.ROOT_GRAPH))
 
+        store.load(f"""
+            @prefix a: <{memory.ns()}> .
+            <urn:example:known> a a:Preference ;
+                a:naturalKey <urn:example:key> ;
+                <http://www.w3.org/2000/01/rdf-schema#label> "Fixture" ;
+                a:sourceKind "declared" ; a:recordedAt "2026-01-01T00:00:00Z" ;
+                a:person <{memory.to_iri("Operator")}> ; a:context "email" ;
+                a:prefers "Use short subjects" .
+        """, RdfFormat.TURTLE, to_graph=NamedNode(planes.plane_for("declared")))
+
         def query(sparql, **kwargs):
             rows = store.query(sparql)
             return [{v.value: row[v].value for v in rows.variables if row[v] is not None}
@@ -57,6 +67,8 @@ class ChatGPTConnector(core.ConnectorCase):
         client.ask.side_effect = quipu.QuipuError("unknown stored query")
         args = {"topic": topic, "context": "chat", "prefers": "Use indigo headings"}
         with patch.object(quipu, "Client", return_value=client):
+            known = self.call("recall_preference", {"person": "Operator", "context": "email"})
+            self.assertIn("Use short subjects", known["content"][0]["text"])
             status, _, _ = self.post({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
                                       "params": {"name": "record_preference", "arguments": args}},
                                      token="stranger")
@@ -71,7 +83,9 @@ class ChatGPTConnector(core.ConnectorCase):
             result = self.call("recall_preference", {"person": "Operator", "context": "chat"})
             self.assertFalse(result["isError"], result)
             self.assertIn(args["prefers"], result["content"][0]["text"])
-            self.assertIn(written["structuredContent"]["iri"], str(result["structuredContent"]))
+            row, = result["structuredContent"]["rows"]
+            self.assertEqual(written["structuredContent"]["iri"], row["iri"])
+            self.assertEqual(args["prefers"], row["body"])
 
     def test_chat_confirmation_cannot_replace_a_signed_receipt(self):
         desk = Mock()
