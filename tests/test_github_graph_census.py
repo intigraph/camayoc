@@ -51,7 +51,7 @@ class CensusTests(unittest.TestCase):
         data += quad("<urn:o>", MEMBER, "<urn:r>", "urn:other")
         data += quad("<urn:o>", "urn:name", '"unknown"') + quad("<urn:r>", "urn:name", '"repo"')
         result = self.run_tool(data, 5, 1)
-        self.assertEqual(result["reconciled"], result["expected"] == len(set(quads)))
+        self.assertTrue(result["reconciled"])
         self.assertEqual((result["assigned"], result["ambiguous"], result["unassigned"]), (1, 3, 1))
 
     def test_episode_activity_and_blank_node_chain(self):
