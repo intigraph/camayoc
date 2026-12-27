@@ -139,7 +139,7 @@ FORK_TYPES = [["github." + FORK_ID, "GitHubRepository"], [FORK_BRANCH, "GitHubBr
 
 class DeliveryAttributionTests(unittest.TestCase):
     def census(self, quads, deliveries=None, status=1, watches=(BASE_ID, FORK_ID, OTHER_ID),
-               types=FORK_TYPES, graph=None, expected=None, raw_deliveries=None):
+               types=FORK_TYPES, graph=None, expected=None, overrides=None):
         with tempfile.TemporaryDirectory() as directory:
             snapshot, evidence = Path(directory) / "s.nq", Path(directory) / "e.json"
             snapshot.write_text("".join(sorted(quads)))
@@ -148,10 +148,10 @@ class DeliveryAttributionTests(unittest.TestCase):
             if deliveries is not None:
                 raw_deliveries = [dict(authenticated_id=p["repository"]["node_id"], payload=p, body=b)
                                   for p, b in deliveries]
-            if raw_deliveries is not None:
-                evidence.write_text(json.dumps(dict(
-                    watches=[repo(w) for w in watches], admitted_types=types,
-                    deliveries=raw_deliveries)))
+                fields = dict(watches=[repo(w) for w in watches], admitted_types=types,
+                              deliveries=raw_deliveries)
+                fields.update(overrides or {})
+                evidence.write_text(json.dumps(fields))
                 args += ["--deliveries", str(evidence)]
             out = io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
@@ -234,11 +234,28 @@ class DeliveryAttributionTests(unittest.TestCase):
                 result = self.census(snapshot, [fork], status=1, expected=count)
                 self.assertEqual(self.counts(result), ({BASE_ID: 37}, 6, ambiguous, 0))
 
-    def test_non_list_deliveries_emit_no_totals(self):
-        quads = stored(pull_request()[1])
-        for value in ({}, "", False, 0):
-            with self.subTest(value=value):
-                self.census(quads, status=2, raw_deliveries=value)
+    def test_malformed_evidence_emits_no_totals(self):
+        same = pull_request()
+        quads = stored(same[1])
+        result = self.census(quads, [same], 0, types=[])
+        self.assertEqual(self.counts(result), ({BASE_ID: 43}, 0, 0, 0))
+
+        for field in ("deliveries", "watches", "admitted_types"):
+            for value in ({}, "", False, 0, None):
+                with self.subTest(field=field, value=value):
+                    self.census(quads, [same], 2, overrides={field: value})
+
+        invalid_entries = {
+            "watches": [None, "ab", [], {}, {"node_id": BASE_ID}, {"full_name": "a/b"},
+                        {"node_id": 1, "full_name": "a/b"}, {"node_id": BASE_ID, "full_name": None}],
+            "admitted_types": [None, "ab", {"a": 1, "b": 2}, [], ["a"], ["a", "b", "c"],
+                               [1, "b"], ["a", False]],
+            "deliveries": [None, "ab", [], {}],
+        }
+        for field, entries in invalid_entries.items():
+            for entry in entries:
+                with self.subTest(field=field, entry=entry):
+                    self.census(quads, [same], 2, overrides={field: [entry]})
 
     def test_fork_with_its_own_delivery_keeps_one_owner(self):
         deliveries = [pull_request(head=FORK_ID), push(FORK_ID)]

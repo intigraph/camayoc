@@ -68,10 +68,23 @@ def load_plans(path, ns):
     plans, refused = {}, 0
     try:
         evidence = json.loads(raw)
-        if not isinstance(evidence["deliveries"], list):
+        if not all(isinstance(evidence[key], list) for key in ("deliveries", "watches", "admitted_types")):
             raise ValueError
-        watches = [planner.Watch(w["node_id"], w["full_name"]) for w in evidence["watches"]]
-        types = {(name, cls) for name, cls in evidence["admitted_types"]}
+        watches = []
+        for watch in evidence["watches"]:
+            if not isinstance(watch, dict) or not all(
+                isinstance(watch[key], str) for key in ("node_id", "full_name")
+            ):
+                raise ValueError
+            watches.append(planner.Watch(watch["node_id"], watch["full_name"]))
+        types = set()
+        for pair in evidence["admitted_types"]:
+            if not isinstance(pair, list) or len(pair) != 2 or not all(isinstance(v, str) for v in pair):
+                raise ValueError
+            types.add(tuple(pair))
+        for delivery in evidence["deliveries"]:
+            if not isinstance(delivery, dict) or not {"body", "payload", "authenticated_id"} <= delivery.keys():
+                raise ValueError
         for delivery in evidence["deliveries"]:
             try:
                 plan = planner.plan_delivery(
