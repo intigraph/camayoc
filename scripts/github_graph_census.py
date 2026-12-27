@@ -68,6 +68,8 @@ def load_plans(path, ns):
     plans, refused = {}, 0
     try:
         evidence = json.loads(raw)
+        if not isinstance(evidence["deliveries"], list):
+            raise ValueError
         watches = [planner.Watch(w["node_id"], w["full_name"]) for w in evidence["watches"]]
         types = {(name, cls) for name, cls in evidence["admitted_types"]}
         for delivery in evidence["deliveries"]:
@@ -151,7 +153,8 @@ def attribute(db, ns, plans):
                     db.execute("INSERT OR IGNORE INTO claims SELECT ?,? WHERE EXISTS "
                                "(SELECT 1 FROM facts WHERE s=?)", (s, repo, s))
         for s in (owned | foreign) - unproven:
-            db.execute("DELETE FROM provenance WHERE origin=? AND subject=?", (episode, s))
+            db.execute("DELETE FROM provenance WHERE origin=? AND subject=? AND predicate=?",
+                       (episode, s, str(GENERATED)))
             if s not in owned and stated(s, str(GENERATED), episode):
                 db.execute("INSERT INTO foreign_links VALUES (?,?)", (s, episode))
     return len(reconciled), unplanned, mixed
@@ -161,8 +164,9 @@ def resolve(db, ns, total, plans=None):
     # Only an activity anchors an episode in reverse. A fork branch
     # described by the same episode must never make it a fork delivery.
     db.execute("CREATE TABLE candidates(s, repo, PRIMARY KEY(s,repo)) WITHOUT ROWID")
-    db.execute("CREATE TABLE provenance(origin, subject, PRIMARY KEY(origin,subject)) WITHOUT ROWID")
-    db.execute("INSERT OR IGNORE INTO provenance SELECT o,s FROM facts WHERE p IN (?,?)",
+    db.execute("CREATE TABLE provenance(origin, subject, predicate, "
+               "PRIMARY KEY(origin,subject,predicate)) WITHOUT ROWID")
+    db.execute("INSERT INTO provenance SELECT o,s,p FROM facts WHERE p IN (?,?)",
                (str(GENERATED), str(DERIVED)))
     db.execute("CREATE TABLE claims(s, repo, PRIMARY KEY(s,repo)) WITHOUT ROWID")
     db.execute("CREATE TABLE foreign_links(s, episode, PRIMARY KEY(s,episode)) WITHOUT ROWID")

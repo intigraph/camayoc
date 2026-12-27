@@ -139,17 +139,19 @@ FORK_TYPES = [["github." + FORK_ID, "GitHubRepository"], [FORK_BRANCH, "GitHubBr
 
 class DeliveryAttributionTests(unittest.TestCase):
     def census(self, quads, deliveries=None, status=1, watches=(BASE_ID, FORK_ID, OTHER_ID),
-               types=FORK_TYPES, graph=None, expected=None):
+               types=FORK_TYPES, graph=None, expected=None, raw_deliveries=None):
         with tempfile.TemporaryDirectory() as directory:
             snapshot, evidence = Path(directory) / "s.nq", Path(directory) / "e.json"
             snapshot.write_text("".join(sorted(quads)))
             args = [str(snapshot), "--graph", graph or ingress.graph_iri(), "--namespace", "urn:",
                     "--expected", str(len(set(quads)) if expected is None else expected)]
             if deliveries is not None:
+                raw_deliveries = [dict(authenticated_id=p["repository"]["node_id"], payload=p, body=b)
+                                  for p, b in deliveries]
+            if raw_deliveries is not None:
                 evidence.write_text(json.dumps(dict(
                     watches=[repo(w) for w in watches], admitted_types=types,
-                    deliveries=[dict(authenticated_id=p["repository"]["node_id"], payload=p, body=b)
-                                for p, b in deliveries])))
+                    deliveries=raw_deliveries)))
                 args += ["--deliveries", str(evidence)]
             out = io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
@@ -219,6 +221,24 @@ class DeliveryAttributionTests(unittest.TestCase):
         for watches in ([BASE_ID], [BASE_ID, FORK_ID]):
             result = self.census(quads, [fork], 0, watches)
             self.assertEqual(self.counts(result), ({BASE_ID: 37}, 12, 0, 0))
+
+    def test_fork_derivation_survives_generation_discount(self):
+        fork = pull_request(head=FORK_ID)
+        episode = entity("episode:" + fork[1]["name"])
+        generated = quad(entity(FORK_BRANCH), tool.GENERATED.value, episode, ingress.graph_iri())
+        derived = quad(entity(FORK_BRANCH), tool.DERIVED.value, episode, ingress.graph_iri())
+        quads = stored(fork[1]) | {derived}
+        for snapshot, count, ambiguous in ((quads - {generated}, 49, 6), (quads, 50, 7)):
+            with self.subTest(count=count):
+                self.assertEqual(len(snapshot), count)
+                result = self.census(snapshot, [fork], status=1, expected=count)
+                self.assertEqual(self.counts(result), ({BASE_ID: 37}, 6, ambiguous, 0))
+
+    def test_non_list_deliveries_emit_no_totals(self):
+        quads = stored(pull_request()[1])
+        for value in ({}, "", False, 0):
+            with self.subTest(value=value):
+                self.census(quads, status=2, raw_deliveries=value)
 
     def test_fork_with_its_own_delivery_keeps_one_owner(self):
         deliveries = [pull_request(head=FORK_ID), push(FORK_ID)]
