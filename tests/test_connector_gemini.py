@@ -17,7 +17,7 @@ class GeminiStaticClient(core.ConnectorCase):
         status, headers, _ = self.post(request, token=None)
         self.assertEqual(401, status)
         self.assertIn(f'resource_metadata="{self.config.metadata_url}"', headers["WWW-Authenticate"])
-        with urllib.request.urlopen(self.url + "/.well-known/oauth-protected-resource/mcp", timeout=5) as response:
+        with urllib.request.urlopen(self.url + core.front.METADATA_PATH, timeout=5) as response:
             metadata = json.load(response)
         self.assertEqual([core.ISSUER], metadata["authorization_servers"])
         self.assertEqual(core.RESOURCE, metadata["resource"])
@@ -43,6 +43,15 @@ class GeminiStaticClient(core.ConnectorCase):
 @requires_quipu_memory_server
 class GeminiScratchSession(writes.ScratchStore):
     def test_operator_readback_and_unsigned_proposal(self):
+        ruling = writes.memory.record(
+            "decision", {**writes.DECISION, "about": self.about, "decidedIn": None,
+                         "by": "Operator", "chose": "Web only"}, env={"QUIPU_AGENT": "test"})
+        self.assertEqual(0, ruling.code, ruling.lines)
+        known = self.call("recall_decision", {"about": self.about})
+        self.assertFalse(known["isError"], known)
+        self.assertIn(ruling.data["iri"], known["content"][0]["text"])
+        self.assertIn("Web only", known["content"][0]["text"])
+
         args = {"topic": "press-run", "context": "chat", "prefers": "Blue ink"}
         self.assertTrue(self.call("record_preference", {**args, "person": "Other"})["isError"])
         result = self.call("record_preference", args)
