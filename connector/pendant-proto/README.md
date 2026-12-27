@@ -21,6 +21,17 @@ questions. It is meant to be added to the Claude app as a custom connector.
   - `ask(name, params)`: refuses any undeclared name or parameter. Otherwise it runs the query
     through the local engine and returns rows (at most 200), or an explicit `"empty result"`.
     Every answer carries the pendant version.
+- **Commands:** if the pendant declares commands, `list_questions()` lists them after the
+  questions: name, what the pendant says it does, inputs, read or write, and that it runs only in
+  the user's own store after `cy commands approve <name>` there. They are read from the local
+  engine on every call, so adding one to a pendant needs no change here.
+  - The connector never runs, approves or writes one. `ask` with the name of a command says so.
+  - Text from the pendant is cut to 200 characters, reduced to letters, digits and plain
+    punctuation, and quoted as the pendant's own claim. That removes markup, not meaning: a
+    description can still try to persuade. It never enters the server instructions or the tool
+    descriptions.
+  - Commands that cannot be read are `UNKNOWN` with the reason, all of them or one by one. A
+    pendant without commands gets no `commands` key at all.
 
 There is no authentication by ruling, because the data is a public release asset. So the
 front exposes nothing else (no SPARQL, search, write or admin tool) and bounds every call

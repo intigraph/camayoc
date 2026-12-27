@@ -19,7 +19,7 @@ PROTOCOL = "2025-06-18"
 
 
 def tools() -> list[dict]:
-    from . import grant, interfaces
+    from . import grant, interfaces, pendant_commands
     domains, interface_tools, _ = interfaces.catalog()
     names = {interfaces.tool_name(c['name']): c['name']
              for d in domains.values() for c in d['commands']}
@@ -32,7 +32,7 @@ def tools() -> list[dict]:
         for key in bindings:
             schema['properties'].pop(key, None)
         schema['required'] = [key for key in schema['required'] if key not in bindings]
-    return json.loads(TOOLS.read_text(encoding="utf-8"))["tools"] + interface_tools
+    return json.loads(TOOLS.read_text(encoding="utf-8"))["tools"] + interface_tools + pendant_commands.tools()
 
 
 def _routes() -> dict[str, tuple[str, str, dict | None]]:
@@ -54,7 +54,8 @@ def call(name: str, arguments: dict) -> memory.Outcome:
                 return interfaces.call(command["name"], arguments)
     route = _routes().get(name)
     if route is None:
-        return memory.Outcome(2, [f"unknown tool {name}"])
+        from . import pendant_commands
+        return pendant_commands.call_tool(name, arguments) or memory.Outcome(2, [f"unknown tool {name}"])
     kind, entity_name, recall_def = route
     entity = definitions.load()["entities"][entity_name]
     try:

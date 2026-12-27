@@ -39,7 +39,7 @@ class RecipeTests(unittest.TestCase):
                     'kind': 'sparql', 'body': recipes.canonical(body),
                     'sha': command['recipe']['sha256'], 'command': 'urn:camayoc:command:demo.events',
                     'reach': reach, 'via': 'quipu', 'source': 'urn:camayoc:interfaces:demo.toml'}]
-                outcome = external_cli.call({'name': 'demo'}, command, {}, config)
+                outcome = external_cli.call({'name': 'demo'}, command, {}, config, ('demo-reaction', 'event-1'))
                 self.assertEqual(0, outcome.code, outcome.lines)
                 with self.assertRaises(ValueError):
                     recipes.validate(dict(command, reach='read' if reach == 'write' else 'write'), 'sparql', body)
@@ -48,6 +48,7 @@ class RecipeTests(unittest.TestCase):
             receipts = Graph().parse(config.with_suffix('.receipts.nt'), format='nt')
             self.assertEqual(2, len(list(receipts.subjects(RDF.type, Q.Receipt))))
             self.assertEqual(2, len(list(receipts.objects(None, Q.recipeSha256))))
+            self.assertEqual(['event-1'] * 2, [str(o) for o in receipts.objects(None, Q.eventId)])
 
     def test_install_submits_command_and_recipe_together(self):
         with patch('sys.argv', ['interface_tools', '--install', 'brief', '--actor', 'tester']), \

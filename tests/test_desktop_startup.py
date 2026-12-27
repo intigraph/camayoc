@@ -75,8 +75,9 @@ class DesktopStartup(unittest.TestCase):
 class DesktopGuard(unittest.TestCase):
     """The shared guard on the desktop lock with a stand-in server, on every platform."""
 
+    SERVER = 'import time; time.sleep(120)'
     HOLD = ('import sys; from camayoc_cli import store_guard as g; s = sys.argv[1]; '
-            'o = g.Guard(s, g.DESKTOP_LOCK).start([sys.executable, "-c", "import time; time.sleep(120)"], s, s + "/log"); '
+            f'o = g.Guard(s, g.DESKTOP_LOCK).start([sys.executable, "-c", {SERVER!r}], s, s + "/log"); '
             'print(o.pid, flush=True); sys.stdin.read()')
 
     def setUp(self):
@@ -84,28 +85,57 @@ class DesktopGuard(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.store = Path(temp.name)
         self.lock = self.store / store_guard.DESKTOP_LOCK
+
+    def test_a_killed_owner_ends_its_server_and_frees_the_lock(self):
         self.owner = subprocess.Popen([sys.executable, '-c', self.HOLD, str(self.store)], text=True,
                                       env={**os.environ, 'PYTHONPATH': str(ROOT)},
                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self.addCleanup(self.owner.stdout.close)
-        self.addCleanup(self.owner.wait)
+        self.addCleanup(self.owner.wait, timeout=10)
         self.addCleanup(self.owner.stdin.close)
         self.addCleanup(self.owner.kill)
         self.server = int(self.owner.stdout.readline())
-
-    def test_a_killed_owner_ends_its_server_and_frees_the_lock(self):
         self.owner.kill()
         # The guard gives the lock back only after it has stopped the server.
         with store_guard.owned(self.lock, wait=10):
             if os.name != 'nt':
                 self.assertFalse(alive(self.server))
 
+    @contextlib.contextmanager
+    def live_guard(self):
+        # Waiting for an intermediate owner leaves the guard free to outlive
+        # the directory. Guard.close waits for the process holding the file.
+        with contextlib.closing(store_guard.Guard(self.store, store_guard.DESKTOP_LOCK)) as guard:
+            guard.start([sys.executable, '-c', self.SERVER], self.store, self.store / 'log')
+            yield guard
+
     def test_a_live_lock_refuses_this_version_and_earlier_ones(self):
-        with self.assertRaisesRegex(quipu.QuipuError, 'already in use'):
-            store_guard.Guard(self.store, store_guard.DESKTOP_LOCK)
-        with self.lock.open('a+b') as stream, self.assertRaises(OSError):
-            with locking.exclusive(stream, blocking=False):  # what earlier versions do
+        with self.live_guard():
+            with self.assertRaisesRegex(quipu.QuipuError, 'already in use'):
+                store_guard.Guard(self.store, store_guard.DESKTOP_LOCK)
+            with self.lock.open('a+b') as stream, self.assertRaises(OSError):
+                with locking.exclusive(stream, blocking=False):  # what earlier versions do
+                    pass
+
+    def test_failed_assertion_waits_for_delayed_guard_release(self):
+        with contextlib.ExitStack() as stack:
+            with self.assertRaisesRegex(AssertionError, 'forced failure'), self.live_guard() as guard:
+                # Keep the guard alive past stdin.close until teardown actually waits.
+                writer = stack.enter_context(os.fdopen(os.dup(guard.process.stdin.fileno()), 'wb'))
+                wait = guard.process.wait
+
+                def release_and_wait(timeout):
+                    self.assertGreater(timeout, 0)
+                    self.assertIsNone(guard.poll())
+                    writer.close()
+                    return wait(timeout=timeout)
+
+                stack.enter_context(patch.object(guard.process, 'wait', release_and_wait))
+                self.fail('forced failure')
+            self.assertIsNotNone(guard.poll())
+            with store_guard.owned(self.lock, wait=0):
                 pass
+            self.lock.unlink(missing_ok=True)
 
 
 @unittest.skipIf(os.name == 'nt', 'signals and process listings are POSIX')

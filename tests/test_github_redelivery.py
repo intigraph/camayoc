@@ -153,6 +153,9 @@ class Base(unittest.TestCase):
 
     def run_pass(self, mode="report", *extra, code=None):
         self.gh.posts_allowed = mode == "send"
+        if mode in ("plan", "send"):  # both options are required; most tests are about something else
+            for flag, value in (("--events", "all"), ("--max-sends", "25")):
+                extra += () if flag in extra else (flag, value)
         repos = self.root / "repos"
         repos.write_text("# watched\n" + "".join(f"{name}\n" for name in self.gh.hooks))
         argv = ["run", "--mode", mode, "--url", URL, "--repos", str(repos), "--state", str(self.state_dir),
@@ -500,6 +503,196 @@ class SendingTests(Base):
         self.assertEqual(summary["reasons"], ["stopped_quota_floor"])
         self.assertEqual(len(self.gh.posts), 1)
         self.assertEqual([self.state()["guids"][guid(n)]["tries"] for n in (1, 2)], [0, 1])
+
+
+class ChoiceTests(Base):
+    """Only named event kinds, and only listed GUIDs, may be asked for. No network."""
+
+    def setUp(self):
+        super().setUp()
+        self.gh.repo("o/a", [delivery(1, HOUR, event="push", action=None),
+                             delivery(2, 2 * HOUR, event="pull_request", action="opened"),
+                             delivery(3, 3 * HOUR, event="check_run", action="completed"),
+                             delivery(4, 4 * HOUR, event="workflow_run", action="completed"),
+                             delivery(5, 5 * HOUR, event="pull_request", action="closed")], hook=7)
+
+    def posted(self):
+        return [int(path.split("/")[-2]) - 1000 for path in self.gh.posts]
+
+    def tries(self):
+        return {n: self.state()["guids"][guid(n)]["tries"] for n in range(1, 6)}
+
+    def listed(self, *numbers):
+        path = self.root / "guids"
+        path.write_text("".join(f"{guid(n)}\n" for n in numbers))
+        return "--only-guids", str(path)
+
+    def refuses(self, mode, *options):
+        """Exit 2 before anything is read, asked for or written."""
+        def forbidden(*args, **kwargs):
+            self.fail("a refused command must not act")
+        (self.root / "repos").write_text("o/a\n")
+        argv = ["run", "--mode", mode, "--url", URL, "--repos", str(self.root / "repos"),
+                "--state", str(self.state_dir), "--prometheus", "http://metrics.example", "--max-pending", "100",
+                *options, "--lookup-command", *LOOKUP]
+        with contextlib.redirect_stderr(io.StringIO()) as err, contextlib.redirect_stdout(io.StringIO()) as out:
+            with self.assertRaises(SystemExit) as caught:
+                gr.main(argv, run=forbidden, get=forbidden, clock=lambda: NOW, sleep=forbidden)
+        self.assertEqual((caught.exception.code, out.getvalue()), (2, ""))
+        self.assertFalse(self.state_dir.exists())
+        return err.getvalue()
+
+    def test_only_named_kinds_are_sent_and_the_others_keep_their_tries(self):
+        # Without the choice the probe would be the closed pull request, then the oldest check event.
+        self.gh.pages["o/a"] = (self.gh.pages["o/a"][0][:4],)
+        summary = self.run_pass("send", "--events", "push,pull_request", code=gr.COMPLETE)
+        self.assertEqual(self.posted(), [2, 1])
+        self.assertEqual([self.result(n) for n in (1, 2, 3, 4)], ["sent", "sent", "gap", "gap"])
+        self.assertEqual([self.state()["guids"][guid(n)]["tries"] for n in (3, 4)], [0, 0])
+        self.assertEqual((summary["open_gaps"], summary["open_gaps_other_kind"]), (4, 2))
+        self.assertEqual(self.metric("open_gaps"), 4)  # reading, report and metrics cover every kind
+        self.assertEqual({gap["event"] for gap in self.gaps()},
+                         {"push", "pull_request", "check_run", "workflow_run"})
+
+    def test_the_probe_is_of_a_named_kind_although_another_one_has_fewer_tries(self):
+        self.run_pass("send", "--events", "push", code=gr.COMPLETE)
+        self.now += HOUR
+        self.run_pass("send", "--events", "push", code=gr.COMPLETE)
+        self.assertEqual(self.posted(), [1, 1])
+        self.assertEqual(self.tries(), {1: 2, 2: 0, 3: 0, 4: 0, 5: 0})
+
+    def test_no_request_at_all_when_no_named_kind_is_due(self):
+        summary = self.run_pass("send", "--events", "issues,release", code=gr.COMPLETE)
+        self.assertEqual((self.gh.posts, self.queries, self.sleeps), ([], [], []))
+        self.assertEqual((summary["posted"], summary["open_gaps_other_kind"]), (0, 5))
+
+    def test_all_means_every_kind(self):
+        summary = self.run_pass("send", "--events", "all", code=gr.COMPLETE)
+        self.assertEqual(self.posted(), [5, 4, 3, 2, 1])
+        self.assertEqual(summary["open_gaps_other_kind"], 0)
+
+    def test_send_and_plan_refuse_without_kinds_or_without_a_limit(self):
+        for mode in ("send", "plan"):
+            for options, missing in ((("--max-sends", "5"), "--events"), (("--events", "push"), "--max-sends"),
+                                     ((), "--events, --max-sends")):
+                with self.subTest(mode=mode, options=options):
+                    self.assertIn(f"--mode {mode} needs {missing}\n", self.refuses(mode, *options))
+
+    def test_an_unknown_or_empty_name_is_refused(self):
+        for names in ("", ",", "push,", ",push", "pushes", "push,nothing", "push, pull_request", "Push", "ALL",
+                      "all,push", "*"):
+            for mode in ("send", "plan", "report"):
+                with self.subTest(names=names, mode=mode):
+                    self.refuses(mode, "--events", names, "--max-sends", "5")
+
+    def test_report_mode_needs_no_choice_and_covers_every_kind(self):
+        self.assertIsNone(self.run_pass("report", code=gr.COMPLETE)["open_gaps_other_kind"])
+        everything = self.gaps()
+        summary = self.run_pass("report", "--events", "push", *self.listed(1), code=gr.COMPLETE)
+        self.assertEqual((self.gaps(), len(everything), summary["open_gaps_other_kind"]), (everything, 5, 4))
+
+    def test_a_listed_guid_is_sent_only_if_its_kind_is_named_too(self):
+        # 1 and 5 are of a named kind but not in the file. 1 is newer than all that are.
+        summary = self.run_pass("send", "--events", "push,pull_request", *self.listed(3, 2), code=gr.COMPLETE)
+        self.assertEqual(self.posted(), [2])
+        self.assertEqual(self.tries(), {1: 0, 2: 1, 3: 0, 4: 0, 5: 0})
+        self.assertEqual(summary["not_chosen"], {guid(3): "other_kind"})
+
+    def test_a_new_gap_that_is_not_in_the_file_is_never_sent(self):
+        options = "--events", "push,pull_request", *self.listed(2, 5)
+        self.run_pass("send", *options, code=gr.COMPLETE)
+        self.now += HOUR
+        self.gh.pages["o/a"] = ([delivery(6, 0, event="push", action=None),
+                                 delivery(7, 0, event="pull_request", action="closed")],)
+        self.now += HOUR
+        self.run_pass("send", *options, code=gr.COMPLETE)
+        self.assertEqual(sorted(self.posted()), [2, 2, 5, 5])
+        self.assertEqual([self.state()["guids"][guid(n)]["tries"] for n in (1, 6, 7)], [0, 0, 0])
+
+    def test_each_listed_guid_that_is_not_chosen_has_a_state(self):
+        self.gh.pages["o/a"] = ([delivery(1, HOUR, event="push"), delivery(2, HOUR, 404, event="push"),
+                                 delivery(3, HOUR, 409, event="push"), delivery(4, MINUTE, event="push"),
+                                 delivery(5, HOUR, ident=55, redelivery=True, event="push"),
+                                 delivery(6, HOUR, event="push"), delivery(7, HOUR, 202, event="push"),
+                                 delivery(9, HOUR, 202, ident=99, redelivery=True, event="push"),
+                                 delivery(9, 2 * HOUR, event="push")],)
+        self.stored = {guid(6)}
+        summary = self.run_pass("send", "--events", "push", *self.listed(*range(1, 10)), code=gr.COMPLETE)
+        self.assertEqual(self.posted(), [1])
+        self.assertEqual(summary["not_chosen"], {
+            guid(2): "answered", guid(3): "replay", guid(4): "waiting", guid(5): "no_original",
+            guid(6): "stored", guid(7): "not_found", guid(8): "not_found", guid(9): "delivered"})
+
+    def test_a_missing_empty_bad_or_too_long_file_is_refused(self):
+        path = self.root / "guids"
+        for text in (None, "", "\n", f"{guid(1)}\n\n", f"{guid(1)}\nx\n", f" {guid(1)}\n", f"# note\n{guid(1)}\n",
+                     f"{guid(1)}\n{guid(1)}\n", "\u00e9\n", "".join(f"{guid(n)}\n" for n in range(4))):
+            path.unlink(missing_ok=True)
+            if text is not None:
+                path.write_text(text)
+            for mode in ("send", "plan"):
+                with self.subTest(text=text, mode=mode):
+                    said = self.refuses(mode, "--events", "push", "--max-sends", "3", "--only-guids", str(path))
+                    self.assertIn("--only-guids: ", said)
+                    self.assertNotIn(guid(1), said)
+        self.refuses("send", "--events", "push", "--max-sends", "3", "--only-guids", str(self.root))
+
+    def test_plan_and_the_next_send_choose_the_same_list(self):
+        for number, (options, order) in enumerate((
+                (("--events", "all"), [5, 4, 3, 2, 1]), (("--events", "all", "--max-sends", "2"), [5, 4]),
+                (("--events", "push,pull_request"), [5, 2, 1]),
+                (("--events", "push,pull_request", *self.listed(1, 2, 3)), [2, 1]))):
+            with self.subTest(options=options):
+                self.state_dir = self.root / f"state{number}"
+                self.run_pass("send", "--events", "pull_request", "--max-sends", "1", code=gr.COMPLETE)
+                self.now += HOUR  # 5 has one try now, so it is not the probe while there is another
+                self.gh.calls.clear()
+                plan = self.run_pass("plan", *options, code=gr.COMPLETE)
+                self.assertEqual({method for method, _ in self.gh.calls}, {"GET"})
+                self.run_pass("send", *options, code=gr.COMPLETE)
+                self.assertEqual(plan["would_send"], [guid(n) for n in self.posted()])
+                self.assertEqual(sorted(self.posted()), sorted(order))
+
+    def test_plan_changes_neither_state_nor_metrics(self):
+        plan = self.run_pass("plan", "--events", "push,pull_request", code=gr.COMPLETE)
+        self.assertEqual((plan["would_send"], plan["posted"]), ([guid(5), guid(2), guid(1)], 0))
+        self.assertEqual((self.state()["guids"], self.state()["hooks"]), ({}, {}))  # a first use, as before it
+        self.assertFalse((self.root / "m.prom").exists())
+        self.assertEqual(len(self.gaps()), 5)
+        self.run_pass("report", code=gr.COMPLETE)
+        files = [self.state_dir / "state.json", self.root / "m.prom"]
+        before = [path.read_bytes() for path in files]
+        self.now += 5 * MINUTE
+        self.run_pass("plan", code=gr.COMPLETE)
+        self.series["last_accepted"] = [NOW - HOUR]  # a silence starts a wait, but not from a plan
+        self.assertEqual(self.run_pass("plan", code=gr.PARTIAL)["reasons"], ["gate_silent"])
+        self.assertEqual([path.read_bytes() for path in files], before)
+        self.assertEqual((self.gh.posts, self.sleeps), ([], []))
+
+    def test_plan_names_the_closed_gate_and_still_prints_the_list(self):
+        def check(code, reason):
+            plan = self.run_pass("plan", "--events", "push", code=code)
+            self.assertEqual((plan["reasons"], plan["would_send"], self.gh.posts), ([reason], [guid(1)], []))
+        self.pending = 100
+        check(gr.PARTIAL, "gate_pending")
+        self.pending = 0
+        with mock.patch.dict(self.series, {"increase(": [1]}):
+            check(gr.PARTIAL, "gate_receiver")
+        with mock.patch.dict(self.series, {"count(": OSError()}):
+            check(gr.UNKNOWN, "prometheus_unknown")
+        accepted, self.accepted_now = self.accepted_now, []
+        check(gr.UNKNOWN, "accepted_unknown")
+        self.accepted_now = accepted
+        self.gh.remaining = 99
+        self.assertEqual(self.run_pass("plan", code=gr.UNKNOWN)["would_send"], [])  # stopped while reading
+        self.gh.remaining = 400
+        self.series["last_accepted"] = [NOW - HOUR]
+        self.run_pass("send", "--events", "push", code=gr.PARTIAL)  # this one does start the wait
+        check(gr.PARTIAL, "wait_after_silence")
+
+    def test_plan_builds_no_sender(self):
+        with mock.patch.object(gr, "SendingGitHub", side_effect=AssertionError("built in plan mode")):
+            self.run_pass("plan", code=gr.COMPLETE)
 
 
 class GateTests(Base):

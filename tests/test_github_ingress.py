@@ -2394,6 +2394,18 @@ class ReceiverTests(unittest.TestCase):
         self.assertEqual({}, self.spool.counts())
         self.assertEqual(1, self.metrics.counts["deadline"])
 
+    def test_spool_failure_logs_only_sqlite_name_as_diagnostic(self):
+        rec = delivery("pull_request.closed")
+        failure = sqlite3.OperationalError("private diagnostic")
+        failure.not_stored = True
+        failure.sqlite_errorname = "SQLITE_BUSY"
+        with patch.object(gi.sys, "stderr", io.StringIO()) as err, patch.object(
+                self.spool, "add", side_effect=failure):
+            self.assertEqual(503, self.post(rec)[0])
+        self.assertIn("insert failed: spool_error SQLITE_BUSY", err.getvalue())
+        self.assertNotIn("private diagnostic", err.getvalue())
+        self.assertNotIn(rec["headers"]["X-GitHub-Delivery"], err.getvalue())
+
     def test_a_failed_insert_is_counted_and_its_redelivery_is_accepted(self):
         rec = delivery("pull_request.closed")
         real = self.spool.add
@@ -2562,7 +2574,8 @@ class ReceiverTests(unittest.TestCase):
                 holder.conn.execute("ROLLBACK")
                 self.assertEqual({"spool_error": 1}, self.metrics.counts)
                 self.assertIn("verdict=spool_error status=- ", err.getvalue())
-                self.assertIn("insert failed: spool_error OperationalError", err.getvalue())
+                expected = "SQLITE_BUSY" if sys.version_info >= (3, 11) else "OperationalError"
+                self.assertIn(f"insert failed: spool_error {expected}", err.getvalue())
                 self.assertNotIn("Traceback", err.getvalue())
                 self.assertNotIn(rec["body"]["repository"]["node_id"], err.getvalue())  # no payload
                 self.assertEqual({}, self.spool.counts())

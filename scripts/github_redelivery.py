@@ -4,7 +4,7 @@
 Runbook: docs/runbooks/github-redelivery.md.
 
     github_redelivery.py lookup --spool DB            on the receiver host, GUIDs on stdin
-    github_redelivery.py run [--mode report|send] ... --lookup-command ARGV...
+    github_redelivery.py run [--mode report|plan|send] ... --lookup-command ARGV...
                                                       where a GitHub credential exists
 
 `run` does one pass and exits; the default mode is `off`, which does nothing.
@@ -14,6 +14,11 @@ the receiver's spool. A 409 is not a gap but a `replay`: the receiver had the sa
 body before. Whatever cannot be read is UNKNOWN, and nothing is sent.
 Sending starts with one probe; the rest follows only when the probe is in the
 spool, or the same receiver was seen to accept something after it.
+
+`send` asks only for the event kinds named in --events, at most --max-sends of
+them, and with --only-guids only for the GUIDs in that file. `plan` takes the same
+options, chooses in the same way and prints the choice. It cannot send, and it
+leaves the state and the metrics file as they are.
 
 Only delivery metadata is read. The single-delivery endpoint, which returns the
 body, is never called. `gh` holds the credential; nothing here reads it, and the
@@ -57,6 +62,8 @@ COMPLETE, INTERNAL, REFUSED, UNKNOWN, PARTIAL = 0, 1, 3, 4, 5  # 2 is argparse's
 CLOSED = ("stored", "delivered", "ignored")
 RESULTS = CLOSED + ("gap", "sent", "replay", "gave_up", "expired", "waiting", "unknown")
 OPEN_GAPS = ("gap", "sent")  # sent, but not proven to have arrived
+CHOOSING = ("plan", "send")  # the modes that choose what to send; only one of them sends
+EVERY_KIND = "all"
 REPLAY = 409  # the receiver had this GUID, or the same body under another GUID
 
 REQUESTS = "camayoc_github_ingress_requests_total"
@@ -356,6 +363,7 @@ class State:
 
     def __init__(self, directory: Path, used_before: bool):
         self.path = directory / "state.json"
+        self.frozen = False  # True: what this pass learns is not kept
         try:
             raw = self.path.read_text(encoding="utf-8")
         except FileNotFoundError:
@@ -386,7 +394,8 @@ class State:
         return self.data["guids"]
 
     def save(self) -> None:
-        atomic_write(self.path, json.dumps(self.data, sort_keys=True) + "\n", 0o600)
+        if not self.frozen:
+            atomic_write(self.path, json.dumps(self.data, sort_keys=True) + "\n", 0o600)
 
 
 def take_lock(directory: Path) -> tuple[int, bool]:
@@ -585,16 +594,59 @@ def classify(guids: dict, now: float, args, run) -> int | None:
     return pending
 
 
-def sendable(entry: dict) -> bool:
-    """Only a failure without an answer from the receiver: no status, or 5xx."""
-    return (entry["result"] in OPEN_GAPS and entry["delivery"] is not None
-            and (entry["status"] == 0 or entry["status"] >= 500))
+def named(entry: dict, events: frozenset) -> bool:
+    return EVERY_KIND in events or entry["event"] in events
+
+
+def not_due(entry: dict, read: set, now: float, args) -> str | None:
+    """Why this delivery must not be sent in this pass, or None if it may be."""
+    if entry["result"] not in OPEN_GAPS:
+        return entry["result"]
+    if not named(entry, args.events):
+        return "other_kind"
+    if entry["delivery"] is None:
+        return "no_original"
+    # Only a failure without an answer from the receiver: no status, or 5xx.
+    if entry["status"] != 0 and entry["status"] < 500:
+        return "answered"
+    # Only hooks read in this pass: a 2xx in an unread one would be missed.
+    if (entry["repo"], entry["hook"]) not in read:
+        return "repository_not_read"
+    return None if settled(entry, now, args) else "waiting"
 
 
 def send_order(item: tuple[str, dict]) -> tuple:
     """A closed pull request first: consumers wait for it. Then oldest first."""
     guid, entry = item
     return (entry["event"], entry["action"]) != ("pull_request", "closed"), entry["first_at"], guid
+
+
+def choose(guids: dict, read: set, now: float, args) -> list[str]:
+    """What to ask for in this pass, in order: the probe, then the rest. At most --max-sends."""
+    due = [guid for guid, entry in sorted(guids.items(), key=send_order)
+           if (args.only_guids is None or guid in args.only_guids) and not_due(entry, read, now, args) is None]
+    if not due:
+        return []
+    # Fewest tries first, among all that are due and not only the first ones: a
+    # delivery that was the probe in one silence is not the probe again in the
+    # next one while there is another.
+    probe = min(due, key=lambda guid: guids[guid]["tries"])
+    return [probe, *[guid for guid in due if guid != probe][:args.max_sends - 1]]
+
+
+def left_out(guids: dict, chosen: list[str], read: set, now: float, args) -> dict:
+    """Each GUID of --only-guids that is not chosen, with its state."""
+    return {guid: (not_due(guids[guid], read, now, args) or guids[guid]["result"]) if guid in guids else "not_found"
+            for guid in args.only_guids if guid not in chosen}
+
+
+def ready_to_send(github: GitHub, get, args, clock) -> Receiver:
+    """The last look before the first request, or Unreadable or Stop."""
+    before = read_receiver(get, args, clock(), args.timeout)
+    if before.count is None:
+        raise Unreadable("accepted")
+    github.guard()  # before the intent: a stop must not use up a try
+    return before
 
 
 def request_again(github: SendingGitHub, state: State, guid: str, clock, counts: dict) -> None:
@@ -646,21 +698,10 @@ def probe_arrived(run, get, args, guid: str, before: Receiver, clock, sleep) -> 
     return False
 
 
-def send(github: SendingGitHub, state: State, due: list[str], args, run, get, clock, sleep,
+def send(github: SendingGitHub, state: State, chosen: list[str], before: Receiver, args, run, get, clock, sleep,
          counts: dict) -> str | None:
-    """Send one probe, then the rest if it arrived. Return the reason to stop, or None.
-
-    At most --max-sends requests, the probe included, and one for each GUID.
-    """
-    # Fewest tries first, among all that are due and not only the first ones: a
-    # delivery that was the probe in one silence is not the probe again in the
-    # next one while there is another.
-    probe = min(due, key=lambda guid: state.guids[guid]["tries"])
-    rest = [guid for guid in due if guid != probe][:args.max_sends - 1]
-    before = read_receiver(get, args, clock(), args.timeout)
-    if before.count is None:
-        raise Unreadable("accepted")
-    github.guard()  # before the intent: a stop must not use up a try
+    """Send the probe, then the rest if it arrived. Return the reason to stop, or None."""
+    probe, *rest = chosen
     hold_sending(state, args, clock())  # saved with the intent: a crash while waiting holds too
     try:
         request_again(github, state, probe, clock, counts)
@@ -722,15 +763,21 @@ def one_pass(args, state: State, repos: list[str], run, get, clock, sleep) -> tu
         reasons.append(f"{exc}_unknown")
     state.save()
 
-    if args.mode == "send" and pending is not None and stopped is None:
-        # Only hooks read in this pass: a 2xx in an unread one would be missed.
-        due = [guid for guid, entry in sorted(guids.items(), key=send_order)
-               if sendable(entry) and (entry["repo"], entry["hook"]) in read
-               and settled(entry, now, args)]
-        if due:
+    choice = {}
+    if args.mode in CHOOSING:
+        # Without the spool's answer, or after a stop, there is nothing to choose from.
+        chosen = choose(guids, read, now, args) if pending is not None and stopped is None else []
+        if args.mode == "plan":
+            choice["would_send"] = list(chosen)
+        if args.only_guids is not None:
+            choice["not_chosen"] = left_out(guids, chosen, read, now, args)
+        if chosen:
             try:
-                reason = (closed_gate(get, args, state, pending, clock(), counts)
-                          or send(github, state, due, args, run, get, clock, sleep, counts))
+                reason = closed_gate(get, args, state, pending, clock(), counts)
+                if not reason:
+                    before = ready_to_send(github, get, args, clock)
+                    if args.mode == "send":
+                        reason = send(github, state, chosen, before, args, run, get, clock, sleep, counts)
                 if reason:
                     reasons.append(reason)
             except Unreadable as exc:
@@ -751,8 +798,10 @@ def one_pass(args, state: State, repos: list[str], run, get, clock, sleep) -> tu
             "mode": args.mode, "repositories": len(repos), "repositories_read": len(read),
             "repository_errors": len(errors), "failed_attempts": failed, "results": results,
             "open_gaps": sum(results[name] for name in OPEN_GAPS),
+            "open_gaps_other_kind": None if args.events is None else sum(
+                entry["result"] in OPEN_GAPS and not named(entry, args.events) for entry in guids.values()),
             "oldest_gap_seconds": int(max(0, now - oldest)), "newest_attempt": newest_attempt,
-            **counts}, errors, now
+            **counts, **choice}, errors, now
 
 
 def report(summary: dict, errors: dict, guids: dict, now: float) -> str:
@@ -822,12 +871,20 @@ def parser() -> argparse.ArgumentParser:
     look = sub.add_parser("lookup", allow_abbrev=False, help="say which GUIDs from stdin the spool holds")
     look.add_argument("--spool", type=Path, required=True)
     run = sub.add_parser("run", allow_abbrev=False, help="one pass over the hook deliveries")
-    run.add_argument("--mode", choices=("off", "report", "send"), default="off")
+    run.add_argument("--mode", choices=("off", "report", "plan", "send"), default="off")
     run.add_argument("--url", help="exact config.url of the hook")
     run.add_argument("--repos", type=Path, help="file with one owner/name per line; # starts a comment")
     run.add_argument("--state", type=Path, help="directory for the lock and the state file")
-    run.add_argument("--prometheus", type=base_url, help="base URL; needed to send")
-    run.add_argument("--max-pending", type=whole(1), help="send only below this many pending rows; needed to send")
+    run.add_argument("--prometheus", type=base_url, help="base URL; needed to plan and send")
+    run.add_argument("--max-pending", type=whole(1), metavar="N",
+                     help="send only below this many pending rows; needed to plan and send")
+    run.add_argument("--events", metavar="NAMES",
+                     help="send only these event kinds, for example push,pull_request, or the word "
+                          f"{EVERY_KIND}; needed to plan and send")
+    run.add_argument("--max-sends", type=whole(1), metavar="N",
+                     help="redelivery requests in this pass, the probe included; needed to plan and send")
+    run.add_argument("--only-guids", type=Path, metavar="FILE",
+                     help="send only deliveries in this file, one GUID per line, at most --max-sends of them")
     run.add_argument("--metrics-file", type=Path)
     run.add_argument("--report-file", type=Path)
     for flag, low, default, text in (
@@ -835,7 +892,6 @@ def parser() -> argparse.ArgumentParser:
             ("--first-run-hours", 1, 72, "how far back the first read of a hook goes"),
             ("--min-age-minutes", 1, 15, "leave out newer attempts"),
             ("--max-age-hours", 1, 72, "GitHub cannot send older deliveries again"),
-            ("--max-sends", 1, 25, "redelivery requests per pass, the probe included"),
             ("--send-spacing", 0, 12, "seconds between redelivery requests"),
             ("--max-tries", 1, 2, "redelivery requests per GUID over all passes"),
             ("--quota-floor", 0, 100, "stop below this remaining GitHub quota"),
@@ -853,10 +909,35 @@ def parser() -> argparse.ArgumentParser:
     return ap
 
 
+def event_kinds(text: str) -> frozenset:
+    """The kinds named in --events. A hook has only mapped events, so any other name is a mistake."""
+    from github_ingress import load_mapping
+    names = text.split(",")
+    if names != [EVERY_KIND] and not set(names) <= set(load_mapping()[0]["events"]):
+        raise ValueError(f"--events must be {EVERY_KIND}, or event names from mappings/github.json with commas "
+                         "and no spaces between them")
+    return frozenset(names)
+
+
+def listed_guids(path: Path, most: int | None) -> list[str]:
+    try:
+        with path.open("rb") as stream:
+            guids = read_guids(stream)
+    except OSError:
+        raise ValueError("--only-guids: the file cannot be read") from None
+    except ValueError as exc:
+        raise ValueError(f"--only-guids: {exc}") from None
+    if not guids:
+        raise ValueError("--only-guids: the file is empty")
+    if most is not None and len(guids) > most:
+        raise ValueError("--only-guids: the file has more GUIDs than --max-sends")
+    return guids
+
+
 def check_run_arguments(ap: argparse.ArgumentParser, args) -> None:
     needed = ["url", "repos", "state", "lookup_command"]
-    if args.mode == "send":
-        needed += ["prometheus", "max_pending"]
+    if args.mode in CHOOSING:
+        needed += ["prometheus", "max_pending", "events", "max_sends"]
     missing = ["--" + name.replace("_", "-") for name in needed if not getattr(args, name)]
     if missing:
         ap.error(f"--mode {args.mode} needs {', '.join(missing)}")
@@ -864,6 +945,13 @@ def check_run_arguments(ap: argparse.ArgumentParser, args) -> None:
         ap.error(f"--lookup-batch must be {MAX_GUIDS} or less")
     if args.keep_days * 24 <= args.max_age_hours:
         ap.error("--keep-days must be longer than --max-age-hours: a forgotten try could be repeated")
+    try:
+        if args.events is not None:
+            args.events = event_kinds(args.events)
+        if args.only_guids is not None:
+            args.only_guids = listed_guids(args.only_guids, args.max_sends)
+    except ValueError as exc:
+        ap.error(str(exc))
 
 
 def say(message: str) -> None:
@@ -885,6 +973,8 @@ def run_command(args, run, get, clock, sleep) -> int:
             say(f"refused: {exc}")
             print(json.dumps({"mode": args.mode, "outcome": "refused"}))
             return REFUSED
+        # A plan must not change what a later pass does: no try, no wait, no high-water time.
+        state.frozen = args.mode == "plan"
         summary, errors, now = one_pass(args, state, repos, run, get, clock, sleep)
         for repo, error in errors.items():
             say(f"repository={repo} error={error}")
@@ -893,7 +983,7 @@ def run_command(args, run, get, clock, sleep) -> int:
         if summary["outcome"] == "complete":
             state.data["last_success"] = clock()
         state.save()
-        if args.metrics_file:
+        if args.metrics_file and not state.frozen:  # the metrics speak of real passes
             atomic_write(args.metrics_file, metrics(summary, state.data["last_success"]), 0o644)
         print(json.dumps(summary, sort_keys=True))
         return {"complete": COMPLETE, "partial": PARTIAL, "unknown": UNKNOWN}[summary["outcome"]]

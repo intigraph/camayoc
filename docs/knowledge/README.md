@@ -44,6 +44,18 @@ Default configuration still publishes only the existing Quipu corpus. Enabling
 another repository requires its actual trusted host configuration and a clean
 release containing this job; committing this source does not publish an asset.
 
+The release job waits at most 40 minutes for the three assets, reads included.
+While one is absent it also reads the producer's small public status file,
+`camayoc-<tag>-repository-share-status.json`. That file can only end the wait
+early: a valid `failed` status stops the job with its failure class and a
+sentence kept in the verifier. It never proves a pendant. A complete set of
+assets always wins over the status and gets every check, so a set that fails a
+check still fails the job. A missing, malformed or unknown status, or one for
+another repository or release, changes nothing: the job keeps waiting. Its log
+shows each change, such as `queued, builds ahead: 2`, and the final error names
+the last known state. Text from the status file is never printed. If the
+producer repeats a failed build later, run the release job again.
+
 The publisher requires the engine's model/digest/dimension manifest recipe.
 Loading and vector rebuilding belong to the native engine. No hosted job gets
 private publication policy or a new credential route. These source controls do

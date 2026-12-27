@@ -1,0 +1,361 @@
+{
+ "repository": "intigraph/camayoc",
+ "release_tag": "v1.2.3",
+ "asset_name": "camayoc-v1.2.3-repository-share-status.json",
+ "accept": [
+  {
+   "name": "queued behind two",
+   "document": {
+    "schema": "repository-share-status/v1",
+    "repository": "intigraph/camayoc",
+    "release_tag": "v1.2.3",
+    "state": "queued",
+    "queued_ahead": 2,
+    "failure_class": null,
+    "updated_at": "2026-12-25T00:00:00Z"
+   }
+  },
+  {
+   "name": "building",
+   "document": {
+    "schema": "repository-share-status/v1",
+    "repository": "intigraph/camayoc",
+    "release_tag": "v1.2.3",
+    "state": "building",
+    "queued_ahead": null,
+    "failure_class": null,
+    "updated_at": "2026-12-25T00:00:00Z"
+   }
+  },
+  {
+   "name": "published",
+   "document": {
+    "schema": "repository-share-status/v1",
+    "repository": "intigraph/camayoc",
+    "release_tag": "v1.2.3",
+    "state": "published",
+    "queued_ahead": null,
+    "failure_class": null,
+    "updated_at": "2026-12-25T00:00:00Z"
+   }
+  },
+  {
+   "name": "failed: content-rejected",
+   "document": {
+    "schema": "repository-share-status/v1",
+    "repository": "intigraph/camayoc",
+    "release_tag": "v1.2.3",
+    "state": "failed",
+    "queued_ahead": null,
+    "failure_class": "content-rejected",
+    "updated_at": "2026-12-25T00:00:00Z"
+   }
+  },
+  {
+   "name": "failed: source-mismatch",
+   "document": {
+    "schema": "repository-share-status/v1",
+    "repository": "intigraph/camayoc",
+    "release_tag": "v1.2.3",
+    "state": "failed",
+    "queued_ahead": null,
+    "failure_class": "source-mismatch",
+    "updated_at": "2026-12-25T00:00:00Z"
+   }
+  },
+  {
+   "name": "failed: unsupported-release",
+   "document": {
+    "schema": "repository-share-status/v1",
+    "repository": "intigraph/camayoc",
+    "release_tag": "v1.2.3",
+    "state": "failed",
+    "queued_ahead": null,
+    "failure_class": "unsupported-release",
+    "updated_at": "2026-12-25T00:00:00Z"
+   }
+  },
+  {
+   "name": "failed: policy-unavailable",
+   "document": {
+    "schema": "repository-share-status/v1",
+    "repository": "intigraph/camayoc",
+    "release_tag": "v1.2.3",
+    "state": "failed",
+    "queued_ahead": null,
+    "failure_class": "policy-unavailable",
+    "updated_at": "2026-12-25T00:00:00Z"
+   }
+  },
+  {
+   "name": "failed: build-failed",
+   "document": {
+    "schema": "repository-share-status/v1",
+    "repository": "intigraph/camayoc",
+    "release_tag": "v1.2.3",
+    "state": "failed",
+    "queued_ahead": null,
+    "failure_class": "build-failed",
+    "updated_at": "2026-12-25T00:00:00Z"
+   }
+  },
+  {
+   "name": "failed: verification-failed",
+   "document": {
+    "schema": "repository-share-status/v1",
+    "repository": "intigraph/camayoc",
+    "release_tag": "v1.2.3",
+    "state": "failed",
+    "queued_ahead": null,
+    "failure_class": "verification-failed",
+    "updated_at": "2026-12-25T00:00:00Z"
+   }
+  },
+  {
+   "name": "failed: publication-failed",
+   "document": {
+    "schema": "repository-share-status/v1",
+    "repository": "intigraph/camayoc",
+    "release_tag": "v1.2.3",
+    "state": "failed",
+    "queued_ahead": null,
+    "failure_class": "publication-failed",
+    "updated_at": "2026-12-25T00:00:00Z"
+   }
+  },
+  {
+   "name": "failed: publication-held",
+   "document": {
+    "schema": "repository-share-status/v1",
+    "repository": "intigraph/camayoc",
+    "release_tag": "v1.2.3",
+    "state": "failed",
+    "queued_ahead": null,
+    "failure_class": "publication-held",
+    "updated_at": "2026-12-25T00:00:00Z"
+   }
+  },
+  {
+   "name": "failed: timeout",
+   "document": {
+    "schema": "repository-share-status/v1",
+    "repository": "intigraph/camayoc",
+    "release_tag": "v1.2.3",
+    "state": "failed",
+    "queued_ahead": null,
+    "failure_class": "timeout",
+    "updated_at": "2026-12-25T00:00:00Z"
+   }
+  },
+  {
+   "name": "failed: interrupted",
+   "document": {
+    "schema": "repository-share-status/v1",
+    "repository": "intigraph/camayoc",
+    "release_tag": "v1.2.3",
+    "state": "failed",
+    "queued_ahead": null,
+    "failure_class": "interrupted",
+    "updated_at": "2026-12-25T00:00:00Z"
+   }
+  },
+  {
+   "name": "failed: superseded",
+   "document": {
+    "schema": "repository-share-status/v1",
+    "repository": "intigraph/camayoc",
+    "release_tag": "v1.2.3",
+    "state": "failed",
+    "queued_ahead": null,
+    "failure_class": "superseded",
+    "updated_at": "2026-12-25T00:00:00Z"
+   }
+  },
+  {
+   "name": "failed: operator-required",
+   "document": {
+    "schema": "repository-share-status/v1",
+    "repository": "intigraph/camayoc",
+    "release_tag": "v1.2.3",
+    "state": "failed",
+    "queued_ahead": null,
+    "failure_class": "operator-required",
+    "updated_at": "2026-12-25T00:00:00Z"
+   }
+  }
+ ],
+ "refuse": [
+  {
+   "name": "extra field",
+   "document": {
+    "schema": "repository-share-status/v1",
+    "repository": "intigraph/camayoc",
+    "release_tag": "v1.2.3",
+    "state": "building",
+    "queued_ahead": null,
+    "failure_class": null,
+    "updated_at": "2026-12-25T00:00:00Z",
+    "log": "x"
+   }
+  },
+  {
+   "name": "missing field",
+   "document": {
+    "schema": "repository-share-status/v1",
+    "repository": "intigraph/camayoc",
+    "release_tag": "v1.2.3",
+    "state": "building",
+    "queued_ahead": null,
+    "failure_class": null
+   }
+  },
+  {
+   "name": "not an object",
+   "document": []
+  },
+  {
+   "name": "other schema",
+   "document": {
+    "schema": "repository-share-status/v2",
+    "repository": "intigraph/camayoc",
+    "release_tag": "v1.2.3",
+    "state": "building",
+    "queued_ahead": null,
+    "failure_class": null,
+    "updated_at": "2026-12-25T00:00:00Z"
+   }
+  },
+  {
+   "name": "other repository",
+   "document": {
+    "schema": "repository-share-status/v1",
+    "repository": "intigraph/seeds",
+    "release_tag": "v1.2.3",
+    "state": "building",
+    "queued_ahead": null,
+    "failure_class": null,
+    "updated_at": "2026-12-25T00:00:00Z"
+   }
+  },
+  {
+   "name": "other release",
+   "document": {
+    "schema": "repository-share-status/v1",
+    "repository": "intigraph/camayoc",
+    "release_tag": "v1.2.4",
+    "state": "building",
+    "queued_ahead": null,
+    "failure_class": null,
+    "updated_at": "2026-12-25T00:00:00Z"
+   }
+  },
+  {
+   "name": "unknown state",
+   "document": {
+    "schema": "repository-share-status/v1",
+    "repository": "intigraph/camayoc",
+    "release_tag": "v1.2.3",
+    "state": "done",
+    "queued_ahead": null,
+    "failure_class": null,
+    "updated_at": "2026-12-25T00:00:00Z"
+   }
+  },
+  {
+   "name": "unknown failure class",
+   "document": {
+    "schema": "repository-share-status/v1",
+    "repository": "intigraph/camayoc",
+    "release_tag": "v1.2.3",
+    "state": "failed",
+    "queued_ahead": null,
+    "failure_class": "/home/x: boom",
+    "updated_at": "2026-12-25T00:00:00Z"
+   }
+  },
+  {
+   "name": "failed without a class",
+   "document": {
+    "schema": "repository-share-status/v1",
+    "repository": "intigraph/camayoc",
+    "release_tag": "v1.2.3",
+    "state": "failed",
+    "queued_ahead": null,
+    "failure_class": null,
+    "updated_at": "2026-12-25T00:00:00Z"
+   }
+  },
+  {
+   "name": "class on a building release",
+   "document": {
+    "schema": "repository-share-status/v1",
+    "repository": "intigraph/camayoc",
+    "release_tag": "v1.2.3",
+    "state": "building",
+    "queued_ahead": null,
+    "failure_class": "timeout",
+    "updated_at": "2026-12-25T00:00:00Z"
+   }
+  },
+  {
+   "name": "queued without a count",
+   "document": {
+    "schema": "repository-share-status/v1",
+    "repository": "intigraph/camayoc",
+    "release_tag": "v1.2.3",
+    "state": "queued",
+    "queued_ahead": null,
+    "failure_class": null,
+    "updated_at": "2026-12-25T00:00:00Z"
+   }
+  },
+  {
+   "name": "negative count",
+   "document": {
+    "schema": "repository-share-status/v1",
+    "repository": "intigraph/camayoc",
+    "release_tag": "v1.2.3",
+    "state": "queued",
+    "queued_ahead": -1,
+    "failure_class": null,
+    "updated_at": "2026-12-25T00:00:00Z"
+   }
+  },
+  {
+   "name": "boolean count",
+   "document": {
+    "schema": "repository-share-status/v1",
+    "repository": "intigraph/camayoc",
+    "release_tag": "v1.2.3",
+    "state": "queued",
+    "queued_ahead": true,
+    "failure_class": null,
+    "updated_at": "2026-12-25T00:00:00Z"
+   }
+  },
+  {
+   "name": "count on a published release",
+   "document": {
+    "schema": "repository-share-status/v1",
+    "repository": "intigraph/camayoc",
+    "release_tag": "v1.2.3",
+    "state": "published",
+    "queued_ahead": 0,
+    "failure_class": null,
+    "updated_at": "2026-12-25T00:00:00Z"
+   }
+  },
+  {
+   "name": "free text in the time",
+   "document": {
+    "schema": "repository-share-status/v1",
+    "repository": "intigraph/camayoc",
+    "release_tag": "v1.2.3",
+    "state": "building",
+    "queued_ahead": null,
+    "failure_class": null,
+    "updated_at": "now /home/x"
+   }
+  }
+ ]
+}

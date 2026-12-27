@@ -25,7 +25,7 @@ DECLARATION_KINDS = (RDF.Property, RDFS.Class, OWL.Class, OWL.ObjectProperty,
 
 SOURCES = {
     'core': ('shapes/core.shapes.ttl', 'shapes/agent-memory-scoped.shapes.ttl', 'ontology/agent-memory.ttl',
-             'ontology/gate-attribution.ttl'),
+             'ontology/gate-attribution.ttl', 'ontology/command-receipts.ttl'),
     'delivery': ('shapes/delivery.shapes.ttl', 'ontology/github-attribution.ttl'),
     'code-entities': ('shapes/code-entities.ttl',),
     'session-transcript': ('shapes/session-transcript.shapes.ttl',),

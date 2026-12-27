@@ -1,5 +1,31 @@
 # Releases
 
+## v0.1.21 — preparation
+
+This is the first release in which approved pendant commands run. It selects the
+source through `d2dd25b70b9480c8299bc777718b6b1c87b63bb5`, after v0.1.20. This preparation changes versions,
+the changelog and this page only. Publication is pending the existing Release
+workflow; no tag, artifact digest or installation is claimed here.
+
+What users need to know is in the [changelog](https://github.com/intigraph/camayoc/blob/main/CHANGELOG.md):
+commands approved with an earlier version start to run after the upgrade, and a
+Quipu that contains `b181dc3a` (intigraph/quipu#1729) is needed to bring a
+pendant's commands into a store.
+
+The release runs of v0.1.17 and v0.1.20 ended red although both releases exist:
+
+| Run | Failed job | Missing from the release | Now |
+| --- | --- | --- | --- |
+| v0.1.17 | Verify repository pendant assets, after 40 minutes | The repository pendant, for good: the receiver refused its `owl:sameAs` aliases | Fixed by #390 |
+| v0.1.20, first try | Verify repository pendant assets, after 40 minutes | Nothing: the pendant arrived 81 minutes after the release, and that job passed when run again | Can happen again when the pendant producer is late |
+| v0.1.20, both tries | Notify signed apt repository: no token is configured | Nothing: the apt schedule packages releases without the notice | Fixed by #458, which warns instead |
+
+If only "Verify repository pendant assets" fails, look for the three
+`*-repository.pendant.tar.gz*` files on the release. Once they are there, run that
+job again alone. Do not move the tag or run the publish job again.
+
+Keep v0.1.20 for rollback and never overwrite a published tag.
+
 ## v0.1.17 — preparation
 
 This release preparation selects the source changes through

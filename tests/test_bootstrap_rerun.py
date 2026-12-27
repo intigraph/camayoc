@@ -25,9 +25,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from quipu_bin_guard import QUIPU_SERVER as QUIPU_SERVER_BIN, requires_quipu_server  # noqa: E402
+import seeds_fixture  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-BOOTSTRAP = ROOT / "scripts" / "bootstrap.sh"
 PRESENT = ROOT / "scripts" / "ontology_present.py"
 ONTOLOGY = ROOT / "ontology" / "core.ttl"
 
@@ -42,15 +42,17 @@ def free_port():
 class BootstrapRerunTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
-        self.project = Path(self.temp.name)
+        self.project = Path(self.temp.name) / "project"
+        self.project.mkdir()
+        # The real installer, with the Seeds profile pinned to a local copy.
+        self.plugin, env = seeds_fixture.plugin_root(self.temp.name)
         self.server = f"http://127.0.0.1:{free_port()}"
         bindir = str(Path(QUIPU_SERVER_BIN).resolve().parent)
         self.env = dict(
-            os.environ,
-            PATH=bindir + os.pathsep + os.environ.get("PATH", ""),
+            env,
+            PATH=bindir + os.pathsep + env.get("PATH", ""),
             QUIPU_SERVER=self.server,
             CLAUDE_PROJECT_DIR=str(self.project),
-            CLAUDE_PLUGIN_ROOT=str(ROOT),
             HOME=str(self.project),
         )
         self.env["QUIPU_AUTH_TOKEN"] = "isolated-test-fixture"
@@ -66,7 +68,7 @@ class BootstrapRerunTest(unittest.TestCase):
 
     def bootstrap(self):
         return subprocess.run(
-            ["bash", str(BOOTSTRAP)], cwd=self.project, env=self.env,
+            ["bash", str(self.plugin / "scripts/bootstrap.sh")], cwd=self.project, env=self.env,
             capture_output=True, text=True, timeout=300,
         )
 

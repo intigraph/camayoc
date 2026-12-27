@@ -4,9 +4,11 @@
 # arming: ci; release asset publication contract invokes this script.
 """
 
+import contextlib
 import sys
 import hashlib
 import inspect
+import io
 import itertools
 import tarfile
 import importlib.util
@@ -24,6 +26,17 @@ ROOT = Path(__file__).resolve().parent
 ASSETS = ("", ".sha256", ".provenance.json")
 PARTIAL_SETS = [subset for size in (1, 2) for subset in itertools.combinations(ASSETS, size)]
 assert len(PARTIAL_SETS) == 6
+STATUS = "camayoc-v1.2.3-repository-share-status.json"
+
+
+def status(state, failure_class=None):
+    return json.dumps({
+        "schema": "repository-share-status/v1", "repository": "intigraph/camayoc", "release_tag": "v1.2.3",
+        "state": state, "queued_ahead": 2 if state == "queued" else None, "failure_class": failure_class,
+        "updated_at": "2026-12-25T00:00:00Z"}).encode()
+
+
+FAILED = status("failed", "content-rejected")
 
 
 def load(name, path):
@@ -391,20 +404,32 @@ class Publication(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "bounded"):
             verifier.wait("v1.2.3", self.revision, attempts=2, pause=pauses.append, run=run)
         self.assertTrue(all(args[args.index("--repo") + 1] == "intigraph/camayoc" for args in calls))
-        self.assertEqual(len(calls), 2)
+        # Each attempt reads the three files first, then the producer status.
+        patterns = [[args[i + 1] for i, arg in enumerate(args) if arg == "--pattern"] for args in calls]
+        self.assertEqual(patterns, [[self.archive.name + suffix for suffix in ASSETS],
+                                    ["camayoc-v1.2.3-repository-share-status.json"]] * 2)
         self.assertEqual(pauses, [30])
 
-    def replay(self, script, attempts=None):
+    def replay(self, script, attempts=None, statuses=()):
         """Drive wait() with one scripted read per attempt; no process or network.
 
         A step is the set of suffixes the read delivers, a nonzero exit code, or
-        an exception to raise. Returns the result or error, reads and pauses.
+        an exception to raise. Each status read takes the next of `statuses`,
+        and finds no file after the last. Time passes only in pauses. Returns
+        the result or error, reads of the three files, and pauses.
         """
+        statuses = iter(statuses)
         sources = {suffix: self.archive.with_name(self.archive.name + suffix) for suffix in ASSETS}
         folders, pauses = [], []
 
         def run(args, **kwargs):
             folder = Path(args[args.index("--dir") + 1])
+            if args[-1] == STATUS:
+                document = next(statuses, None)
+                if document is None:
+                    return SimpleNamespace(returncode=1)
+                (folder / STATUS).write_bytes(document)
+                return SimpleNamespace(returncode=0)
             self.assertEqual(list(folder.iterdir()), [], "each read must start from an empty folder")
             self.assertEqual([args[i + 1] for i, arg in enumerate(args) if arg == "--pattern"],
                              [source.name for source in sources.values()])
@@ -419,8 +444,9 @@ class Publication(unittest.TestCase):
             return SimpleNamespace(returncode=0)
 
         try:
-            outcome = verifier.wait("v1.2.3", self.revision, attempts=attempts or len(script),
-                                    pause=pauses.append, run=run)
+            with contextlib.redirect_stderr(io.StringIO()):
+                outcome = verifier.wait("v1.2.3", self.revision, attempts=attempts or len(script),
+                                        pause=pauses.append, run=run, clock=lambda: sum(pauses))
         except ValueError as error:
             outcome = error
         return outcome, len(folders), pauses
@@ -489,6 +515,59 @@ class Publication(unittest.TestCase):
         outcome, reads, _ = self.replay([(".sha256",), ASSETS, ASSETS])
         self.assertIsInstance(outcome, ValueError)
         self.assertIn("checksum mismatch", str(outcome))
+        self.assertEqual(reads, 2)
+
+    def test_complete_set_verifies_before_any_status_is_read(self):
+        self.prepare()
+        for document in (FAILED, b"broken", None):
+            with self.subTest(document=document):
+                unread = iter([document])
+                outcome, reads, pauses = self.replay([ASSETS], statuses=unread)
+                self.assertNotIsInstance(outcome, Exception, outcome)
+                self.assertEqual((reads, pauses), (1, []))
+                self.assertEqual(list(unread), [document])
+
+    def test_set_that_completes_beside_a_failed_status_wins(self):
+        self.prepare()
+        for first in (1, subprocess.TimeoutExpired("gh", 45), *PARTIAL_SETS):
+            with self.subTest(first=first):
+                outcome, reads, pauses = self.replay([first, ASSETS], statuses=[FAILED])
+                self.assertNotIsInstance(outcome, Exception, outcome)
+                self.assertEqual((reads, pauses), (2, []))
+        # The integrity refusal of that set is the reason, not the status.
+        self.archive.with_name(self.archive.name + ".sha256").write_text("wrong")
+        outcome, reads, pauses = self.replay([1, ASSETS], statuses=[FAILED])
+        self.assertIsInstance(outcome, ValueError)
+        self.assertIn("checksum mismatch", str(outcome))
+        self.assertNotIn("content-rejected", str(outcome))
+
+    def test_failed_status_ends_an_incomplete_wait_without_a_pause(self):
+        self.prepare()
+        for partial in (1, *PARTIAL_SETS):
+            with self.subTest(partial=partial):
+                outcome, reads, pauses = self.replay([partial] * 3, statuses=[FAILED])
+                self.assertIsInstance(outcome, ValueError)
+                self.assertIn("producer failed: content-rejected: ", str(outcome))
+                self.assertEqual((reads, pauses), (2, []))
+
+    def test_other_states_wait_for_a_verified_set(self):
+        self.prepare()
+        waiting = [status("queued"), status("building"), b"broken", None, status("published")]
+        outcome, reads, pauses = self.replay([1, 1, 1, 1, ("",), ASSETS], statuses=waiting)
+        self.assertNotIsInstance(outcome, Exception, outcome)
+        self.assertEqual((reads, pauses), (6, [30] * 5))
+
+    def test_published_status_never_replaces_the_files(self):
+        self.prepare()
+        for partial in PARTIAL_SETS:
+            with self.subTest(partial=partial):
+                outcome, _, _ = self.replay([partial] * 2, statuses=[status("published")] * 2)
+                self.assertIsInstance(outcome, ValueError)
+                self.assertIn("last known producer state: published; absent: ", str(outcome))
+        self.proof_path.write_text(json.dumps({**self.proof, "member_sha256": {}}))
+        outcome, reads, _ = self.replay([1, ASSETS, ASSETS], statuses=[status("published")] * 3)
+        self.assertIsInstance(outcome, ValueError)
+        self.assertIn("member digest", str(outcome))
         self.assertEqual(reads, 2)
 
 
