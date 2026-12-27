@@ -75,8 +75,9 @@ class DesktopStartup(unittest.TestCase):
 class DesktopGuard(unittest.TestCase):
     """The shared guard on the desktop lock with a stand-in server, on every platform."""
 
+    SERVER = 'import time; time.sleep(120)'
     HOLD = ('import sys; from camayoc_cli import store_guard as g; s = sys.argv[1]; '
-            'o = g.Guard(s, g.DESKTOP_LOCK).start([sys.executable, "-c", "import time; time.sleep(120)"], s, s + "/log"); '
+            f'o = g.Guard(s, g.DESKTOP_LOCK).start([sys.executable, "-c", {SERVER!r}], s, s + "/log"); '
             'print(o.pid, flush=True); sys.stdin.read()')
 
     def setUp(self):
@@ -105,8 +106,7 @@ class DesktopGuard(unittest.TestCase):
         # Waiting for an intermediate owner leaves the guard free to outlive
         # the directory. Guard.close waits for the process holding the file.
         with contextlib.closing(store_guard.Guard(self.store, store_guard.DESKTOP_LOCK)) as guard:
-            guard.start([sys.executable, '-c', 'import time; time.sleep(120)'],
-                        self.store, self.store / 'log')
+            guard.start([sys.executable, '-c', self.SERVER], self.store, self.store / 'log')
             yield guard
 
     def test_a_live_lock_refuses_this_version_and_earlier_ones(self):
@@ -125,6 +125,7 @@ class DesktopGuard(unittest.TestCase):
                 wait = guard.process.wait
 
                 def release_and_wait(timeout):
+                    self.assertGreater(timeout, 0)
                     self.assertIsNone(guard.poll())
                     writer.close()
                     return wait(timeout=timeout)
