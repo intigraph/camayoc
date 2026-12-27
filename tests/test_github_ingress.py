@@ -2574,7 +2574,8 @@ class ReceiverTests(unittest.TestCase):
                 holder.conn.execute("ROLLBACK")
                 self.assertEqual({"spool_error": 1}, self.metrics.counts)
                 self.assertIn("verdict=spool_error status=- ", err.getvalue())
-                self.assertIn("insert failed: spool_error OperationalError", err.getvalue())
+                expected = "SQLITE_BUSY" if sys.version_info >= (3, 11) else "OperationalError"
+                self.assertIn(f"insert failed: spool_error {expected}", err.getvalue())
                 self.assertNotIn("Traceback", err.getvalue())
                 self.assertNotIn(rec["body"]["repository"]["node_id"], err.getvalue())  # no payload
                 self.assertEqual({}, self.spool.counts())
