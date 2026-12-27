@@ -774,7 +774,19 @@ CREATE TABLE IF NOT EXISTS repo_assertions (node TEXT PRIMARY KEY, digest TEXT N
 """
 
 # Range-bounded by deliveries_received: a pass reads only expired rows.
-PURGE_SQL = "DELETE FROM deliveries WHERE state NOT IN ('pending','hydrate','superseded') AND received_at<?"
+PURGE_BATCH = 50
+PURGE_PASS_SECONDS = 3.0
+PURGE_PAUSE_SECONDS = 0.005
+PURGE_SQL = f"""DELETE FROM deliveries WHERE rowid IN (
+    SELECT rowid FROM deliveries INDEXED BY deliveries_received
+    WHERE received_at<? AND state NOT IN ('pending','hydrate','superseded')
+    ORDER BY received_at LIMIT {PURGE_BATCH})"""
+PURGE_HISTORY = (
+    f"DELETE FROM check_bad WHERE check_key IN "
+    f"(SELECT check_key FROM check_bad WHERE seen_at<? LIMIT {PURGE_BATCH})",
+    f"DELETE FROM run_created WHERE run_id IN "
+    f"(SELECT run_id FROM run_created WHERE created_at<? LIMIT {PURGE_BATCH})",
+)
 
 
 def _secure_spool_file(path: str, mode: int, group_shared: bool) -> None:
@@ -1469,12 +1481,57 @@ class Spool:
             return dict(self.conn.execute("SELECT state, COUNT(*) FROM deliveries GROUP BY state").fetchall())
 
     def purge(self, retain_days: float, now: float) -> int:
-        with self.lock:
-            cur = self.conn.execute(PURGE_SQL, (now - max(RETAIN_DAYS, retain_days) * 86400,))
-            for table, column in (("check_bad", "seen_at"), ("run_created", "created_at")):
-                self.conn.execute(f"DELETE FROM {table} WHERE {column}<?",
-                                  (now - max(CHECK_HISTORY_DAYS, retain_days) * 86400,))
-        return cur.rowcount
+        """Give each table a turn. Each DELETE is one autocommit transaction."""
+        end = time.monotonic() + PURGE_PASS_SECONDS
+        history = now - max(CHECK_HISTORY_DAYS, retain_days) * 86400
+        work = collections.deque([(PURGE_SQL, now - max(RETAIN_DAYS, retain_days) * 86400)])
+        work.extend((sql, history) for sql in PURGE_HISTORY)
+        deliveries = total = 0
+        longest = 0.0
+        try:
+            while work and time.monotonic() < end:
+                sql, cutoff = work.popleft()
+                if not self.lock.acquire(blocking=False):
+                    break
+                start = time.monotonic()
+                try:
+                    deadline = min(end, start + 1.0)
+                    count = self._purge_batch(sql, cutoff, deadline)
+                finally:
+                    self.lock.release()
+                    longest = max(longest, time.monotonic() - start)
+                if count is None:
+                    break
+                total += count
+                if sql == PURGE_SQL:
+                    deliveries += count
+                if count == PURGE_BATCH:
+                    work.append((sql, cutoff))
+                if count and work:
+                    time.sleep(min(PURGE_PAUSE_SECONDS, max(0, end - time.monotonic())))
+        finally:
+            sys.stderr.write(f"github-ingress purge rows={total} longest_lock_seconds={longest:.6f}\n")
+        return deliveries
+
+    def _purge_batch(self, sql: str, cutoff: float, deadline: float) -> int | None:
+        """Yield to competing writers. Interrupt expensive scans before the next pass."""
+        # SQLite skips the progress callback during busy waits and filesystem I/O.
+        # Disable waits only while holding the connection lock for maintenance.
+        timeout = self.conn.execute("PRAGMA busy_timeout").fetchone()[0]
+        self.conn.execute("PRAGMA busy_timeout=0")
+        try:
+            self.conn.set_progress_handler(lambda: time.monotonic() >= deadline, 100)
+            if time.monotonic() >= deadline:
+                return None
+            return self.conn.execute(sql, (cutoff,)).rowcount
+        except sqlite3.OperationalError as exc:
+            if getattr(exc, "sqlite_errorname", "") in ("SQLITE_BUSY", "SQLITE_INTERRUPT") or (
+                    str(exc) in ("database is locked", "interrupted")):
+                return None
+            raise
+        finally:
+            self.conn.set_progress_handler(None, 0)
+            self.conn.execute(f"PRAGMA busy_timeout={timeout}")
 
     # poller state
     def etag(self, url: str) -> str | None:
@@ -2460,14 +2517,15 @@ def make_handler(spool: Spool, secret: bytes, repos: set[str], path: str, wake: 
             sys.stderr.write(f"github-ingress verdict={verdict} status={code} event={ev} delivery={dl}\n")
             self._send(code, payload)
 
-        def _spool_error(self, verdict: str, event: str, delivery: str, exc: sqlite3.Error) -> None:
+        def _spool_error(self, verdict: str, exc: sqlite3.Error) -> None:
             """A valid delivery whose insert failed. Counted once, before any answer: a lock
             wait can last as long as the deadline, which may pass at any point here. Expiry
             only suppresses the answer. Our own fault, so the rejection budget is not spent."""
             self.answered = True  # recorded here, so handle() adds no deadline verdict
             self.close_connection = True
             metrics.record(verdict)
-            sys.stderr.write(f"github-ingress spool insert failed: {verdict} {type(exc).__name__}\n")
+            name = getattr(exc, "sqlite_errorname", type(exc).__name__)
+            sys.stderr.write(f"github-ingress spool insert failed: {verdict} {name}\n")
             status = "-"
             try:
                 if not self.expired:
@@ -2475,7 +2533,7 @@ def make_handler(spool: Spool, secret: bytes, repos: set[str], path: str, wake: 
                     if not self.expired:
                         status = "503"
             finally:
-                sys.stderr.write(f"github-ingress verdict={verdict} status={status} event={event} delivery={delivery}\n")
+                sys.stderr.write(f"github-ingress verdict={verdict} status={status} event=- delivery=-\n")
 
         def setup(self):
             super().setup()
@@ -2599,10 +2657,10 @@ def make_handler(spool: Spool, secret: bytes, repos: set[str], path: str, wake: 
             except sqlite3.Error as exc:
                 if not getattr(exc, "not_stored", False):
                     # The row may be stored. Keep the replay protection.
-                    return self._spool_error("spool_uncertain", event, delivery, exc)
+                    return self._spool_error("spool_uncertain", exc)
                 # Proven absent: the sender's redelivery must not look like a replay.
                 bodies.release(body, claim)
-                return self._spool_error("spool_error", event, delivery, exc)
+                return self._spool_error("spool_error", exc)
             if outcome != "accepted":
                 # Stored before under this ID, so its body stays a known one.
                 return self._verdict("replay", 409, event, delivery)
