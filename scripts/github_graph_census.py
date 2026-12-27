@@ -89,8 +89,15 @@ def load_plans(path, ns):
                     or not isinstance(delivery["payload"], dict)
                     or not isinstance(delivery["authenticated_id"], str)):
                 raise ValueError
-            nodes = delivery["body"]["nodes"]
-            if not isinstance(nodes, list) or not nodes or nodes[0]["type"] != "GitHubActivity":
+            body = delivery["body"]
+            if not all(isinstance(body[key], str) for key in (
+                "name", "graph", "group_id", "episode_body", "source", "actor"
+            )):
+                raise ValueError
+            if not isinstance(body["nodes"], list) or not isinstance(body["edges"], list):
+                raise ValueError
+            nodes = body["nodes"]
+            if not nodes or nodes[0]["type"] != "GitHubActivity":
                 raise ValueError
             activity = str(NamedNode(ns + nodes[0]["name"]))
             if activity in deliveries:

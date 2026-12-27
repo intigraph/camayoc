@@ -268,6 +268,23 @@ class DeliveryAttributionTests(unittest.TestCase):
                     invalid = {**valid, field: value}
                     self.census(quads, [same], 2, overrides={"deliveries": [invalid]})
 
+    def test_malformed_mapper_envelope_emits_no_totals(self):
+        payload, body = pull_request()
+        other = pull_request(OTHER_ID, node="PR_other")
+        for batch in ([], [other]):
+            quads = stored(body, *(b for _, b in batch))
+            for field, original in body.items():
+                missing = body.copy()
+                del missing[field]
+                with self.subTest(mixed=bool(batch), missing=field):
+                    self.census(quads, [(payload, missing), *batch], 2)
+                for value in (None, False, 0, "", [], {}):
+                    if isinstance(value, type(original)):
+                        continue
+                    with self.subTest(mixed=bool(batch), field=field, value=value):
+                        invalid = {**body, field: value}
+                        self.census(quads, [(payload, invalid), *batch], 2)
+
     def test_refused_deliveries_still_count_for_activity_uniqueness(self):
         same = pull_request()
         payload, body = same
