@@ -82,10 +82,21 @@ def load_plans(path, ns):
             if not isinstance(pair, list) or len(pair) != 2 or not all(isinstance(v, str) for v in pair):
                 raise ValueError
             types.add(tuple(pair))
+        # A refused plan still occupies its mapper activity in the evidence.
+        deliveries = {}
         for delivery in evidence["deliveries"]:
-            if not isinstance(delivery, dict) or not {"body", "payload", "authenticated_id"} <= delivery.keys():
+            if (not isinstance(delivery, dict) or not isinstance(delivery["body"], dict)
+                    or not isinstance(delivery["payload"], dict)
+                    or not isinstance(delivery["authenticated_id"], str)):
                 raise ValueError
-        for delivery in evidence["deliveries"]:
+            nodes = delivery["body"]["nodes"]
+            if not isinstance(nodes, list) or not nodes or nodes[0]["type"] != "GitHubActivity":
+                raise ValueError
+            activity = str(NamedNode(ns + nodes[0]["name"]))
+            if activity in deliveries:
+                raise ValueError
+            deliveries[activity] = delivery
+        for activity, delivery in deliveries.items():
             try:
                 plan = planner.plan_delivery(
                     delivery["body"], delivery["payload"], watches=watches,
@@ -93,9 +104,7 @@ def load_plans(path, ns):
             except planner.Refused:
                 refused += 1
                 continue
-            activity, _, repository = (str(NamedNode(ns + n["name"])) for n in plan.episode["nodes"][:3])
-            if activity in plans:
-                raise ValueError
+            repository = str(NamedNode(ns + plan.episode["nodes"][2]["name"]))
             owned = {str(NamedNode(ns + n["name"])) for n in plan.episode["nodes"]}
             fork = plan.fork and str(NamedNode(ns + plan.fork.repository))
             foreign = {fork, str(NamedNode(ns + plan.fork.branch))} if fork else set()

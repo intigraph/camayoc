@@ -257,6 +257,34 @@ class DeliveryAttributionTests(unittest.TestCase):
                 with self.subTest(field=field, entry=entry):
                     self.census(quads, [same], 2, overrides={field: [entry]})
 
+    def test_wrong_delivery_field_types_emit_no_totals(self):
+        same = pull_request()
+        payload, body = same
+        quads = stored(body)
+        valid = dict(payload=payload, body=body, authenticated_id=BASE_ID)
+        for field in valid:
+            for value in (None, False, 0, [], {} if field == "authenticated_id" else ""):
+                with self.subTest(field=field, value=value):
+                    invalid = {**valid, field: value}
+                    self.census(quads, [same], 2, overrides={"deliveries": [invalid]})
+
+    def test_refused_deliveries_still_count_for_activity_uniqueness(self):
+        same = pull_request()
+        payload, body = same
+        quads = stored(body)
+        accepted = dict(payload=payload, body=body, authenticated_id=BASE_ID)
+        refused = dict(accepted, authenticated_id=OTHER_ID)
+        result = self.census(quads, [same], 1, overrides={"deliveries": [refused]})
+        self.assertEqual(result["deliveries"]["refused"], 1)
+        for pair in ([accepted, refused], [refused, accepted], [refused, refused]):
+            with self.subTest(ids=[d["authenticated_id"] for d in pair]):
+                self.census(quads, [same], 2, overrides={"deliveries": pair})
+
+    def test_distinct_activities_for_one_repository(self):
+        batch = [pull_request(), pull_request(node="PR_second")]
+        result = self.census(stored(*(body for _, body in batch)), batch, 0)
+        self.assertEqual(result["deliveries"]["reconciled"], 2)
+
     def test_fork_with_its_own_delivery_keeps_one_owner(self):
         deliveries = [pull_request(head=FORK_ID), push(FORK_ID)]
         separate = set().union(*(stored(b) for _, b in deliveries))
