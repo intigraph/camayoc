@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.1.22 — preparation
+
+- **Trace command receipts back to the caller** (#478). Between the interface
+  name and the verb, pass `--caller-reaction` and `--caller-event` together.
+  To distinguish retries, optionally add `--caller-attempt` with a lowercase
+  UUIDv4. The CLI validates these fields before lookup or execution. Asserted,
+  no-op and rejected receipts carry valid attribution. It grants no authority
+  and does not deduplicate calls.
+- **GitHub ingress yields to incoming deliveries during cleanup** (#505).
+  Spool cleanup deletes up to 50 rows per transaction, releases the lock
+  between batches and budgets three seconds per pass. A busy or interrupted
+  batch ends the pass. Logs show the row count, longest lock time and SQLite
+  error names for failed inserts. Retention rules stay the same.
+- **Offline checks** cover Gemini custom app and private ChatGPT connector
+  setup, scoped calls and recall (#506, #507), plus token expiry and operator
+  changes after initialization (#511). These tests do not establish live
+  provider compatibility. The desktop startup test waits for the guard to
+  exit before removing its lock directory (#508).
+
 ## 0.1.21 — preparation
 
 **Approved pendant commands run.** A pendant can bring commands. Each one runs as

@@ -1,5 +1,21 @@
 # Releases
 
+## v0.1.22 — preparation
+
+This patch selects the six changes after v0.1.21 through #511. The
+[changelog](../CHANGELOG.md) covers caller attribution on command receipts
+(#478) and shorter GitHub ingress cleanup transactions (#505). The remaining
+changes add connector tests and setup guides or improve desktop test cleanup.
+This preparation updates only version metadata and release notes. The
+lockfile changes only the local project version.
+
+Publication is pending. After review and complete CI, the governed tag
+producer must select the exact merged preparation on main. The Release
+workflow must verify the reviewed tree and pass the source release proof.
+Check the published revision, source and wheel checksums, desktop assets and
+trusted repository pendant before any separate consumer upgrade. Keep verified
+v0.1.21 artifacts and pins for rollback. Never move a published tag.
+
 ## v0.1.21 — preparation
 
 This is the first release in which approved pendant commands run. It selects the
