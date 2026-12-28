@@ -777,10 +777,13 @@ CREATE TABLE IF NOT EXISTS repo_assertions (node TEXT PRIMARY KEY, digest TEXT N
 PURGE_BATCH = 50
 PURGE_PASS_SECONDS = 3.0
 PURGE_PAUSE_SECONDS = 0.005
-PURGE_SQL = f"""DELETE FROM deliveries WHERE rowid IN (
-    SELECT rowid FROM deliveries INDEXED BY deliveries_received
+# Each delete trigger can remove at most one row by primary key.
+PURGE_SQL = f"""SELECT d.rowid, 1
+    + (d.event='check_run' AND EXISTS (SELECT 1 FROM check_passes WHERE id=d.id))
+    + (d.event IN ('workflow_run','check_run') AND EXISTS (SELECT 1 FROM run_index WHERE id=d.id))
+    FROM deliveries AS d INDEXED BY deliveries_received
     WHERE received_at<? AND state NOT IN ('pending','hydrate','superseded')
-    ORDER BY received_at LIMIT {PURGE_BATCH})"""
+    ORDER BY received_at LIMIT {PURGE_BATCH}"""
 PURGE_HISTORY = (
     f"DELETE FROM check_bad WHERE check_key IN "
     f"(SELECT check_key FROM check_bad WHERE seen_at<? LIMIT {PURGE_BATCH})",
@@ -1481,7 +1484,7 @@ class Spool:
             return dict(self.conn.execute("SELECT state, COUNT(*) FROM deliveries GROUP BY state").fetchall())
 
     def purge(self, retain_days: float, now: float) -> int:
-        """Give each table a turn. Each DELETE is one autocommit transaction."""
+        """Give each table a turn. Return deliveries and log all committed mutations."""
         end = time.monotonic() + PURGE_PASS_SECONDS
         history = now - max(CHECK_HISTORY_DAYS, retain_days) * 86400
         work = collections.deque([(PURGE_SQL, now - max(RETAIN_DAYS, retain_days) * 86400)])
@@ -1496,16 +1499,17 @@ class Spool:
                 start = time.monotonic()
                 try:
                     deadline = min(end, start + 1.0) - 0.05
-                    count = self._purge_batch(sql, cutoff, deadline)
+                    batch = self._purge_batch(sql, cutoff, deadline)
                 finally:
                     self.lock.release()
                     longest = max(longest, time.monotonic() - start)
-                if count is None:
+                if batch is None:
                     break
-                total += count
+                count, mutations, more = batch
+                total += mutations
                 if sql == PURGE_SQL:
                     deliveries += count
-                if count == PURGE_BATCH:
+                if more:
                     work.append((sql, cutoff))
                 if count and work:
                     time.sleep(min(PURGE_PAUSE_SECONDS, max(0, end - time.monotonic())))
@@ -1513,17 +1517,42 @@ class Spool:
             sys.stderr.write(f"github-ingress purge rows={total} longest_lock_seconds={longest:.6f}\n")
         return deliveries
 
-    def _purge_batch(self, sql: str, cutoff: float, deadline: float) -> int | None:
-        """Yield to competing writers. Interrupt expensive scans before the next pass."""
+    def _purge_batch(self, sql: str, cutoff: float, deadline: float) -> tuple[int, int, bool] | None:
+        """Return direct deletes, all mutations and whether to schedule another turn."""
         # SQLite skips the progress callback during busy waits and filesystem I/O.
         # Allow a receiver commit to finish, reserving time for this wait.
+        if self.conn.in_transaction:
+            return None
         timeout = self.conn.execute("PRAGMA busy_timeout").fetchone()[0]
         self.conn.execute("PRAGMA busy_timeout=50")
         try:
             self.conn.set_progress_handler(lambda: time.monotonic() >= deadline, 100)
             if time.monotonic() >= deadline:
                 return None
-            return self.conn.execute(sql, (cutoff,)).rowcount
+            # Keep trigger costs stable from selection through deletion.
+            self.conn.execute("BEGIN IMMEDIATE")
+            before = self.conn.total_changes
+            if sql == PURGE_SQL:
+                candidates = self.conn.execute(sql, (cutoff,)).fetchall()
+                remaining = PURGE_BATCH
+                ids = []
+                for rowid, cost in candidates:
+                    if cost > remaining:
+                        break
+                    remaining -= cost
+                    ids.append((rowid,))
+                more = len(ids) < len(candidates) or len(candidates) == PURGE_BATCH
+                count = self.conn.executemany("DELETE FROM deliveries WHERE rowid=?", ids).rowcount
+            else:
+                count = self.conn.execute(sql, (cutoff,)).rowcount
+                more = count == PURGE_BATCH
+            mutations = self.conn.total_changes - before
+            if mutations > PURGE_BATCH:
+                raise RuntimeError("purge exceeded row budget")
+            if time.monotonic() >= deadline:
+                return None
+            self.conn.commit()
+            return count, mutations, more
         except sqlite3.OperationalError as exc:
             if getattr(exc, "sqlite_errorname", "") in ("SQLITE_BUSY", "SQLITE_INTERRUPT") or (
                     str(exc) in ("database is locked", "interrupted")):
@@ -1531,6 +1560,8 @@ class Spool:
             raise
         finally:
             self.conn.set_progress_handler(None, 0)
+            if self.conn.in_transaction:
+                self.conn.rollback()
             self.conn.execute(f"PRAGMA busy_timeout={timeout}")
 
     # poller state
