@@ -1,5 +1,6 @@
 """Read the exact Seeds-owned profile; never vendor it or choose another store."""
 from __future__ import annotations
+from datetime import timezone
 from email.utils import parsedate_to_datetime
 import hashlib
 import json
@@ -72,8 +73,13 @@ def _retry_delay(header, fallback):
         return min(float(value), MAX_RETRY_AFTER)
     try:
         when = parsedate_to_datetime(value)
-        if when.tzinfo is not None:
-            return min(max(0, when.timestamp() - time.time()), MAX_RETRY_AFTER)
+        if when.tzinfo is None:
+            # Only the asctime form of HTTP-date omits the UTC designator.
+            if not re.fullmatch(r'(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) [A-Z][a-z]{2} '
+                                r'[ 0-9][0-9] [0-9]{2}:[0-9]{2}:[0-9]{2} [0-9]{4}', value):
+                return fallback
+            when = when.replace(tzinfo=timezone.utc)
+        return min(max(0, when.timestamp() - time.time()), MAX_RETRY_AFTER)
     except (ValueError, TypeError, OverflowError, OSError):
         pass
     return fallback
@@ -93,8 +99,9 @@ def _retry_read(url, read):
             error.close()
             cause = error
         except subprocess.CalledProcessError as error:
-            # Git reports HTTP status on stderr, without response headers.
-            match = re.search(rb'The requested URL returned error: (429|5[0-9]{2})\s*$',
+            # Only Git's terminal transport diagnostic counts. Remote text is arbitrary.
+            match = re.search(rb'^fatal: unable to access [^\r\n]+: '
+                              rb'The requested URL returned error: (429|5[0-9]{2})\s*\Z',
                               error.stderr or b'', re.MULTILINE)
             if not match:
                 if error.stderr:

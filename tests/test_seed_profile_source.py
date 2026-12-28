@@ -147,7 +147,10 @@ class Source(unittest.TestCase):
 
     def test_retry_after_seconds_date_cap_and_invalid_fallback(self):
         for value, delay in [('17', 17), ('999999', 120), ('invalid', 5), ('-1', 5),
-                             ('Thu, 01 Jan 1970 00:00:45 GMT', 35)]:
+                             ('Thu, 01 Jan 1970 00:00:45 GMT', 35),
+                             ('Thu Jan  1 00:00:45 1970', 35),
+                             ('Thu Jan  1 00:05:00 1970', 120),
+                             ('Thu, 01 Jan 1970 00:00:45', 5)]:
             headers = email.message.Message()
             headers['Retry-After'] = value
             with self.subTest(value=value):
@@ -190,9 +193,21 @@ class Source(unittest.TestCase):
         self.assertEqual(self.fetches, [self.fetches[0]] * 4)
         self.assertEqual(self.sleep.call_args_list, [call(5), call(20), call(60)])
 
+    def test_remote_status_cannot_mask_authentication_failure(self):
+        message = (b'remote: The requested URL returned error: 503\n'
+                   b'fatal: Authentication failed\n')
+        with patch.object(sys, 'stderr', io.StringIO()) as stderr, \
+                self.assertRaises(subprocess.CalledProcessError) as caught:
+            self.fetch_pin(message)
+        self.assertEqual(caught.exception.stderr, message)
+        self.assertEqual(stderr.getvalue(), message.decode())
+        self.assertEqual(len(self.fetches), 1)
+        self.sleep.assert_not_called()
+
     def test_git_retry_exhaustion_and_permanent_errors(self):
         with self.assertRaisesRegex(OSError, 'HTTP 503 .*server overloaded, try again later') as caught:
-            self.fetch_pin(*[b'The requested URL returned error: 503'] * 4)
+            error = b"fatal: unable to access 'https://example.org/': The requested URL returned error: 503"
+            self.fetch_pin(*[error] * 4)
         self.assertIn(str(self.root), str(caught.exception))
         self.assertEqual(len(self.fetches), 4)
         self.assertEqual(self.sleep.call_args_list, [call(5), call(20), call(60)])
