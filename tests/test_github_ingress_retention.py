@@ -104,6 +104,7 @@ class RetentionTests(unittest.TestCase):
 
         with patch.object(gi.time, 'sleep', pause), contextlib.redirect_stderr(io.StringIO()) as log:
             self.assertEqual(50, spool.purge(1, 14 * DAY + 1))
+        changes.append(spool.conn.total_changes)
         self.assertEqual([50, 50], [b - a for a, b in zip(changes, changes[1:])])
         self.assertIn('purge rows=100 ', log.getvalue())
         self.assertEqual([], spool.conn.execute('SELECT * FROM check_passes').fetchall())
@@ -154,9 +155,8 @@ class RetentionTests(unittest.TestCase):
             stack.callback(receiver.conn.close)
             drain.conn.execute('BEGIN')
             drain.conn.executemany(
-                "INSERT INTO deliveries(id,event,body,received_at,state) VALUES (?,'check_run',?,?,'written')",
+                "INSERT INTO deliveries(id,event,body,received_at,state) VALUES (?,'check_run',?,?,'skipped')",
                 ((str(i), b'x' * 1024, i) for i in range(7200)))
-            drain.conn.execute("UPDATE deliveries SET state='skipped'")
             drain.conn.execute("INSERT INTO check_passes SELECT id,'key','stamp',1,1 FROM deliveries")
             drain.conn.commit()
             stop = threading.Event()
