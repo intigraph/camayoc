@@ -9,6 +9,7 @@ below is a test value; no real secret is read anywhere in this file.
 from __future__ import annotations
 
 import contextlib
+import gc
 import copy
 import io
 import hashlib
@@ -28,6 +29,7 @@ import tempfile
 import threading
 import urllib.error
 import unittest
+import warnings
 from unittest.mock import patch
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -1081,6 +1083,179 @@ class FakeResponse:
         if self.exc is not None:
             raise self.exc
         return self.raw
+
+
+class DrainDiagnosticTests(unittest.TestCase):
+    detail = "EARLY_MARKER" + "x" * 230 + "LATE_MARKER"
+
+    def spool(self):
+        spool = gi.Spool(":memory:")
+        self.addCleanup(spool.conn.close)
+        self.add_push(spool, "a")
+        return spool
+
+    def add_push(self, spool, key):
+        spool.add(key, "push", {"repository": {"node_id": "R_test", "full_name": "test/project", "pushed_at": 1700000000},
+                                "ref": "refs/heads/main", "before": "0" * 40, "after": key * 40}, now=0)
+
+    def test_http_diagnostics(self):
+        import planes
+        for path, code in [("/graph/create", 400)] + [
+                ("/episode", status) for status in (400, 401, 404, 408, 429, 503)]:
+            with self.subTest(path=path, code=code):
+                spool = self.spool()
+                sent = []
+
+                def urlopen(req, timeout=None):
+                    if req.full_url.endswith(path):
+                        sent.append(json.loads(req.data))
+                        raise urllib.error.HTTPError(req.full_url, code, self.detail, {},
+                                                     io.BytesIO(self.detail.encode()))
+                    return FakeResponse()
+
+                stderr = io.StringIO()
+                with patch.object(planes, "auth_token", return_value=None), \
+                        patch.object(planes.urllib.request, "urlopen", urlopen), \
+                        patch.object(planes.quipu_auth, "write_destination",
+                                     return_value=("http://quipu.invalid", {"Authorization": "Bearer test"})), \
+                        contextlib.redirect_stderr(stderr):
+                    counts = gi.drain_once(spool, actor="t", writer=gi.Writer(), now=1)
+                self.assertEqual(1, len(sent))
+                self.assertIn("github-ingress write", stderr.getvalue())
+                self.assertNotIn("EARLY_MARKER", stderr.getvalue())
+                self.assertNotIn("LATE_MARKER", stderr.getvalue())
+                refused = path == "/episode" and code == 400
+                self.assertEqual({"refused" if refused else "retry": 1}, counts)
+                stop = {408: "timeout", 503: "server_error"}.get(code)
+                self.assertEqual({stop: 1} if stop else {}, spool.state_prefix(gi.STOPPED_STATE))
+                prefix = "permanent refusal: " if refused else ""
+                if stop:
+                    prefix = f"reconcile:{sent[0]['name']}:{gi.episode_content_hash(sent[0])} "
+                row = spool.conn.execute("SELECT state, attempts, reason FROM deliveries").fetchone()
+                self.assertEqual(("quarantined" if refused else "pending", int(not refused),
+                                  prefix + f"HTTP {code}"), row)
+
+    def split_refusal(self, *, child_timeout=False):
+        import planes
+        spool = self.spool()
+        self.add_push(spool, "b")
+        sent = []
+        parent = urllib.error.HTTPError("http://quipu.invalid/episode", 400, self.detail, {},
+                                        io.BytesIO(self.detail.encode()))
+        closed_at_split = []
+
+        def urlopen(req, timeout=None):
+            if req.full_url.endswith("/episode"):
+                sent.append(json.loads(req.data))
+                if len(sent) == 1:
+                    raise parent
+                closed_at_split.append(parent.closed)
+                if child_timeout:
+                    raise TimeoutError(self.detail)
+            return FakeResponse()
+
+        stderr = io.StringIO()
+        with warnings.catch_warnings(), contextlib.redirect_stderr(stderr):
+            warnings.simplefilter("always", ResourceWarning)
+            with patch.object(planes, "auth_token", return_value=None), \
+                    patch.object(planes.urllib.request, "urlopen", urlopen), \
+                    patch.object(planes.quipu_auth, "write_destination",
+                                 return_value=("http://quipu.invalid", {"Authorization": "Bearer test"})):
+                counts = gi.drain_once(spool, actor="t", writer=gi.Writer(), now=1)
+            del parent
+            gc.collect()
+        self.assertNotIn("EARLY_MARKER", stderr.getvalue())
+        self.assertNotIn("LATE_MARKER", stderr.getvalue())
+        return spool, counts, sent, closed_at_split
+
+    def test_split_closes_refusal_before_successful_children(self):
+        _, counts, _, closed = self.split_refusal()
+        self.assertEqual({"written": 2}, counts)
+        self.assertEqual([True, True], closed)
+
+    def test_split_timeout_keeps_child_receipt_without_parent_status(self):
+        spool, counts, sent, _ = self.split_refusal(child_timeout=True)
+        self.assertEqual({"retry": 1, "stopped": 1, "deferred": 1}, counts)
+        self.assertEqual({"timeout": 1}, spool.state_prefix(gi.STOPPED_STATE))
+        self.assertEqual(2, len(sent))
+        receipt = f"reconcile:{sent[1]['name']}:{gi.episode_content_hash(sent[1])} "
+        rows = spool.conn.execute("SELECT state, attempts, reason FROM deliveries ORDER BY attempts").fetchall()
+        self.assertEqual([("pending", 0, None), ("pending", 1, receipt + "timeout")], rows)
+
+    def test_validation_refusal_elided_then_full(self):
+        import planes
+        spool = self.spool()
+        gi.drain_once(spool, actor="t", writer=Collect(), now=1)
+        self.add_push(spool, "b")
+        full = []
+
+        def post(path, body, **kwargs):
+            if path == "/episode":
+                full.append(gi.repository_digest(body) is not None)
+                return {"conforms": False, "report": self.detail}
+            return {}
+
+        with patch.object(planes, "_post", post):
+            for now, state, prefix in [(2, "pending", gi.REPO_REFUSAL),
+                                       (100, "quarantined", "permanent refusal: ")]:
+                gi.drain_once(spool, actor="t", writer=gi.Writer(), now=now)
+                row = spool.conn.execute("SELECT state, reason FROM deliveries WHERE id='b'").fetchone()
+                self.assertEqual((state, prefix + "validation refused"), row)
+        self.assertEqual([False, True], full)
+
+    def test_reconciliation_retains_only_receipt_and_category(self):
+        import planes
+        spool = self.spool()
+        sent = []
+
+        def post(path, body, **kwargs):
+            if path == "/episode":
+                sent.append(body)
+                raise sent_and_lost()
+            if path == "/query" and sent:
+                raise ValueError(self.detail)
+            return {}
+
+        with patch.object(planes, "_post", post):
+            for now in (1, 100):
+                self.assertEqual({"retry": 1}, gi.drain_once(spool, actor="t", writer=gi.Writer(), now=now))
+        self.assertEqual(1, len(sent))
+        receipt = f"reconcile:{sent[0]['name']}:{gi.episode_content_hash(sent[0])} "
+        self.assertEqual((2, receipt + "UNKNOWN: failure"),
+                         spool.conn.execute("SELECT attempts, reason FROM deliveries").fetchone())
+
+    def test_cli_escaped_http_error(self):
+        stderr = io.StringIO()
+        error = urllib.error.HTTPError("http://quipu.invalid", 503, self.detail, {}, io.BytesIO())
+        with patch.object(gi, "Spool", return_value=self.spool()), \
+                patch.object(gi, "drain_once", side_effect=error), contextlib.redirect_stderr(stderr):
+            self.assertEqual(1, gi.main(["drain", "--spool", ":memory:", "--actor", "t", "--post"]))
+        self.assertEqual("github-ingress drain error HTTP 503\n", stderr.getvalue())
+        self.assertTrue(error.closed)
+
+    def test_unstructured_failure_cannot_supply_status_or_category(self):
+        spool = self.spool()
+
+        def fail(body):
+            error = RuntimeError("HTTP 400 " + self.detail)
+            error.transport = self.detail
+            raise error
+
+        self.assertEqual({"retry": 1}, gi.drain_once(spool, actor="t", writer=fail, now=1))
+        self.assertEqual(("failure",), spool.conn.execute("SELECT reason FROM deliveries").fetchone())
+
+    def test_escaped_error_in_loop(self):
+        stop = threading.Event()
+        stderr = io.StringIO()
+
+        def fail(*args, **kwargs):
+            stop.set()
+            raise type("PrivateError", (Exception,), {})(self.detail)
+
+        with patch.object(gi, "drain_once", fail), contextlib.redirect_stderr(stderr):
+            gi.run_drain_loop(self.spool(), actor="t", writer=gi.Writer(), repos=None,
+                              wake=threading.Event(), stop=stop, period=0)
+        self.assertEqual("github-ingress drain error failure\n", stderr.getvalue())
 
 
 class StopTheBatchTests(unittest.TestCase):
@@ -2862,7 +3037,7 @@ class PollerTests(unittest.TestCase):
         gi.drain_once(spool, actor="t", writer=Collect(), now=2)
         rows = spool.conn.execute("SELECT id, reason FROM deliveries WHERE state='quarantined'").fetchall()
         self.assertEqual(1, len(rows), rows)  # the review on PR 140, whose fetch was a recorded 404
-        self.assertIn("pull_request", rows[0][1])
+        self.assertEqual("invalid pull_request", rows[0][1])
 
 
 OPEN_LIST = "/repos/intigraph/camayoc/pulls?state=open&per_page=100"

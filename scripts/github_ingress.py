@@ -181,6 +181,10 @@ class MissingField(Quarantined):
         self.hydrate = hydrate
 
 
+class MissingPullRequestField(MissingField):
+    """A trimmed pull request lacks a required field after hydration."""
+
+
 # ---- mapping ----------------------------------------------------------------
 
 def load_mapping(path: Path = MAPPING_FILE) -> tuple[dict, str]:
@@ -215,7 +219,8 @@ def _need(obj: object, key: str, where: str, kind: type | tuple = str) -> object
     if value is None or (isinstance(value, str) and not value.strip()) or not isinstance(value, kind) \
             or isinstance(value, bool) and kind is not bool:
         hydrate = obj.get("url") if isinstance(obj, dict) and isinstance(obj.get("url"), str) else None
-        raise MissingField(f"required field {where}.{key} absent or malformed", hydrate)
+        error = MissingPullRequestField if where == "pull_request" else MissingField
+        raise error(f"required field {where}.{key} absent or malformed", hydrate)
     return value
 
 
@@ -1737,15 +1742,15 @@ class Writer:
         try:
             result = planes._post("/episode", body, client=CLIENT)
             if result.get("conforms") is False:
-                raise EpisodeRefused(f"episode failed SHACL validation: {str(result)[:400]}")
+                raise EpisodeRefused("validation refused")
         except planes.PlaneError as exc:
             # Only the episode POST can be a permanent refusal of these exact
             # bytes. A 400 from /graph/create or /graph/label is about the
             # graph, not the delivery, and must keep retrying (wu, PR #261).
             if permanent_refusal(exc):
-                raise EpisodeRefused(str(exc)) from exc
+                raise EpisodeRefused("episode refused") from exc
             if stop_reason(exc):
-                raise EpisodeUncertain(str(exc), body) from exc
+                raise EpisodeUncertain("episode uncertain", body) from exc
             raise
 
         try:
@@ -1754,7 +1759,7 @@ class Writer:
             if self.index_prs:
                 # Resume the accepted batch by receipt even if a retry would
                 # elide different repository metadata or split the batch.
-                raise EpisodeUncertain(str(exc), body) from exc
+                raise EpisodeUncertain("episode uncertain", body) from exc
             raise
 
     @staticmethod
@@ -1889,6 +1894,34 @@ STOP_HEAD_LIMIT = 3
 SET_ASIDE_SECONDS = 3600
 
 
+def _exception_chain(exc: BaseException):
+    # A write rejected with 401 keeps the HTTPError as suppressed context.
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        yield exc
+        exc = exc.__cause__ or exc.__context__
+
+
+def drain_diagnostic(exc: BaseException) -> str:
+    """Only structured status and fixed categories may reach the spool or stderr."""
+    for current in _exception_chain(exc):
+        if isinstance(current, urllib.error.HTTPError):
+            code = current.code
+            # Implicit cleanup can log the server's reason in a ResourceWarning.
+            try:
+                current.close()
+            except Exception:
+                pass
+            if type(code) is int and 100 <= code <= 599:
+                return f"HTTP {code}"
+    if isinstance(exc, EpisodeRefused):
+        return "validation refused"
+    if isinstance(exc, sqlite3.OperationalError):
+        return "database error"
+    return stop_reason(exc) or "failure"
+
+
 def stop_reason(exc: BaseException) -> str | None:
     """Why an /episode write is INDETERMINATE enough to stop the pass, or None.
 
@@ -1899,13 +1932,10 @@ def stop_reason(exc: BaseException) -> str | None:
     raised before any send, so only its ``transport`` mark counts. A definite
     refusal (EpisodeRefused) never reaches here; 401/403/404/429 and local
     errors keep today's per-delivery retry and let the pass continue."""
-    seen = set()
-    while exc is not None and id(exc) not in seen:
-        seen.add(id(exc))
-        kind = getattr(exc, "transport", None)
-        if kind in ("timeout", "server_error", "connection"):
+    for current in _exception_chain(exc):
+        kind = getattr(current, "transport", None)
+        if type(kind) is str and kind in ("timeout", "server_error", "connection"):
             return kind
-        exc = exc.__cause__ or exc.__context__
     return None
 
 
@@ -1997,15 +2027,15 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
                 # rebuild). Forget the digest and retry: the next attempt asserts
                 # the repository in full, and only that one can be judged permanent.
                 spool.set_repo_asserted(repo[0], None)
-                spool.retry(delivery, attempts, now, f"{REPO_REFUSAL}{exc}")
+                spool.retry(delivery, attempts, now, REPO_REFUSAL + drain_diagnostic(exc))
                 tally("retry")
                 return
             if isinstance(exc, EpisodeRefused):
                 # Only an isolated, full delivery can be judged permanently refused.
-                spool.settle(delivery, "quarantined", reason=f"permanent refusal: {exc}"[:500])
+                spool.settle(delivery, "quarantined", reason="permanent refusal: " + drain_diagnostic(exc))
                 tally("refused")
                 return
-            spool.retry(delivery, attempts, now, f"{receipt}{type(exc).__name__}: {exc}")
+            spool.retry(delivery, attempts, now, receipt + drain_diagnostic(exc))
             tally("retry")
             return
         spool.written(delivery, key, now)
@@ -2056,14 +2086,10 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
                 if batching:
                     log_write(body, len(entries), time.perf_counter() - began, result)
         except EpisodeRefused as exc:
-            if len(entries) > 1:
-                # A batch refusal says nothing about any individual delivery.
-                # Isolate it without quarantining innocent peers.
-                middle = len(entries) // 2
-                flush(entries[:middle])
-                flush(entries[middle:])
-            else:
+            if len(entries) == 1:
                 settle(prepared[0], exc)
+                return
+            drain_diagnostic(exc)  # Close the rejected response before splitting.
         except Exception as exc:  # noqa: BLE001 - indeterminate writes stay retryable
             if len(entries) > 1:
                 shrunk.append(max(1, len(entries) // 2))
@@ -2073,10 +2099,18 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
             reason = stop_reason(exc)
             if reason is not None:
                 stopped.append((reason, prepared[0]))
+            return
         else:
             landed[0] += 1
             for entry in prepared:
                 settle(entry)
+            return
+
+        # Isolate a batch refusal outside the handler so child exceptions
+        # cannot inherit the parent's HTTP status through __context__.
+        middle = len(entries) // 2
+        flush(entries[:middle])
+        flush(entries[middle:])
 
     rows, superseded = spool.select_due(now, batch_limit, actor=actor, repos=repos,
                                         mapping=mapping, mapping_sha=sha, counts=out)
@@ -2094,17 +2128,18 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
             payload = json.loads(raw)
             full = ((payload.get("repository") or {}).get("full_name") if isinstance(payload, dict) else None)
             if repos is not None and event != "ping" and full not in repos:
-                spool.settle(delivery, "foreign", reason=f"repository {full!r} is not watched")
+                spool.settle(delivery, "foreign", reason="repository not watched")
                 tally("foreign")
                 continue
             body, key = episode_for(event, payload, actor=actor, occurred_at=occurred_at,
                                     mapping=mapping, mapping_sha=sha)
-        except Ignored as exc:
-            spool.settle(delivery, "ignored", reason=str(exc))
+        except Ignored:
+            spool.settle(delivery, "ignored", reason="ignored event")
             tally("ignored")
             continue
         except (Quarantined, ValueError) as exc:
-            spool.settle(delivery, "quarantined", reason=str(exc)[:500])
+            reason = "invalid pull_request" if isinstance(exc, MissingPullRequestField) else "invalid delivery"
+            spool.settle(delivery, "quarantined", reason=reason)
             tally("quarantined")
             continue
         if spool.activity_written(key):
@@ -2125,7 +2160,7 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
                 if confirmations[receipt]:
                     writer.finish(body)
             except Exception as exc:
-                spool.retry(delivery, attempts, now, f"{receipt}UNKNOWN: {exc}")
+                spool.retry(delivery, attempts, now, receipt + "UNKNOWN: " + drain_diagnostic(exc))
                 tally("retry")
                 reason = stop_reason(exc)
                 if reason:
@@ -2714,7 +2749,7 @@ def run_drain_loop(spool: Spool, *, actor: str, writer, repos: set[str], wake: t
             spool.purge(retain_days, time.time())
             publish_spool_metrics(spool, spool_metrics_file)
         except Exception as exc:  # noqa: BLE001 - the loop must survive one bad tick
-            sys.stderr.write(f"github-ingress drain error {type(exc).__name__}: {exc}\n")
+            sys.stderr.write(f"github-ingress drain error {drain_diagnostic(exc)}\n")
         wake.wait(period)
         wake.clear()
 
@@ -3225,8 +3260,12 @@ def main(argv: list[str] | None = None) -> int:
         spool = Spool(args.spool, group_shared=args.spool_group_shared)
         writer = Writer() if args.post else print_writer
         while True:
-            counts = drain_once(spool, actor=args.actor, writer=writer, repos=repos, batch_limit=args.batch_limit,
-                                node_limit=args.write_node_limit)
+            try:
+                counts = drain_once(spool, actor=args.actor, writer=writer, repos=repos,
+                                    batch_limit=args.batch_limit, node_limit=args.write_node_limit)
+            except Exception as exc:
+                sys.stderr.write(f"github-ingress drain error {drain_diagnostic(exc)}\n")
+                return 1
             # A pass that ended inside the index wrote nothing and called no store.
             # The pass itself says so; the progress read below is only a report.
             building = bool(counts.get("coalescing"))
