@@ -122,11 +122,16 @@ class IndexPaceTests(unittest.TestCase):
             self.assertEqual('prior snapshot\n', metric.read_text())
 
     def test_a_failed_pass_stays_visible(self):
-        for fault in (sqlite3.OperationalError('selection failed'), RuntimeError('write failed')):
+        for fault, category in ((sqlite3.OperationalError('selection failed'), 'database error'),
+                                (RuntimeError('write failed'), 'failure')):
             with self.subTest(fault=str(fault)), tempfile.TemporaryDirectory() as tmp, patch.object(
-                    gi, 'drain_once', side_effect=fault), patch.object(gi.time, 'sleep'):
-                with self.assertRaisesRegex(type(fault), str(fault)):
-                    gi.main(['drain', '--spool', str(Path(tmp) / 's.db'), '--actor', 'fixture', '--loop', '480'])
+                    gi, 'drain_once', side_effect=fault) as drain, patch.object(gi.time, 'sleep') as sleep, \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                result = gi.main(['drain', '--spool', str(Path(tmp) / 's.db'), '--actor', 'fixture', '--loop', '480'])
+                self.assertEqual(1, result)
+                self.assertEqual(f'github-ingress drain error {category}\n', err.getvalue())
+                drain.assert_called_once()
+                sleep.assert_not_called()
 
     def test_a_caller_that_does_not_drain_exports_no_index_state(self):
         with tempfile.TemporaryDirectory() as tmp:

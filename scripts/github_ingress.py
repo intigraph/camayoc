@@ -181,6 +181,10 @@ class MissingField(Quarantined):
         self.hydrate = hydrate
 
 
+class MissingPullRequestField(MissingField):
+    """A trimmed pull request lacks a required field after hydration."""
+
+
 # ---- mapping ----------------------------------------------------------------
 
 def load_mapping(path: Path = MAPPING_FILE) -> tuple[dict, str]:
@@ -215,7 +219,8 @@ def _need(obj: object, key: str, where: str, kind: type | tuple = str) -> object
     if value is None or (isinstance(value, str) and not value.strip()) or not isinstance(value, kind) \
             or isinstance(value, bool) and kind is not bool:
         hydrate = obj.get("url") if isinstance(obj, dict) and isinstance(obj.get("url"), str) else None
-        raise MissingField(f"required field {where}.{key} absent or malformed", hydrate)
+        error = MissingPullRequestField if where == "pull_request" else MissingField
+        raise error(f"required field {where}.{key} absent or malformed", hydrate)
     return value
 
 
@@ -1912,6 +1917,8 @@ def drain_diagnostic(exc: BaseException) -> str:
                 return f"HTTP {code}"
     if isinstance(exc, EpisodeRefused):
         return "validation refused"
+    if isinstance(exc, sqlite3.OperationalError):
+        return "database error"
     return stop_reason(exc) or "failure"
 
 
@@ -2130,8 +2137,9 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
             spool.settle(delivery, "ignored", reason="ignored event")
             tally("ignored")
             continue
-        except (Quarantined, ValueError):
-            spool.settle(delivery, "quarantined", reason="invalid delivery")
+        except (Quarantined, ValueError) as exc:
+            reason = "invalid pull_request" if isinstance(exc, MissingPullRequestField) else "invalid delivery"
+            spool.settle(delivery, "quarantined", reason=reason)
             tally("quarantined")
             continue
         if spool.activity_written(key):

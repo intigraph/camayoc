@@ -3037,7 +3037,7 @@ class PollerTests(unittest.TestCase):
         gi.drain_once(spool, actor="t", writer=Collect(), now=2)
         rows = spool.conn.execute("SELECT id, reason FROM deliveries WHERE state='quarantined'").fetchall()
         self.assertEqual(1, len(rows), rows)  # the review on PR 140, whose fetch was a recorded 404
-        self.assertIn("pull_request", rows[0][1])
+        self.assertEqual("invalid pull_request", rows[0][1])
 
 
 OPEN_LIST = "/repos/intigraph/camayoc/pulls?state=open&per_page=100"
