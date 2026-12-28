@@ -2079,14 +2079,10 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
                 if batching:
                     log_write(body, len(entries), time.perf_counter() - began, result)
         except EpisodeRefused as exc:
-            if len(entries) > 1:
-                # A batch refusal says nothing about any individual delivery.
-                # Isolate it without quarantining innocent peers.
-                middle = len(entries) // 2
-                flush(entries[:middle])
-                flush(entries[middle:])
-            else:
+            if len(entries) == 1:
                 settle(prepared[0], exc)
+                return
+            drain_diagnostic(exc)  # Close the rejected response before splitting.
         except Exception as exc:  # noqa: BLE001 - indeterminate writes stay retryable
             if len(entries) > 1:
                 shrunk.append(max(1, len(entries) // 2))
@@ -2096,10 +2092,18 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
             reason = stop_reason(exc)
             if reason is not None:
                 stopped.append((reason, prepared[0]))
+            return
         else:
             landed[0] += 1
             for entry in prepared:
                 settle(entry)
+            return
+
+        # Isolate a batch refusal outside the handler so child exceptions
+        # cannot inherit the parent's HTTP status through __context__.
+        middle = len(entries) // 2
+        flush(entries[:middle])
+        flush(entries[middle:])
 
     rows, superseded = spool.select_due(now, batch_limit, actor=actor, repos=repos,
                                         mapping=mapping, mapping_sha=sha, counts=out)

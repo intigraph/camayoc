@@ -9,6 +9,7 @@ below is a test value; no real secret is read anywhere in this file.
 from __future__ import annotations
 
 import contextlib
+import gc
 import copy
 import io
 import hashlib
@@ -28,6 +29,7 @@ import tempfile
 import threading
 import urllib.error
 import unittest
+import warnings
 from unittest.mock import patch
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -1132,6 +1134,53 @@ class DrainDiagnosticTests(unittest.TestCase):
                 row = spool.conn.execute("SELECT state, attempts, reason FROM deliveries").fetchone()
                 self.assertEqual(("quarantined" if refused else "pending", int(not refused),
                                   prefix + f"HTTP {code}"), row)
+
+    def split_refusal(self, *, child_timeout=False):
+        import planes
+        spool = self.spool()
+        self.add_push(spool, "b")
+        sent = []
+        parent = urllib.error.HTTPError("http://quipu.invalid/episode", 400, self.detail, {},
+                                        io.BytesIO(self.detail.encode()))
+        closed_at_split = []
+
+        def urlopen(req, timeout=None):
+            if req.full_url.endswith("/episode"):
+                sent.append(json.loads(req.data))
+                if len(sent) == 1:
+                    raise parent
+                closed_at_split.append(parent.closed)
+                if child_timeout:
+                    raise TimeoutError(self.detail)
+            return FakeResponse()
+
+        stderr = io.StringIO()
+        with warnings.catch_warnings(), contextlib.redirect_stderr(stderr):
+            warnings.simplefilter("always", ResourceWarning)
+            with patch.object(planes, "auth_token", return_value=None), \
+                    patch.object(planes.urllib.request, "urlopen", urlopen), \
+                    patch.object(planes.quipu_auth, "write_destination",
+                                 return_value=("http://quipu.invalid", {"Authorization": "Bearer test"})):
+                counts = gi.drain_once(spool, actor="t", writer=gi.Writer(), now=1)
+            del parent
+            gc.collect()
+        self.assertNotIn("EARLY_MARKER", stderr.getvalue())
+        self.assertNotIn("LATE_MARKER", stderr.getvalue())
+        return spool, counts, sent, closed_at_split
+
+    def test_split_closes_refusal_before_successful_children(self):
+        _, counts, _, closed = self.split_refusal()
+        self.assertEqual({"written": 2}, counts)
+        self.assertEqual([True, True], closed)
+
+    def test_split_timeout_keeps_child_receipt_without_parent_status(self):
+        spool, counts, sent, _ = self.split_refusal(child_timeout=True)
+        self.assertEqual({"retry": 1, "stopped": 1, "deferred": 1}, counts)
+        self.assertEqual({"timeout": 1}, spool.state_prefix(gi.STOPPED_STATE))
+        self.assertEqual(2, len(sent))
+        receipt = f"reconcile:{sent[1]['name']}:{gi.episode_content_hash(sent[1])} "
+        rows = spool.conn.execute("SELECT state, attempts, reason FROM deliveries ORDER BY attempts").fetchall()
+        self.assertEqual([("pending", 0, None), ("pending", 1, receipt + "timeout")], rows)
 
     def test_validation_refusal_elided_then_full(self):
         import planes
