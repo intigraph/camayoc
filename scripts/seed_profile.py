@@ -1,5 +1,6 @@
 """Read the exact Seeds-owned profile; never vendor it or choose another store."""
 from __future__ import annotations
+from email.utils import parsedate_to_datetime
 import hashlib
 import json
 import os
@@ -15,8 +16,8 @@ import urllib.request
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = ROOT / 'shapes/aegis/seeds-profile.json'
 MAX_BYTES = 256 * 1024
-# Seconds to pause before the second and third (last) download attempts.
-RETRY_PAUSES = (2, 5)
+RETRY_PAUSES = (5, 20, 60)
+MAX_RETRY_AFTER = 120
 
 
 PROFILE_PATHS = {
@@ -39,13 +40,17 @@ def _checksums(contract, repository):
     env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
     env.update(GIT_TERMINAL_PROMPT='0', GIT_NO_REPLACE_OBJECTS='1')
     with tempfile.TemporaryDirectory() as directory:
-        def git(*args):
+        def git(*args, stderr=None):
             return subprocess.check_output(['git', '-C', directory, *args],
-                                           env=env, timeout=60)
+                                           env=env, timeout=60, stderr=stderr)
 
         git('init', '--quiet', '--bare', '--object-format=sha1')
-        git('-c', 'fetch.fsckObjects=true', 'fetch', '--quiet', '--no-tags',
-            '--depth=1', repository, commit)
+
+        def fetch():
+            return git('-c', 'fetch.fsckObjects=true', 'fetch', '--quiet', '--no-tags',
+                       '--depth=1', repository, commit, stderr=subprocess.PIPE)
+
+        _retry_read(repository, fetch)
         if (git('rev-parse', 'FETCH_HEAD').decode().strip() != commit
                 or git('cat-file', '-t', commit) != b'commit\n'):
             raise ValueError('unexpected Seeds commit')
@@ -59,21 +64,56 @@ def _checksums(contract, repository):
         return expected
 
 
-def _download(url):
-    """Read one profile; repeat only for HTTP 429 and 5xx, three attempts in all."""
-    attempts = len(RETRY_PAUSES) + 1
-    for attempt in range(1, attempts + 1):
+def _retry_delay(header, fallback):
+    if not header:
+        return fallback
+    value = header.strip()
+    if re.fullmatch(r'[0-9]+', value):
+        return min(float(value), MAX_RETRY_AFTER)
+    try:
+        when = parsedate_to_datetime(value)
+        if when.tzinfo is not None:
+            return min(max(0, when.timestamp() - time.time()), MAX_RETRY_AFTER)
+    except (ValueError, TypeError, OverflowError, OSError):
+        pass
+    return fallback
+
+
+def _retry_read(url, read):
+    """Retry only explicit HTTP 429 and 5xx responses."""
+    for attempt in range(len(RETRY_PAUSES) + 1):
+        header = None
         try:
-            with urllib.request.urlopen(url, timeout=15) as response:
-                return response.read(MAX_BYTES + 1)
+            return read()
         except urllib.error.HTTPError as error:
-            if error.code != 429 and not 500 <= error.code <= 599:
+            status = error.code
+            if status != 429 and not 500 <= status <= 599:
                 raise
+            header = error.headers.get('Retry-After') if error.headers else None
             error.close()
-            if attempt == attempts:
-                raise OSError(f'Seeds profile download failed after {attempts} attempts: '
-                              f'HTTP {error.code} {error.reason}: {url}') from error
-        time.sleep(RETRY_PAUSES[attempt - 1])
+            cause = error
+        except subprocess.CalledProcessError as error:
+            # Git reports HTTP status on stderr, without response headers.
+            match = re.search(rb'The requested URL returned error: (429|5[0-9]{2})\s*$',
+                              error.stderr or b'', re.MULTILINE)
+            if not match:
+                if error.stderr:
+                    sys.stderr.write(error.stderr.decode(errors='replace'))
+                raise
+            status = int(match[1])
+            cause = error
+        if attempt == len(RETRY_PAUSES):
+            raise OSError(f'HTTP {status} at {url} after {attempt + 1} attempts: '
+                          'server overloaded, try again later') from cause
+        time.sleep(_retry_delay(header, RETRY_PAUSES[attempt]))
+
+
+def _download(url):
+    def read():
+        with urllib.request.urlopen(url, timeout=15) as response:
+            return response.read(MAX_BYTES + 1)
+
+    return _retry_read(url, read)
 
 
 def profiles(*, source=None, fetch=None, repository=None):
