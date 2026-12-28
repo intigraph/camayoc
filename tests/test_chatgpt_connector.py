@@ -1,4 +1,7 @@
 """Offline rehearsal for a private ChatGPT plugin. No captured client traffic."""
+import json
+import urllib.error
+import urllib.request
 from unittest.mock import Mock, patch
 
 from pyoxigraph import NamedNode, RdfFormat, Store
@@ -34,6 +37,74 @@ class ChatGPTConnector(core.ConnectorCase):
                              tools[name]["annotations"]["readOnlyHint"], name)
             self.assertEqual("object", tools[name]["inputSchema"]["type"])
         self.assertNotIn("person", tools["record_preference"]["inputSchema"]["required"])
+
+    def test_expiry_and_operator_change_after_initialize(self):
+        self.config.subjects.update({"op-1": "Alpha", "op-2": "Beta"})
+        tokens = {
+            "alpha": {**core.TOKENS["good"], "exp": 100},
+            "beta": {**core.TOKENS["good"], "sub": "op-2", "exp": 200},
+        }
+        now = 99
+        self.server.connector.introspector.clock = lambda: now
+
+        def write(request_id, token, prefers, **extra):
+            args = {"topic": "https://example.test/topic/layout", "context": "chat",
+                    "prefers": prefers, **extra}
+            msg = {"jsonrpc": "2.0", "id": request_id, "method": "tools/call",
+                   "params": {"name": "record_preference", "arguments": args}}
+            request = urllib.request.Request(
+                self.url + "/mcp", data=json.dumps(msg).encode(),
+                headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
+            try:
+                response = urllib.request.urlopen(request, timeout=10)
+            except urllib.error.HTTPError as error:
+                response = error
+            with response:
+                return response.status, response.headers, json.load(response)
+
+        def assert_expired(request_id):
+            status, headers, body = write(request_id, "alpha", "expired")
+            self.assertEqual(401, status)
+            self.assertEqual("invalid_token", body["error"])
+            challenge = headers["WWW-Authenticate"]
+            self.assertTrue(challenge.startswith("Bearer "), challenge)
+            self.assertIn('error="invalid_token"', challenge)
+            self.assertIn('resource_metadata="https://memory.example.test/.well-known/oauth-protected-resource"',
+                          challenge)
+
+        outcome = memory.Outcome(0, ["recorded"], {"iri": "urn:example:preference"})
+        with patch.dict(core.TOKENS, tokens), patch.object(memory, "record", return_value=outcome) as record:
+            status, _, reply = self.post({
+                "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                           "clientInfo": {"name": "chatgpt-rehearsal", "version": "1"}},
+            }, token="alpha")
+            self.assertEqual((200, 1), (status, reply["id"]))
+            self.assertIn("tools", reply["result"]["capabilities"])
+            self.assertEqual(202, self.post({"jsonrpc": "2.0", "method": "notifications/initialized"},
+                                            token="alpha")[0])
+
+            status, _, reply = write(2, "alpha", "original")
+            self.assertEqual((200, 2, False), (status, reply["id"], reply["result"]["isError"]))
+            record.assert_called_once()
+
+            now = 100
+            assert_expired(3)
+            now = 101
+            status, _, reply = write(4, "beta", "impersonated", person="Alpha")
+            self.assertEqual((200, 4, True), (status, reply["id"], reply["result"]["isError"]))
+            self.assertIn("person must be the signed-in operator (Beta)",
+                          reply["result"]["content"][0]["text"])
+            record.assert_called_once()
+
+            status, _, reply = write(5, "beta", "explicit")
+            self.assertEqual((200, 5, False), (status, reply["id"], reply["result"]["isError"]))
+            assert_expired(6)
+            self.assertEqual(
+                [("preference", "Alpha", "original"), ("preference", "Beta", "explicit")],
+                [(entity, values["person"], values["prefers"])
+                 for (entity, values), _ in record.call_args_list],
+            )
 
     def test_operator_write_and_recall(self):
         # Run the connector's generated Turtle and fallback recall query in memory.
