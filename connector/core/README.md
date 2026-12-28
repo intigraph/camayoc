@@ -71,7 +71,9 @@ With the handoff on:
    doesn't, the result is `UNKNOWN`.
 4. The operator taps the card. The card, not the connector, calls Quipu's
    `/attest/challenge` and `/attest/commit` with their passkey.
-5. `decision_status` answers `proposed`, `deferred`, `rejected` or `approved`.
+5. `decision_status` answers `proposed`, `expired`, `deferred`, `rejected` or
+   `approved`. A card without a final answer reads `expired` from its deadline
+   onward. A verified final answer keeps its status.
 6. Once it says `approved`, `declare_decision` puts the decision into declared
    memory, where `recall_decision` shows it as a ruling.
 

@@ -300,7 +300,7 @@ QUIPU_TOOLS = [
 DECISION_STATUS = {
     "name": "decision_status",
     "description": "Whether a decision recorded here is approved. Reads the signed receipt: proposed, "
-                   "deferred, rejected or approved. Only approved is a ruling.",
+                   "expired, deferred, rejected or approved. Only approved is a ruling.",
     "inputSchema": {"type": "object", "properties": {
         "iri": {"type": "string", "description": "The IRI record_decision returned."}},
         "required": ["iri"]}}
