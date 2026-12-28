@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -175,6 +176,7 @@ class Source(unittest.TestCase):
 
         def transport(command, **kwargs):
             if 'fetch' in command:
+                self.assertEqual(kwargs['env']['LC_ALL'], 'C')
                 self.fetches.append(command)
                 message = next(failures, None)
                 if message:
@@ -191,6 +193,26 @@ class Source(unittest.TestCase):
         expected = self.fetch_pin(*errors)
         self.assertEqual(expected[self.full], hashlib.sha256((self.root/self.full).read_bytes()).digest())
         self.assertEqual(self.fetches, [self.fetches[0]] * 4)
+        self.assertEqual(self.sleep.call_args_list, [call(5), call(20), call(60)])
+
+    @staticmethod
+    def rpc_error(status):
+        return (f'error: RPC failed; HTTP {status} curl 22 The requested URL returned error: {status}\n'
+                'fatal: expected flush after ref listing\n').encode()
+
+    def test_git_rpc_retries_then_verifies_pin(self):
+        with patch.dict(os.environ, LC_ALL='POSIX'):
+            expected = self.fetch_pin(self.rpc_error(503), self.rpc_error(429))
+            self.assertEqual(os.environ['LC_ALL'], 'POSIX')
+        self.assertEqual(expected[self.full], hashlib.sha256((self.root/self.full).read_bytes()).digest())
+        self.assertEqual(self.fetches, [self.fetches[0]] * 3)
+        self.assertEqual(self.sleep.call_args_list, [call(5), call(20)])
+
+    def test_git_rpc_exhaustion(self):
+        with self.assertRaisesRegex(OSError, 'HTTP 503 .*after 4 attempts: server overloaded, try again later') as caught:
+            self.fetch_pin(*[self.rpc_error(503)] * 4)
+        self.assertIn(str(self.root), str(caught.exception))
+        self.assertEqual(len(self.fetches), 4)
         self.assertEqual(self.sleep.call_args_list, [call(5), call(20), call(60)])
 
     def test_remote_status_cannot_mask_authentication_failure(self):
@@ -211,7 +233,9 @@ class Source(unittest.TestCase):
         self.assertIn(str(self.root), str(caught.exception))
         self.assertEqual(len(self.fetches), 4)
         self.assertEqual(self.sleep.call_args_list, [call(5), call(20), call(60)])
-        for message in (b'The requested URL returned error: 403', b'fatal: bad object 503'):
+        for message in (b'The requested URL returned error: 403', b'fatal: bad object 503',
+                        self.rpc_error(403), b'remote: ' + self.rpc_error(503),
+                        self.rpc_error(503) + b'fatal: Authentication failed\n'):
             with self.subTest(message=message), patch.object(sys, 'stderr', io.StringIO()), \
                     self.assertRaises(subprocess.CalledProcessError):
                 self.fetch_pin(message)

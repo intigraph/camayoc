@@ -39,7 +39,7 @@ def _checksums(contract, repository):
     """Check the pinned object chain in an isolated, shallow object store."""
     commit = contract['commit']
     env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
-    env.update(GIT_TERMINAL_PROMPT='0', GIT_NO_REPLACE_OBJECTS='1')
+    env.update(LC_ALL='C', GIT_TERMINAL_PROMPT='0', GIT_NO_REPLACE_OBJECTS='1')
     with tempfile.TemporaryDirectory() as directory:
         def git(*args, stderr=None):
             return subprocess.check_output(['git', '-C', directory, *args],
@@ -99,10 +99,15 @@ def _retry_read(url, read):
             error.close()
             cause = error
         except subprocess.CalledProcessError as error:
-            # Only Git's terminal transport diagnostic counts. Remote text is arbitrary.
+            stderr = error.stderr or b''
             match = re.search(rb'^fatal: unable to access [^\r\n]+: '
                               rb'The requested URL returned error: (429|5[0-9]{2})\s*\Z',
-                              error.stderr or b'', re.MULTILINE)
+                              stderr, re.MULTILINE)
+            # After discovery, Git can report a failed POST before a protocol fatal.
+            # Anchor to Git's own diagnostic so remote progress cannot request retries.
+            if not match and not re.search(rb'^fatal: Authentication failed', stderr, re.MULTILINE):
+                match = re.search(rb'^error: RPC failed; HTTP (429|5[0-9]{2})(?=\s|$)',
+                                  stderr, re.MULTILINE)
             if not match:
                 if error.stderr:
                     sys.stderr.write(error.stderr.decode(errors='replace'))
