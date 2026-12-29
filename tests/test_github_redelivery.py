@@ -297,6 +297,74 @@ class ReadingTests(Base):
                 self.assertEqual(self.gh.posts, [])
 
 
+class GapMetricsTests(Base):
+    def test_spread_losses_and_burst(self):
+        spread = [delivery(n, (20 + 4 * n) * MINUTE, event="workflow_run" if n % 6 == 0 else "check_run")
+                  for n in range(36)]
+        self.gh.repo("o/a", spread)
+        self.run_pass(code=gr.COMPLETE)
+        self.assertEqual(self.metric('recent_gaps{event="check_run"}'), 30)
+        self.assertEqual(self.metric('recent_gaps{event="workflow_run"}'), 6)
+        self.assertEqual(self.metric("recent_gaps_busiest_hour"), 15)
+
+        # A separate pass after the spread losses age out. The burst crosses a clock hour.
+        self.now += 4 * HOUR
+        events = ["push", "pull_request", "issue_comment"] * 6 + ["check_run"] * 188
+        burst = [delivery(100 + n, 55 * MINUTE + n * 3 - 4 * HOUR, event=event)
+                 for n, event in enumerate(events)]
+        self.gh.repo("o/a", burst[:100], burst[100:200], burst[200:], hook=7)
+        self.run_pass(code=gr.COMPLETE)
+        self.assertEqual(self.metric("recent_gaps_busiest_hour"), 206)
+        self.assertEqual(self.metric('recent_gaps{event="check_run"}'), 188)
+        self.assertEqual(self.metric('recent_gaps{event="workflow_run"}'), 0)
+        self.assertEqual(self.metric('open_gaps_by_event{event="check_run"}'), 218)
+        for event in ("push", "pull_request", "issue_comment"):
+            self.assertEqual(self.metric(f'recent_gaps{{event="{event}"}}'), 6)
+
+    def test_window_edges_unknown_events_and_arrival(self):
+        self.gh.repo("o/a", [delivery(1, HOUR, event="novel"), delivery(2, HOUR + 1, event="another"),
+                             delivery(3, 2 * HOUR, event="push"), delivery(4, 3 * HOUR, event="push"),
+                             delivery(5, 3 * HOUR, event="ping")])
+        self.run_pass(code=gr.COMPLETE)
+        self.assertEqual(self.metric('recent_gaps{event="other"}'), 2)
+        self.assertEqual(self.metric('recent_gaps{event="push"}'), 1)
+        self.assertEqual(self.metric('oldest_open_gap_age_by_event_seconds{event="push"}'), 3 * HOUR)
+        self.assertEqual(self.metric("recent_gaps_busiest_hour"), 2)
+        self.assertNotIn('event="ping"', (self.root / "m.prom").read_text())
+        self.stored = {guid(n) for n in range(1, 5)}
+        self.run_pass(code=gr.COMPLETE)
+        self.assertEqual(self.metric("recent_gaps_busiest_hour"), 0)
+        self.assertNotIn('event="other"', (self.root / "m.prom").read_text())
+        for event in ("push", "pull_request", "issue_comment"):
+            for name in ("recent_gaps", "open_gaps_by_event", "oldest_open_gap_age_by_event_seconds"):
+                self.assertEqual(self.metric(f'{name}{{event="{event}"}}'), 0)
+
+    def test_incomplete_pass_omits_gap_breakdown(self):
+        self.gh.repo("o/a")
+        self.run_pass(code=gr.COMPLETE)
+        self.gh.repo("o/b", urls=())
+        for code in (gr.PARTIAL, gr.UNKNOWN):
+            if code == gr.UNKNOWN:
+                self.gh.remaining = None
+            self.run_pass(code=code)
+            text = (self.root / "m.prom").read_text()
+            self.assertIn("camayoc_github_redelivery_reason{", text)
+            for name in ("recent_gaps", "open_gaps_by_event", "oldest_open_gap_age_by_event_seconds"):
+                self.assertNotIn(name, text)
+
+    def test_missing_mapping_fails_before_reading(self):
+        missing = self.root / "missing.json"
+        err = io.StringIO()
+        with mock.patch.object(gi, "MAPPING_FILE", missing), contextlib.redirect_stderr(err):
+            with self.assertRaises(SystemExit) as exit_code:
+                gr.main(["run", "--mode", "report", "--repos", str(self.root / "repos"), "--url", URL,
+                         "--state", str(self.state_dir), "--lookup-command", *LOOKUP], run=self.execute)
+        self.assertEqual(exit_code.exception.code, 2)
+        self.assertIn(str(missing), err.getvalue())
+        self.assertEqual(self.gh.calls, [])
+        self.assertFalse(self.state_dir.exists())
+
+
 class VerdictTests(Base):
     def test_a_later_2xx_closes_the_guid(self):
         self.gh.repo("o/a", [delivery(1, HOUR, 202, ident=9, redelivery=True), delivery(1, 2 * HOUR, 0),

@@ -557,15 +557,14 @@ def settled(entry: dict, now: float, args) -> bool:
 
 def classify(guids: dict, now: float, args, run) -> int | None:
     """Give every open GUID its result. Return the receiver's pending rows, if asked."""
-    from github_ingress import load_mapping, receive_ignored
-    mapping, _ = load_mapping()
+    from github_ingress import receive_ignored
     ask = []
     for guid, entry in guids.items():
         if entry["result"] in CLOSED or not settled(entry, now, args):
             continue
         # The receiver's own rule, given the action alone. When it needs more of
         # the payload than that, it does not answer "ignored" and we do not guess.
-        if entry["event"] == "ping" or receive_ignored(entry["event"], {"action": entry["action"]}, mapping):
+        if entry["event"] == "ping" or receive_ignored(entry["event"], {"action": entry["action"]}, args.mapping):
             entry["result"] = "ignored"
         else:
             ask.append(guid)
@@ -816,7 +815,38 @@ def report(summary: dict, errors: dict, guids: dict, now: float) -> str:
                        "repository_errors": errors, "gaps": listed}, indent=1, sort_keys=True) + "\n"
 
 
-def metrics(summary: dict, last_success: float) -> str:
+def gap_metrics(prefix: str, guids: dict, mapping: dict, now: float) -> list[str]:
+    """Count each open GUID once, using its first attempt even after a retry."""
+    ages = {"push": [], "pull_request": [], "issue_comment": []}
+    for entry in guids.values():
+        if entry["result"] in OPEN_GAPS:
+            event = entry["event"]
+            label = event if event in mapping["events"] else "other"
+            ages.setdefault(label, []).append(now - entry["first_at"])
+
+    recent = {event: [age for age in values if 0 <= age < 3 * 3600] for event, values in ages.items()}
+    ordered = sorted(age for values in recent.values() for age in values)
+    start = busiest = 0
+    for end, age in enumerate(ordered):
+        while age - ordered[start] >= 3600:
+            start += 1
+        busiest = max(busiest, end - start + 1)
+
+    lines = []
+    for name, help_text, groups, measure in (
+            ("open_gaps_by_event", "Open gaps by event.", ages, len),
+            ("recent_gaps", "Open gaps first attempted in the last three hours.", recent, len),
+            ("oldest_open_gap_age_by_event_seconds", "Age of the oldest open gap by event, or zero.",
+             ages, lambda values: int(max(0, max(values, default=0))))):
+        lines += [f"# HELP {prefix}{name} {help_text}", f"# TYPE {prefix}{name} gauge"]
+        lines += [f'{prefix}{name}{{event="{event}"}} {measure(groups[event])}' for event in sorted(groups)]
+    name = prefix + "recent_gaps_busiest_hour"
+    lines += [f"# HELP {name} Most recent gaps in any sliding hour across all events.",
+              f"# TYPE {name} gauge", f"{name} {busiest}"]
+    return lines
+
+
+def metrics(summary: dict, last_success: float, guids: dict, mapping: dict, now: float) -> str:
     prefix, results = "camayoc_github_redelivery_", summary["results"]
     lines = []
     for name, text, value in (
@@ -840,6 +870,8 @@ def metrics(summary: dict, last_success: float) -> str:
         lines += [f"# HELP {prefix}{name} {text}", f"# TYPE {prefix}{name} gauge", f"{prefix}{name} {int(value)}"]
     lines += [f"# HELP {prefix}mode 1 for the mode of the last pass.", f"# TYPE {prefix}mode gauge"]
     lines += [f'{prefix}mode{{mode="{mode}"}} {int(mode == summary["mode"])}' for mode in ("report", "send")]
+    if summary["outcome"] == "complete":
+        lines += gap_metrics(prefix, guids, mapping, now)
     if summary["reasons"]:
         lines += [f"# HELP {prefix}reason Why the last pass was not complete.", f"# TYPE {prefix}reason gauge"]
         lines += [f'{prefix}reason{{reason="{reason}"}} 1' for reason in summary["reasons"]]
@@ -909,11 +941,10 @@ def parser() -> argparse.ArgumentParser:
     return ap
 
 
-def event_kinds(text: str) -> frozenset:
+def event_kinds(text: str, mapping: dict) -> frozenset:
     """The kinds named in --events. A hook has only mapped events, so any other name is a mistake."""
-    from github_ingress import load_mapping
     names = text.split(",")
-    if names != [EVERY_KIND] and not set(names) <= set(load_mapping()[0]["events"]):
+    if names != [EVERY_KIND] and not set(names) <= set(mapping["events"]):
         raise ValueError(f"--events must be {EVERY_KIND}, or event names from mappings/github.json with commas "
                          "and no spaces between them")
     return frozenset(names)
@@ -945,9 +976,14 @@ def check_run_arguments(ap: argparse.ArgumentParser, args) -> None:
         ap.error(f"--lookup-batch must be {MAX_GUIDS} or less")
     if args.keep_days * 24 <= args.max_age_hours:
         ap.error("--keep-days must be longer than --max-age-hours: a forgotten try could be repeated")
+    from github_ingress import MAPPING_FILE, load_mapping
+    try:
+        args.mapping, _ = load_mapping(MAPPING_FILE)
+    except OSError:
+        ap.error(f"cannot read mapping file {MAPPING_FILE}")
     try:
         if args.events is not None:
-            args.events = event_kinds(args.events)
+            args.events = event_kinds(args.events, args.mapping)
         if args.only_guids is not None:
             args.only_guids = listed_guids(args.only_guids, args.max_sends)
     except ValueError as exc:
@@ -984,7 +1020,8 @@ def run_command(args, run, get, clock, sleep) -> int:
             state.data["last_success"] = clock()
         state.save()
         if args.metrics_file and not state.frozen:  # the metrics speak of real passes
-            atomic_write(args.metrics_file, metrics(summary, state.data["last_success"]), 0o644)
+            text = metrics(summary, state.data["last_success"], state.guids, args.mapping, now)
+            atomic_write(args.metrics_file, text, 0o644)
         print(json.dumps(summary, sort_keys=True))
         return {"complete": COMPLETE, "partial": PARTIAL, "unknown": UNKNOWN}[summary["outcome"]]
     finally:
