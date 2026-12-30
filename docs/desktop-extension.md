@@ -154,6 +154,8 @@ The workflow selects the Windows store version and archive checksum explicitly.
 This produces `camayoc-<version>-windows-x64.mcpb`. The smoke harness uses an
 isolated Windows profile and APPDATA, starts the manifest command, provisions
 memory, records and recalls a decision, stops, and verifies recall after restart.
+On every platform the profile folder and the unpacked bundle folder have names
+with spaces and non-ASCII characters.
 The platform unit workflow exercises native lock contention on Windows, macOS
 and Linux. The desktop workflow runs the actual Windows bundle smoke against the released
 server before uploading the artifact.

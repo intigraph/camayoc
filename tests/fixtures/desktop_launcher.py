@@ -28,7 +28,7 @@ def recall(entity, filters, **kwargs):
 sys.executable = str(Path(__file__).resolve())
 sys.frozen = True
 if sys.argv[1:] == ['desktop-mcp']:
-    assert Path.home() == Path.cwd() / 'home'
+    assert Path.home() == Path.cwd() / 'Zoë 記憶'
     assert os.environ['PATH'] == '/usr/bin:/bin'
     assert 'QUIPU_SERVER' not in os.environ
     database = desktop.state_directory() / 'store.db'

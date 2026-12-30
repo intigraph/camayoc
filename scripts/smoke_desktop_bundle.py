@@ -11,13 +11,17 @@ import sys
 import tempfile
 import zipfile
 
+# Real accounts have names like this. Neither folder fits one legacy code page.
+BUNDLE_FOLDER = 'extension with spaces é 拡張'
+PROFILE_FOLDER = 'Zoë 記憶'
+
 
 def smoke(artifact):
     with tempfile.TemporaryDirectory(prefix='camayoc-desktop-') as tmp:
         # macOS temporary paths may traverse /var -> /private/var. The
         # isolated HOME must use physical parents to satisfy desktop state checks.
         root = Path(tmp).resolve()
-        bundle = root / 'extension with spaces'
+        bundle = root / BUNDLE_FOLDER
         with zipfile.ZipFile(artifact) as archive:
             if sys.platform == 'darwin' and any(stat.S_ISLNK(i.external_attr >> 16) for i in archive.infolist()):
                 subprocess.run(['ditto', '-x', '-k', str(artifact), str(bundle)], check=True)
@@ -31,7 +35,7 @@ def smoke(artifact):
         config = manifest['server']['mcp_config']
         command = [config['command'], *config.get('args', [])]
         command = [s.replace('${__dirname}', str(bundle)) for s in command]
-        home = root / 'home'
+        home = root / PROFILE_FOLDER
         home.mkdir()
         env = {'HOME': str(home), 'PATH': '/usr/bin:/bin', 'LANG': 'en_US.UTF-8'}
         if sys.platform == 'win32':
@@ -85,7 +89,7 @@ def smoke(artifact):
                 assert refused['isError'], refused
                 assert (state / 'store.db').is_file()
                 proc.stdin.close()
-                assert proc.wait(timeout=10) == 0, proc.stderr.read().decode()
+                assert proc.wait(timeout=10) == 0, proc.stderr.read().decode(errors='replace')
             finally:
                 if proc.poll() is None:
                     proc.kill()
@@ -93,7 +97,8 @@ def smoke(artifact):
                 reader.join(timeout=5)
                 proc.stdin.close()
                 proc.stdout.close()
-                diagnostics = proc.stderr.read().decode()
+                # A path in a legacy code page must not hide the failure it explains.
+                diagnostics = proc.stderr.read().decode(errors='replace')
                 proc.stderr.close()
                 if diagnostics:
                     print(diagnostics, file=sys.stderr)

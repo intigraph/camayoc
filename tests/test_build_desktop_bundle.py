@@ -143,3 +143,21 @@ class BundleManifest(unittest.TestCase):
                     self.assertEqual(error.exception.code, 2)
                     run.assert_not_called()
             self.assertFalse((root / 'out').exists())
+
+    def test_finished_build_survives_a_console_that_cannot_show_its_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ('cy', 'quipu-server', 'LICENSE'):
+                (root / name).touch()
+            (root / 'dist').mkdir()
+            (root / 'cy').rename(root / 'dist/cy')
+            console = root / 'console.txt'
+            with open(console, 'w', encoding='cp1252') as stdout, \
+                    patch.object(sys, 'stdout', stdout), \
+                    patch.object(sys, 'argv', ['build', '--cy-dir', str(root / 'dist'), '--quipu-server',
+                        str(root / 'quipu-server'), '--platform', 'darwin', '--arch', 'x64',
+                        '--output', str(root / 'Zoë 記憶')]), patch.object(build.subprocess, 'run'):
+                build.main()
+            shown = console.read_text(encoding='cp1252')
+            self.assertIn('Zoë \\u8a18\\u61b6', shown)
+            self.assertTrue(shown.endswith('-macos-x64.mcpb\n'), shown)
