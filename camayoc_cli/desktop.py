@@ -1,12 +1,15 @@
 """Self-contained desktop memory. No inherited fleet endpoint or interface tools."""
 from __future__ import annotations
 
+from contextlib import closing
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import signal
 import socket
+import stat
 import sys
 import time
 
@@ -71,7 +74,47 @@ def main():
         return 3
 
 
+def _scratch(state):
+    # Quipu keeps one private derivation next to the database. Never guess
+    # between multiple jobs, follow links or traverse Windows junctions.
+    jobs = [p for p in state.iterdir() if re.fullmatch(r'\.owl-job-[0-9a-f]{64}', p.name)]
+    if len(jobs) != 1:
+        raise quipu.QuipuError('Cannot identify desktop memory scratch data.')
+    job = jobs[0]
+    info = job.lstat()
+    if (not stat.S_ISDIR(info.st_mode)
+            or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise quipu.QuipuError('Unsafe desktop memory scratch directory.')
+    # Quipu replaces the snapshot inside the same directory on a new
+    # capture. Compare file identities only, without opening either database.
+    snapshot = (job / 'snapshot.sqlite').lstat()
+    if (not stat.S_ISREG(snapshot.st_mode)
+            or getattr(snapshot, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise quipu.QuipuError('Unsafe desktop memory scratch file.')
+    return job, snapshot
+
+
 def run(state, guard):
+    try:
+        _start(state, guard)
+    except initialize.IncompatibleScratch:
+        # The guard owns one server for its lifetime. Reacquire the lock
+        # after reaping it and reject a replacement job in the intervening gap.
+        job, original = _scratch(state)
+        guard.close()
+        with closing(store_guard.Guard(state, store_guard.DESKTOP_LOCK)) as replacement:
+            current, info = _scratch(state)
+            if current != job or not os.path.samestat(original, info):
+                raise quipu.QuipuError('Desktop memory scratch data changed during restart.')
+            job.rename(state / ('.previous-owl-job-' + secrets.token_hex(16)))
+            # No recursion. A second refusal ends startup. Keep the old
+            # directory intact even if the new server is interrupted.
+            _start(state, replacement)
+            return _serve()
+    return _serve()
+
+
+def _start(state, guard):
     binary = Path(sys.executable).resolve().parent / ('quipu-server.exe' if sys.platform == 'win32' else 'quipu-server')
     if not binary.is_file():
         raise quipu.QuipuError('Bundled quipu-server is missing.')
@@ -111,6 +154,9 @@ def run(state, guard):
     # writer until setup returns, so an inline load blocks nobody. The
     # opt-in still prefers deferred where the bundled store supports it.
     initialize.run('owner', 'claude-desktop', project=state, allow_inline=True)
+
+
+def _serve():
     for line in sys.stdin:
         try:
             reply = handle(json.loads(line))

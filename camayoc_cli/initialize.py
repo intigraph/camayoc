@@ -1,9 +1,7 @@
 """Provision working memory; no successful readiness claim without a gate verdict."""
 from __future__ import annotations
 
-from contextlib import closing
 from datetime import datetime, timezone
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,7 +9,6 @@ import re
 import secrets
 import shutil
 import socket
-import sqlite3
 import subprocess
 import time
 from urllib.parse import urlsplit
@@ -126,46 +123,8 @@ def supports_deferred(client):
 VOCABULARIES = ('ontology/core.ttl', 'ontology/agent-memory.ttl')
 
 
-def desktop_vocabulary_ready(project, resources):
-    """Recognize a completed install before replacing either ontology.
-
-    Quipu keeps ontology Turtle outside the fact graph. /ontology list only
-    reports axiom counts, and reloading changes the registry even if derivation
-    fails. Read the private store and its last job read-only under the desktop
-    guard. An unfamiliar format must fall back to server-confirmed setup.
-    """
-    def open_readonly(path):
-        return closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=1))
-
-    def registry(db):
-        identity = db.execute('SELECT store_id FROM store_identity WHERE id=1').fetchone()
-        rows = db.execute('SELECT name, turtle, loaded_at FROM ontologies '
-                          'WHERE valid_to IS NULL ORDER BY name')
-        return identity[0] if identity else None, [list(row) for row in rows]
-
-    try:
-        with open_readonly(project / 'store.db') as db:
-            identity, rows = registry(db)
-        expected = {'camayoc-' + Path(path).stem: resources[path] for path in VOCABULARIES}
-        if not isinstance(identity, str) or not identity or len(rows) != len(expected):
-            return False
-        if {n: t for n, t, _ in rows} != expected:
-            return False
-        key = hashlib.sha256(identity.encode()).hexdigest()
-        directory = project / ('.owl-job-' + key)
-        snapshot = directory / 'snapshot.sqlite'
-        if directory.is_symlink() or snapshot.is_symlink():
-            return False
-        with open_readonly(snapshot) as db:
-            generation, captured = registry(db)
-            row = db.execute('SELECT state FROM owl_page_job WHERE id=1').fetchone()
-        job = json.loads(row[0]) if row else None
-        return (isinstance(job, dict) and job.get('phase') == 'COMPLETE'
-                and job.get('failure') is None and job.get('identity') == identity
-                and isinstance(generation, str) and generation and job.get('generation') == generation
-                and job.get('ontologies') == captured == rows)
-    except (sqlite3.Error, OSError, ValueError, TypeError):
-        return False
+class IncompatibleScratch(quipu.QuipuError):
+    """Only the desktop server owner can retire an incompatible derivation."""
 
 
 def vocabulary_present(client, text):
@@ -209,6 +168,8 @@ def load_vocabulary(client, text, source, allow_inline=False, *, desktop=False, 
     if (not can_retry or progress.get('complete') is not False
             or progress.get('retry') != {'action': 'materialize'}):
         raise quipu.QuipuError('Desktop memory setup is incomplete. Readiness unproved.')
+    if progress.get('error') == 'OWL scratch generation/engine/ontology changed':
+        raise IncompatibleScratch('Desktop memory setup is incomplete. Readiness unproved.')
     try:
         # The synchronous action reports completion at the top level.
         state = client._request('/ontology', {'action': 'materialize'}, timeout=15)
@@ -246,12 +207,11 @@ def run(person, agent, project=None, allow_inline=None):
     desktop = (project is not None and allow_inline and agent == 'claude-desktop'
                and os.environ.get('QUIPU_AGENT') == agent
                and urlsplit(client.base).hostname == '127.0.0.1')
-    if not desktop or not desktop_vocabulary_ready(Path(project).resolve(), resources):
-        can_retry = True
-        for path in VOCABULARIES:
-            if load_vocabulary(client, resources[path], path, allow_inline,
-                               desktop=desktop, can_retry=can_retry):
-                can_retry = False
+    can_retry = True
+    for path in VOCABULARIES:
+        if load_vocabulary(client, resources[path], path, allow_inline,
+                           desktop=desktop, can_retry=can_retry):
+            can_retry = False
     for path in ('shapes/core.shapes.ttl', 'shapes/agent-memory.shapes.ttl',
                  'shapes/observation-debt.shapes.ttl', 'shapes/desire-path.shapes.ttl'):
         checked(client, '/shapes', {'action': 'load', 'name': {'core.shapes.ttl': 'camayoc-core',

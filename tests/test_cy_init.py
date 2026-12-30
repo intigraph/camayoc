@@ -1,11 +1,8 @@
 """A fresh installed CLI store must support memory without manual shape loads."""
-from contextlib import closing
-import hashlib
 import json
 import os
 import re
 from pathlib import Path
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -14,7 +11,7 @@ from unittest import mock
 
 from test_cy_cli import free_port, run_cy
 from quipu_bin_guard import QUIPU_SERVER, requires_quipu_server
-from camayoc_cli import initialize, quipu
+from camayoc_cli import desktop, initialize, quipu
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
@@ -151,33 +148,79 @@ class DeferredVocabularyTests(unittest.TestCase):
                                            desktop=desktop, can_retry=can_retry)
             self.assertEqual([body['action'] for _, body in writes], ['load'])
 
-    def test_desktop_requires_matching_completed_registry(self):
-        resources = {path: VOCAB for path in initialize.VOCABULARIES}
+    def test_only_exact_desktop_mismatch_requests_restart(self):
+        mismatch = 'OWL scratch generation/engine/ontology changed'
+        for private, detail, expected in (
+                (True, mismatch, initialize.IncompatibleScratch),
+                (False, mismatch, quipu.QuipuError),
+                (True, mismatch + ' or unknown', quipu.QuipuError)):
+            with self.subTest(private=private, detail=detail):
+                client = mock.Mock()
+                client.query.return_value = [{'n': '0'}]
+                progress = {'complete': False, 'error': detail, 'retry': {'action': 'materialize'}}
+                client._request.side_effect = [
+                    {'version': '0.19.27'},
+                    {'materialize': 'deferred', 'materialization': progress},
+                    quipu.QuipuError('refused')]
+                with self.assertRaises(quipu.QuipuError) as failure:
+                    initialize.load_vocabulary(client, VOCAB, 'x.ttl', desktop=private)
+                self.assertIs(type(failure.exception), expected)
+                if detail == mismatch:
+                    self.assertEqual(client._request.call_count, 2)
+
+    def test_desktop_restarts_once_with_old_scratch_preserved(self):
+        for outcome in (None, initialize.IncompatibleScratch('again'), InterruptedError()):
+            with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as temp:
+                state = Path(temp)
+                job = state / ('.owl-job-' + 'a' * 64)
+                job.mkdir()
+                (job / 'snapshot.sqlite').write_bytes(b'prior')
+                guard = mock.Mock()
+                replacement = mock.Mock()
+
+                def acquire(*args):
+                    guard.close.assert_called_once()
+                    self.assertTrue(job.exists())
+                    return replacement
+
+                def start(path, owner):
+                    if owner is guard:
+                        raise initialize.IncompatibleScratch('changed')
+                    self.assertIs(owner, replacement)
+                    self.assertFalse(job.exists())
+                    if outcome:
+                        raise outcome
+
+                with mock.patch.object(desktop.store_guard, 'Guard', side_effect=acquire), \
+                        mock.patch.object(desktop, '_start', side_effect=start) as setup, \
+                        mock.patch.object(desktop, '_serve') as serve:
+                    if outcome:
+                        with self.assertRaises(type(outcome)):
+                            desktop.run(state, guard)
+                        serve.assert_not_called()
+                    else:
+                        desktop.run(state, guard)
+                        serve.assert_called_once()
+                    self.assertEqual(setup.call_count, 2)
+                    replacement.close.assert_called_once()
+                saved, = state.glob('.previous-owl-job-*')
+                self.assertEqual((saved / 'snapshot.sqlite').read_bytes(), b'prior')
+
+    def test_reject_ambiguous_or_linked_scratch(self):
         with tempfile.TemporaryDirectory() as temp:
-            project = Path(temp)
-            directory = project / ('.owl-job-' + hashlib.sha256(b'live').hexdigest())
-            directory.mkdir()
-            snapshot = directory / 'snapshot.sqlite'
-            rows = [['camayoc-agent-memory', VOCAB, 'then'], ['camayoc-core', VOCAB, 'then']]
-            for path, identity in ((project / 'store.db', 'live'), (snapshot, 'scratch')):
-                with closing(sqlite3.connect(path)) as db, db:
-                    db.execute('CREATE TABLE store_identity(id, store_id)')
-                    db.execute('INSERT INTO store_identity VALUES(1, ?)', (identity,))
-                    db.execute('CREATE TABLE ontologies(name, turtle, loaded_at, valid_to)')
-                    db.executemany('INSERT INTO ontologies VALUES(?, ?, ?, NULL)', rows)
-            job = dict(phase='COMPLETE', identity='live', generation='scratch', ontologies=rows,
-                       failure=None)
-            with closing(sqlite3.connect(snapshot)) as db:
-                db.execute('CREATE TABLE owl_page_job(id, state)')
-                for delta in ({'phase': 'CAPTURED'}, {'identity': 'other'}, {'generation': 'other'},
-                              {'ontologies': []}, {'failure': 'failed'}, {}):
-                    db.execute('DELETE FROM owl_page_job')
-                    db.execute('INSERT INTO owl_page_job VALUES(1, ?)', (json.dumps(job | delta),))
-                    db.commit()
-                    with self.subTest(delta=delta):
-                        self.assertEqual(initialize.desktop_vocabulary_ready(project, resources), not delta)
-            resources['ontology/core.ttl'] += '# changed'
-            self.assertFalse(initialize.desktop_vocabulary_ready(project, resources))
+            state = Path(temp)
+            job = state / ('.owl-job-' + 'a' * 64)
+            job.mkdir()
+            other = state / ('.owl-job-' + 'b' * 64)
+            other.mkdir()
+            with self.assertRaises(quipu.QuipuError):
+                desktop._scratch(state)
+            if os.name != 'nt':
+                other.rmdir()
+                job.rmdir()
+                job.symlink_to(state)
+                with self.assertRaises(quipu.QuipuError):
+                    desktop._scratch(state)
 
     def test_unconfirmed_deferred_load_is_a_failure(self):
         for load in ({}, {'materialized': {'total': 3}}, {'materialize': 'deferred'},
