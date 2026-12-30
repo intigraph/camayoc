@@ -8,7 +8,7 @@ if [[ $# != 2 ]] || ! git -C "$1" cat-file -e "$pin^{commit}" 2>/dev/null; then
     exit 2
 fi
 proxy=$(realpath -e "$2")
-[[ -d "$proxy" && "$proxy" != *[|,]* ]] || exit 2
+[[ -d "$proxy" && "$proxy" != *"|"* && "$proxy" != *","* ]] || exit 2
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 git -C "$1" archive "$pin" | tar -x -C "$scratch"
