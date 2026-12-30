@@ -505,9 +505,10 @@ class NativeFluent(unittest.TestCase):
                   "no searched PATH": " ; aegis:onSearchedPath false ."}
         for name, end in broken.items():
             facts = good.replace(f'aegis:searchedPath "{PATH}" ; ', "") if name == "no searched PATH" else good
-            with self.subTest(name), self.assertRaisesRegex(AssertionError, "conforms|HTTP 4"):
-                answer = self.post("/knot", {"turtle": HEADER + facts + end, "graph": INVENTORY, "actor": "test", "source": "test"})
-                self.assertIsNot(answer.get("conforms"), False, f"conforms: {answer}")
+            with self.subTest(name):
+                answer = self.post("/knot", {"turtle": HEADER + facts + end, "graph": INVENTORY,
+                                             "actor": "test", "source": "test"})
+                self.assertIs(answer["conforms"], False)
 
     def test_a_gap_reported_with_a_fast_clock_starts_at_its_first_receipt(self):
         self.load("1.8.0")
