@@ -206,6 +206,26 @@ class DeferredVocabularyTests(unittest.TestCase):
                 saved, = state.glob('.previous-owl-job-*')
                 self.assertEqual((saved / 'snapshot.sqlite').read_bytes(), b'prior')
 
+    def test_new_capture_during_lock_handoff_is_left_alone(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state = Path(temp)
+            job = state / ('.owl-job-' + 'a' * 64)
+            job.mkdir()
+            snapshot = job / 'snapshot.sqlite'
+            snapshot.write_bytes(b'old')
+            guard = mock.Mock()
+
+            def replace():
+                snapshot.rename(job / 'old')
+                snapshot.write_bytes(b'new')
+
+            guard.close.side_effect = replace
+            with mock.patch.object(desktop.store_guard, 'Guard'), \
+                    mock.patch.object(desktop, '_start', side_effect=initialize.IncompatibleScratch('changed')), \
+                    self.assertRaisesRegex(quipu.QuipuError, 'changed during restart'):
+                desktop.run(state, guard)
+            self.assertEqual(snapshot.read_bytes(), b'new')
+
     def test_reject_ambiguous_or_linked_scratch(self):
         with tempfile.TemporaryDirectory() as temp:
             state = Path(temp)
