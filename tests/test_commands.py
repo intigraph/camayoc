@@ -96,10 +96,22 @@ def ruling(subject, record, outcome='approve', at='2027-01-01T00:00:00Z'):
             f'prov:wasDerivedFrom <{record["recipe_iri"]}> ; prov:generatedAtTime "{at}"^^xsd:dateTime .\n')
 
 
+class ServerEnvironment(unittest.TestCase):
+    @mock.patch.dict(os.environ, CAMAYOC_GRANT='synthetic')
+    def test_fixture_isolates_and_restores_the_grant(self):
+        fixture = OnServer()
+        try:
+            fixture.use(mock.Mock(base='http://127.0.0.1:9'))
+            self.assertNotIn('CAMAYOC_GRANT', os.environ)
+        finally:
+            fixture.doCleanups()
+        self.assertEqual('synthetic', os.environ['CAMAYOC_GRANT'])
+
+
 class OnServer(unittest.TestCase):
     def use(self, server):
         env = {k: v for k, v in os.environ.items()
-               if k not in ('CAMAYOC_INTERFACE_DECLARATIONS', 'CAMAYOC_GRAPH_ROUTES', 'QUIPU_AUTH_TOKEN')}
+               if k not in ('CAMAYOC_GRANT', 'CAMAYOC_INTERFACE_DECLARATIONS', 'CAMAYOC_GRAPH_ROUTES', 'QUIPU_AUTH_TOKEN')}
         env.update(QUIPU_SERVER=server.base, QUIPU_AUTH_TOKEN_FILE=os.devnull)
         patched = mock.patch.dict(os.environ, env, clear=True)
         patched.start()
