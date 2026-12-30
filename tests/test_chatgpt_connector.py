@@ -219,6 +219,52 @@ class ChatGPTConnector(core.ConnectorCase):
             self.assertEqual(3, len({iri, changed, late}))
             self.assertEqual(({iri, changed, late}, {late}), (proposals(), current()))
 
+    def test_interleaved_decision_sessions_preserve_first_receipt(self):
+        self.config.subjects["op-2"] = "Other"
+        tokens = {"other": {**core.TOKENS["good"], "sub": "op-2"}}
+        about = "https://example.test/system-press"
+        paper = "https://example.test/topic/paper"
+        web = "https://example.test/topic/web"
+        store = Store()
+        store.load(f"""
+            @prefix a: <{memory.ns()}> .
+            <{memory.to_iri("Operator")}> a a:Person .
+            <{memory.to_iri("Other")}> a a:Person .
+            <{about}> a <urn:example:System> .
+            <{paper}> a a:MemoryTopic .
+            <{web}> a a:MemoryTopic .
+        """, RdfFormat.TURTLE, to_graph=NamedNode(quipu.ROOT_GRAPH))
+        client = store_client(store)
+        desk = Mock()
+        desk.item.return_value = ("https://example.test/item/demo-1", 7)
+        desk.hand_over.side_effect = lambda iri, seed, rev: {
+            "status": "proposed", "signed": False, "card": iri + "/card"}
+
+        common = {"about": about, "door": "two-way", "decidedIn": "demo-1",
+                  "rationale": "Readers asked for it"}
+        first = {**common, "topic": paper, "chose": "Print a pocket edition"}
+        second = {**common, "topic": web, "chose": "Publish an online index"}
+
+        def submit(token, args, tick):
+            with patch.dict(os.environ, {"CAMAYOC_NOW": f"2026-01-01T00:00:{tick:02}Z"}):
+                result = self.call("record_decision", args, token=token)
+            self.assertFalse(result["isError"], result)
+            receipt = result["structuredContent"]
+            self.assertEqual("proposed", receipt["status"])
+            self.assertFalse(receipt["signed"])
+            return receipt
+
+        with patch.dict(core.TOKENS, tokens), patch.object(quipu, "Client", return_value=client), \
+                patch.object(self.server.connector, "desk", desk):
+            a = submit("good", first, 1)
+            b = submit("other", second, 2)
+            self.assertNotEqual(a["iri"], b["iri"])
+            self.assertEqual(a, submit("good", first, 3))
+
+        self.assertEqual(2, client.knot.call_count)
+        stored = store.query(f'SELECT ?d WHERE {{ GRAPH ?g {{ ?d a <{memory.ns()}Decision> }} }}')
+        self.assertCountEqual([a["iri"], b["iri"]], [row["d"].value for row in stored])
+
     def test_operator_write_and_recall(self):
         # Run the connector's generated Turtle and fallback recall query in memory.
         store = Store()

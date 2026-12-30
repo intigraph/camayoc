@@ -109,6 +109,52 @@ class OneAttempt(unittest.TestCase):
                 self.assertEqual(2 if again else 1, transport.posts)
                 self.assertEqual(0 if again else 1, len(list(self.journal.directory.glob(f"*-{number}.json"))))
 
+    def test_out_of_order_replies_keep_each_proposals_card_on_replay(self):
+        first, second = TUPLE["decision"], "https://example.test/d/2"
+        seed, revision = TUPLE["seed"], TUPLE["itemRevision"]
+        fields = {iri: {**writes.RIKUY["fields"], "decidedIn": [seed], "chose": [choice]}
+                  for iri, choice in ((first, "Print on paper"), (second, "Publish online"))}
+        expected = {iri: card.request_id(iri, data) for iri, data in fields.items()}
+        self.assertNotEqual(expected[first], expected[second])
+        cards, posts, completed, pending = {}, [], [], []
+
+        def look(iri):
+            return fields[iri], False, cards.get(iri), {"status": "proposed", "signed": False}
+
+        def post(body):
+            proposal = handoff.decode(body)
+            iri = proposal["decision"]
+            posts.append((iri, proposal["request"]))
+            request = card.build_request(iri, fields[iri], revision=1, item_revision=revision,
+                                         expires_at=1900000000 + len(posts))
+            cards[iri] = request
+            # Finish the other desk's handoff before returning the first reply.
+            if len(posts) == 1:
+                submit(second)
+                pending.extend(handoff.decode(path.read_bytes()) for path in self.journal.directory.glob("*.json"))
+            return 201, raw({**proposal, "outcome": "created", "requestRevision": 1,
+                             "expiresAt": request["expiresAt"]})
+
+        transport = Transport(None)
+        transport.post = post
+        curator = handoff.Curator(transport, self.journal)
+
+        def submit(iri):
+            desk = card.CardDesk(None, None, curator=curator, clock=lambda: 1800000000)
+            desk.look = look
+            desk.item = lambda item: (item, revision)
+            result = desk.hand_over(iri, seed, revision)
+            completed.append((iri, result["card"], result["published"]))
+
+        submit(first)
+        self.assertEqual([{**TUPLE, "request": expected[first]}], pending)
+        self.assertEqual([], list(self.journal.directory.iterdir()))
+        submit(first)
+        submit(second)
+        self.assertEqual([(second, expected[second], True), (first, expected[first], True),
+                          (first, expected[first], False), (second, expected[second], False)], completed)
+        self.assertEqual([(first, expected[first]), (second, expected[second])], posts)
+
     def test_a_journal_that_cannot_be_cleaned_changes_no_answer(self):
         transport = Transport((409, raw({"outcome": "conflict"})))
         curator = handoff.Curator(transport, self.journal)

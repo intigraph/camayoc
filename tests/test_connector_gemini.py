@@ -39,6 +39,34 @@ class GeminiStaticClient(core.ConnectorCase):
         self.assertEqual(403, self.post(write, token="stranger")[0])
         self.assertEqual([], core.Quipu.calls)
 
+    def test_discovery_recovers_after_issuer_outage(self):
+        class UnavailableIssuer(core.Issuer):
+            def do_POST(self):
+                self.send_error(503)
+
+        def discover(request_id, token):
+            return self.post({"jsonrpc": "2.0", "id": request_id, "method": "tools/list"}, token)
+
+        claims = {**core.TOKENS["good"], "aud": ["synthetic-gemini", core.RESOURCE]}
+        with patch.dict(core.TOKENS, {"bound": claims, "fresh": claims}):
+            status, _, body = discover(1, "bound")
+            self.assertEqual(200, status)
+            names = sorted(tool["name"] for tool in body["result"]["tools"])
+            self.assertIn("recall_preference", names)
+
+            with patch.object(self.issuer, "RequestHandlerClass", UnavailableIssuer):
+                status, headers, body = discover(2, "bound")
+                self.assertEqual(401, status)
+                self.assertIn('error="invalid_token"', headers["WWW-Authenticate"])
+                self.assertEqual("invalid_token", body["error"])
+                self.assertEqual("the token could not be verified", body["error_description"])
+                self.assertNotIn("result", body)
+                self.assertEqual([], core.Quipu.calls)
+
+            status, _, body = discover(3, "fresh")
+            self.assertEqual(200, status)
+            self.assertEqual(names, sorted(tool["name"] for tool in body["result"]["tools"]))
+
     def test_scoped_reads_survive_refused_operator_change(self):
         claims = {**core.TOKENS["good"], "aud": ["synthetic-gemini", core.RESOURCE]}
         subjects = self.config.subjects.copy()

@@ -5,6 +5,7 @@ import (
 	"io"
 	"log"
 	"net/http/httptest"
+	"net/netip"
 	"os/exec"
 	"strings"
 	"testing"
@@ -21,7 +22,7 @@ func TestGeminiProbe(t *testing.T) {
 	log.SetOutput(io.Discard)
 	defer log.SetOutput(old)
 	who := &apitype.WhoIsResponse{
-		Node:        &tailcfg.Node{ID: 7, User: 1, Name: "browser.example.invalid."},
+		Node:        &tailcfg.Node{ID: 7, User: 1, Name: "browser.example.invalid.", Addresses: []netip.Prefix{netip.MustParsePrefix("100.64.0.7/32")}},
 		UserProfile: &tailcfg.UserProfile{ID: 1, LoginName: login, DisplayName: "Synthetic"},
 		CapMap:      tailcfg.PeerCapMap{"tailscale.com/cap/tsidp": {mustMarshalJSON(t, capRule{Users: []string{login}, Resources: []string{resource}})}},
 	}
@@ -63,10 +64,14 @@ func TestGeminiProbe(t *testing.T) {
 		{"changed-callback", false, 400, "invalid_request - redirect_uri mismatch"},
 		{"valid", false, 302, ""},
 		{"valid", true, 200, ""},
+		{"refresh-allowed", true, 200, ""},
+		{"refresh-revoked", true, 400, "invalid_grant - previously granted resources are no longer authorized"},
 		{"wrong-verifier", false, 302, ""},
 		{"wrong-verifier", true, 400, "invalid_grant - code verification failed"},
 		{"changed-exchange-uri", false, 302, ""},
 		{"changed-exchange-uri", true, 400, "invalid_request - redirect_uri mismatch"},
+		{"no-challenge", false, 302, ""},
+		{"no-challenge", true, 400, "invalid_grant - code_verifier sent but no code_challenge was used"},
 	} {
 		var msg struct{ Case, URI, Form string }
 		if recv.Decode(&msg) != nil || msg.Case != step.name {
@@ -81,7 +86,15 @@ func TestGeminiProbe(t *testing.T) {
 			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 			req.Header.Set("Tailscale-Funnel-Request", "true")
 			req.SetBasicAuth(client.ID, client.Secret)
+			if step.name == "refresh-revoked" {
+				current := *who
+				current.CapMap = nil
+				s.lc = newTestWhoIsClient(t, &current, false)
+			}
 			mux.ServeHTTP(rec, req)
+			if step.name == "refresh-revoked" {
+				s.lc = newTestWhoIsClient(t, who, false)
+			}
 		} else {
 			req := httptest.NewRequest("GET", msg.URI, nil)
 			req.RemoteAddr = "100.64.0.7:443"
@@ -89,7 +102,7 @@ func TestGeminiProbe(t *testing.T) {
 		}
 		t.Logf("%s %s status=%d", step.name, stage, rec.Code)
 		if rec.Code != step.status || (step.refusal != "" && rec.Body.String() != "Error 400: "+step.refusal) {
-			t.Fatal("unexpected issuer response")
+			t.Errorf("%s %s: unexpected issuer response", step.name, stage)
 		}
 		if step.status == 200 {
 			var token oidcTokenResponse
