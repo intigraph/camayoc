@@ -15,6 +15,8 @@ server that the Claude app can sign in against. There are two candidates:
 
 The decision rule is: prefer A if it passes, and build B only if A fails.
 
+The [client comparison](clients.md) checks this choice against Claude, ChatGPT and Gemini.
+
 ## Step 0: what the Claude app requires (verified 2026-12-16)
 
 Sources:
