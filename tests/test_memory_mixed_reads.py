@@ -55,10 +55,11 @@ SEED = f"""@prefix a: <{LEGACY}> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-
 class Store:
     """The client calls record and recall make, answered from named graphs."""
 
-    def __init__(self):
-        self.graphs = {}
+    def __init__(self, graphs=None):
+        self.graphs = {} if graphs is None else graphs
         self.writes = []
-        self.load(SEED, planes.plane_for("declared"))
+        if graphs is None:
+            self.load(SEED, planes.plane_for("declared"))
 
     def load(self, turtle, graph):
         self.graphs.setdefault(graph, Graph()).parse(data=turtle, format="turtle")
@@ -110,9 +111,9 @@ class MixedReads(unittest.TestCase):
         self.assertEqual(result.code, 0, result.lines)
         return result.data
 
-    def read(self):
+    def read(self, client=None):
         with patch.dict(os.environ, CAMAYOC_NOW="2026-01-10T00:00:00Z"):
-            result = memory.recall("directive", {"appliesTo": "crew"}, client=self.store)
+            result = memory.recall("directive", {"appliesTo": "crew"}, client=client or self.store)
         self.assertEqual(result.code, 0, result.lines)
         return sorted((row["iri"], row["body"]) for row in result.data["rows"])
 
@@ -138,6 +139,41 @@ class MixedReads(unittest.TestCase):
         writes = len(self.store.writes)
         self.assertEqual(self.write(NEW_RULE, day=3), {"iri": new, "status": "unchanged"})
         self.assertEqual(len(self.store.writes), writes)
+
+    def test_second_correction_supersedes_only_the_first_and_replays_cleanly(self):
+        ids = self.store.legacy_memory_ids()
+        final_rule = "Keep the release receipt for one year."
+
+        def check_current(iri, rule):
+            reader = Store(self.store.graphs)
+            self.assertEqual(memory.find_topic(reader, "release-path"), TOPIC)
+            self.assertEqual(memory.find_topic(reader, "other"), OTHER_TOPIC)
+            self.assertEqual(self.read(reader), sorted([(iri, rule), (OTHER, "Label every box.")]))
+            self.assertEqual(reader.objects(iri, "topic"), {TOPIC})
+            self.assertEqual(reader.legacy_memory_ids(), ids)
+
+        check_current(OLD, OLD_RULE)
+        first = self.write(NEW_RULE)["iri"]
+        check_current(first, NEW_RULE)
+        before = self.store.triples()
+        written = self.write(final_rule, day=3)
+        second = written["iri"]
+        self.assertEqual((written["status"], written["supersedes"]), ("superseded", first))
+        self.assertNotEqual(first, second)
+        self.assertTrue(second.startswith(CURRENT), second)
+        self.assertEqual(self.store.objects(second, "naturalKey"), self.store.objects(first, "naturalKey"))
+        self.assertLessEqual(before, self.store.triples())
+        for older, newer in ((OLD, first), (first, second)):
+            self.assertEqual(self.store.objects(older, "supersededBy"), {newer})
+            self.assertEqual(self.store.objects(newer, "supersedes"), {older})
+        self.assertEqual(self.store.objects(second, "supersededBy"), set())
+        check_current(second, final_rule)
+
+        writes, triples = len(self.store.writes), self.store.triples()
+        self.assertEqual(self.write(final_rule, day=4), {"iri": second, "status": "unchanged"})
+        self.assertEqual(len(self.store.writes), writes)
+        self.assertEqual(self.store.triples(), triples)
+        check_current(second, final_rule)
 
     def test_same_content_keeps_the_legacy_record_and_writes_nothing(self):
         before = self.store.triples()
