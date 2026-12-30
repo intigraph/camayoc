@@ -25,7 +25,7 @@ class DarwinSmoke(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name).resolve()
         self.artifact = root / 'desktop bundle.mcpb'
-        self.bundle = root / 'extension with spaces'
+        self.bundle = root / launcher.BUNDLE_FOLDER
         directory = self.start_patch(launcher.tempfile, 'TemporaryDirectory')
         directory.return_value.__enter__.return_value = str(root)
         self.start_patch(launcher.sys, 'platform', 'darwin')

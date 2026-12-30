@@ -31,9 +31,13 @@ class SmokeTemporaryHome(unittest.TestCase):
             def verify_launch(command, **kwargs):
                 home = Path(kwargs['env']['HOME'])
                 self.assertTrue(home.is_dir())
+                self.assertEqual(home, physical / smoke_desktop_bundle.PROFILE_FOLDER)
+                for folder in (home.name, smoke_desktop_bundle.BUNDLE_FOLDER):
+                    self.assertIn(' ', folder)
+                    self.assertFalse(folder.isascii())
                 self.assertFalse(any(p.is_symlink() for p in (home, *home.parents)))
                 self.assertEqual(kwargs['cwd'], physical)
-                self.assertEqual(command, [str(physical / 'extension with spaces/server/cy')])
+                self.assertEqual(command, [str(physical / smoke_desktop_bundle.BUNDLE_FOLDER / 'server/cy')])
                 raise LaunchVerified
 
             with patch.object(smoke_desktop_bundle.tempfile, 'TemporaryDirectory') as directory, \
@@ -52,8 +56,8 @@ class SmokeTemporaryHome(unittest.TestCase):
             shutil.copytree(tests.parent / 'camayoc_cli', dist / 'camayoc_cli',
                             ignore=shutil.ignore_patterns('__pycache__'))
             launcher = dist / 'cy'
-            fixture = (tests / 'fixtures/desktop_launcher.py').read_text()
-            launcher.write_text(f'#!{sys.executable}\n' + fixture)
+            fixture = (tests / 'fixtures/desktop_launcher.py').read_text(encoding='utf-8')
+            launcher.write_text(f'#!{sys.executable}\n' + fixture, encoding='utf-8')
             launcher.chmod(0o755)
             server = root / 'quipu-server'
             server.write_text('#!/bin/sh\nexec sleep 120\n')
@@ -71,7 +75,7 @@ class SmokeTemporaryHome(unittest.TestCase):
                 directory.return_value.__enter__.return_value = str(root)
                 smoke_desktop_bundle.smoke(artifact)
 
-            state = root / 'home/Library/Application Support/Camayoc'
+            state = root / smoke_desktop_bundle.PROFILE_FOLDER / 'Library/Application Support/Camayoc'
             self.assertEqual(state.stat().st_mode & 0o777, 0o700)
             self.assertEqual((root / 'events').read_text().splitlines(),
                              ['first launch', 'record', 'recall', 'restart', 'recall'])
