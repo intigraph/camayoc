@@ -1,8 +1,8 @@
 # Camayoc Memory on Windows: install guide
 
 This page is for someone using Claude Desktop on Windows who wants Claude to
-remember decisions between conversations. You do not need Python, a terminal
-or any other software besides Claude Desktop.
+remember decisions between conversations. You will use Windows PowerShell,
+which comes with Windows, to check the download. You do not need Python.
 
 **Status:** the Windows extension is built and tested automatically on every
 release. Hands-on testing on a fresh Windows PC through Claude Desktop is not
@@ -18,35 +18,48 @@ do, please report what you saw (see the last section).
 
 ## Install
 
-1. Open the latest Camayoc release page:
-   <https://github.com/intigraph/camayoc/releases/latest>
-2. Under **Assets**, click the file whose name ends in `windows-x64.mcpb`, for
-   example `camayoc-0.1.13-windows-x64.mcpb`. Your browser saves it to your
-   Downloads folder. Do not pick a file containing `macos`.
-3. Open Claude Desktop. Open the Downloads folder and double-click the
-   `.mcpb` file. If Windows asks which app should open it, choose Claude.
-   You can also drag the file onto the Claude Desktop window, or use
-   **Settings → Extensions** and install it from there.
-4. Claude Desktop shows an install screen for **Camayoc Memory**. Click
+**If SmartScreen or your antivirus warns you at any point, stop.** Close
+the installer and leave any quarantined files in quarantine. Do not bypass
+the warning, restore files or disable protection. Ask your IT team or the
+[Camayoc maintainers](https://github.com/intigraph/camayoc/issues) to review
+the warning before you continue. Include the release tag, file name and
+warning text, with personal details removed.
+
+### Download and check the Windows file
+
+1. Open the [latest Camayoc release](https://github.com/intigraph/camayoc/releases/latest).
+   If you already have a download, find its version in
+   [all releases](https://github.com/intigraph/camayoc/releases).
+   For example, `camayoc-0.1.13-windows-x64.mcpb` goes with tag `v0.1.13`.
+2. Under **Assets** on that release, save the file ending in
+   `-windows-x64.mcpb` and the checksum receipt `desktop-windows-x64.sha256`
+   in the same folder. Leave the bundle unopened.
+3. Open the receipt in Notepad. It should contain a 64-character code
+   (the SHA-256 checksum) followed by the exact Windows bundle file name.
+4. In File Explorer, open the folder containing the download. Click the
+   address bar, type `powershell` and press Enter. Run this command,
+   replacing the example file name with yours:
+
+   ```powershell
+   (Get-FileHash -LiteralPath '.\camayoc-0.1.13-windows-x64.mcpb' -Algorithm SHA256).Hash
+   ```
+
+5. Compare all 64 characters with the code in Notepad. Uppercase and
+   lowercase letters count as the same.
+
+**Stop and ask IT or the maintainers for help** if the release or receipt
+is missing, the name or checksum differs, or you cannot complete the check.
+A match only confirms that the file agrees with the receipt. It does not
+authenticate the publisher, rule out malware or override a security warning.
+
+### Install the checked bundle
+
+1. If the check passed and there were no warnings, open Claude Desktop
+   and double-click the checked `.mcpb` file. If Windows asks which app
+   should open it, choose Claude. You can also drag the file onto the
+   Claude Desktop window, or use **Settings → Extensions**.
+2. Claude Desktop shows an install screen for **Camayoc Memory**. Click
    **Install**, then make sure the extension is switched on.
-
-### If Windows or your antivirus objects
-
-The extension is not yet signed with a Microsoft-recognized certificate, so
-Windows may be cautious about it.
-
-- **"Windows protected your PC"** (a blue SmartScreen window): click
-  **More info**, check that the file name is the Camayoc file you just
-  downloaded, then click **Run anyway**.
-- **Antivirus removed or quarantined a file** (for example Microsoft Defender
-  reports a threat in `cy.exe` or `quipu-server.exe`): the extension will fail
-  to start. Only restore the file if you downloaded it from the release page
-  above. In Defender: **Windows Security → Virus & threat protection →
-  Protection history**, choose the item, then **Actions → Restore**. Then turn
-  the extension off and on again in Claude Desktop.
-
-If you are unsure, stop and ask whoever sent you this guide. Do not turn
-off your antivirus.
 
 ## First use
 
