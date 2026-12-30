@@ -53,6 +53,7 @@ HEADER = """@prefix aegis: <http://aegis.gastown.local/ontology/> .
 SINCE = "2026-12-23T00:00:00Z"
 FRESH, STALE = "2026-12-23T06:00:00Z", "2026-12-20T06:00:00Z"
 REQUIRED = "2026-12-10T00:00:00Z"
+PATH = "/usr/local/bin:/opt/bin:/usr/bin:/bin"
 
 
 def record(member="tool", released="1.10.0", pin=None, roles=("workstation",), at=REQUIRED):
@@ -70,8 +71,10 @@ def roles(**hosts):
     return "".join(f'<{NS}host/{h}> aegis:stackRole "{r}" .\n' for h, r in hosts.items())
 
 
-def reports(host, *seen, member="tool"):
+def reports(host, *seen, member="tool", search=PATH):
     """Fluent observations as Quipu's native writer stores them.
+
+    A copy is on the searched PATH when its folder is one of the PATH's entries.
 
     Each report is (tx, as_of, [(version or None, path), ...]), and may end with
     the time Quipu received it: as_of when left out, no recordedOn when None.
@@ -84,11 +87,16 @@ def reports(host, *seen, member="tool"):
 """]
     for tx, as_of, copies, *received in seen:
         received = received[0] if received else as_of
-        state = f"{NS}state/{hashlib.sha256(repr((host, member, copies)).encode()).hexdigest()[:16]}"
-        out.append(f'<{state}> a aegis:InstallState ; rdfs:label "state" ; aegis:copiesFound {len(copies)} .\n')
+        state = f"{NS}state/{hashlib.sha256(repr((host, member, search, copies)).encode()).hexdigest()[:16]}"
+        out.append(f'<{state}> a aegis:InstallState ; rdfs:label "state" ; aegis:searchedPath "{search}" ; '
+                   f'aegis:copiesFound {len(copies)} .\n')
+        order = 0
         for n, (version, path) in enumerate(copies, 1):
+            on_path = path.rsplit("/", 1)[0] in search.split(":")
+            order += on_path
+            position = f"true ; aegis:pathOrder {order}" if on_path else "false"
             out.append(f'<{state}> aegis:installedCopy <{state}/{n}> .\n<{state}/{n}> a aegis:InstalledCopy ; '
-                       f'aegis:installedPath "{path}" ; aegis:pathOrder {n} .\n')
+                       f'aegis:installedPath "{path}" ; aegis:onSearchedPath {position} .\n')
             if version is not None:
                 out.append(f'<{state}/{n}> aegis:installedVersion "{version}" .\n')
         out.append(f"""<{pair}/seen/{tx}> a qp:FluentObservation ; qp:forFluent <{pair}/fluent> ; qp:originTx {tx} ;
@@ -101,6 +109,7 @@ def reports(host, *seen, member="tool"):
 
 
 BIN = "/usr/local/bin/tool"
+OFF = "/home/ci/.local/bin/tool"  # not in PATH
 FIXTURE = HEADER + requirements(record(pin="1.9.0", released="1.10.0")) + roles(
     current="workstation", behind="workstation", ahead="workstation", missing="workstation",
     twice="workstation", silent="workstation", stale="workstation", unread="workstation",
@@ -118,6 +127,18 @@ FIXTURE = HEADER + requirements(record(pin="1.9.0", released="1.10.0")) + roles(
         reports("history", (9, "2026-12-23T05:00:00Z", [("1.8.0", BIN)]),
                 (10, "2026-12-23T04:00:00Z", [("1.9.0", BIN)])),
     ])
+
+
+# The four results of one look, for one program on five hosts of one role.
+RESULTS = {"found": [("1.9.0", BIN)], "found-old": [("1.8.0", BIN)], "off": [("1.9.0", OFF)], "absent": []}
+RESULT_REASONS = {("found-old", "behind"): "gap", ("off", "off_path"): "gap", ("absent", "missing"): "gap",
+                  ("silent", "not_reported"): "unknown"}  # "found" is current: no row
+
+
+def results(as_of=FRESH):
+    hosts = roles(**dict.fromkeys([*RESULTS, "silent"], "workstation"))
+    return HEADER + requirements(record(pin="1.9.0")) + hosts + "".join(
+        reports(host, (n, as_of, copies)) for n, (host, copies) in enumerate(RESULTS.items(), 1))
 
 
 def rendered(since=SINCE):
@@ -273,6 +294,103 @@ class Gap(unittest.TestCase):
                     self.assertEqual((rows[0]["status"], rows[0]["installed"], rows[0]["since"]),
                                      ("unknown", "1.10.0", since))
 
+    def box(self, *reported, released="1.9.0", since=SINCE):
+        return self.run_query(HEADER + requirements(record(released=released)) + roles(box="workstation")
+                              + "".join(reported), since)
+
+    def test_the_four_results_side_by_side(self):
+        rows = self.run_query(results())
+        self.assertEqual(len(rows), 4)
+        rows = keyed(rows)
+        self.assertEqual({k: r["status"] for k, r in rows.items()}, RESULT_REASONS)
+        shown = {host: tuple(r.get(n) for n in ("installed", "path", "onPath", "searchedPath"))
+                 for (host, _), r in rows.items()}
+        self.assertEqual(shown, {
+            "found-old": ("1.8.0", BIN, "true", PATH), "off": ("1.9.0", OFF, "false", PATH),
+            "absent": (None, None, None, PATH), "silent": (None, None, None, None)})
+
+    def test_a_program_the_scheduled_job_could_not_find_for_19_days(self):
+        search = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+        copy, first = "/home/ci/.local/bin/tambo", "2026-12-04T06:00:00Z"
+        facts = HEADER + requirements(record("tambo", released="0.9.0", at="2026-12-01T00:00:00Z")) + roles(
+            box="workstation")
+        seen = [(1, first, [("0.9.0", copy)]), (2, FRESH, [("0.9.0", copy)])]
+        [row] = self.run_query(facts + reports("box", *seen, member="tambo", search=search))
+        self.assertEqual({n: row[n] for n in ("status", "reason", "installed", "path", "onPath", "searchedPath", "since")},
+                         {"status": "gap", "reason": "off_path", "installed": "0.9.0", "path": copy,
+                          "onPath": "false", "searchedPath": search, "since": first})
+        # Control: the same copy and version, with its folder on the job's PATH.
+        self.assertEqual(self.run_query(facts + reports(
+            "box", *seen, member="tambo", search="/home/ci/.local/bin:" + search)), [])
+
+    def test_a_copy_outside_the_path_changes_nothing_beside_one_on_it(self):
+        extra = "/opt/bin/tool"
+        cases = {  # copies, [(reason, path)]
+            "good copy runs, old one outside": ([("1.9.0", BIN), ("1.2.0", OFF)], []),
+            "outside copy listed first": ([("1.2.0", OFF), ("1.9.0", BIN)], []),
+            "old copy runs, good one outside": ([("1.9.0", OFF), ("1.8.0", BIN)], [("behind", BIN)]),
+            "unread copy runs, good one outside": ([("1.9.0", OFF), (None, BIN)], [("version_unknown", BIN)]),
+            "a true duplicate, and one outside": (
+                [("1.9.0", BIN), ("1.2.0", extra), ("1.3.0", OFF)], [("duplicate", extra)]),
+        }
+        for name, (copies, expected) in cases.items():
+            with self.subTest(name):
+                self.assertEqual([(r["reason"], r["path"]) for r in self.box(reports("box", (1, FRESH, copies)))],
+                                 expected)
+                stale = self.box(reports("box", (1, STALE, copies)))
+                self.assertEqual([(r["reason"], r["path"], r["onPath"]) for r in stale], [("not_reported", BIN, "true")])
+
+    def test_off_path_needs_no_version_and_shows_every_copy(self):
+        other = "/home/ci/bin/tool"
+        rows = self.box(reports("box", (1, FRESH, [(None, OFF), ("main-a9fbca5", other)])))
+        self.assertEqual([(r["status"], r["reason"], r["path"], r.get("installed")) for r in rows],
+                         [("gap", "off_path", OFF, None), ("gap", "off_path", other, "main-a9fbca5")])
+
+    def test_the_searched_path_is_kept_exactly_and_its_order_counts(self):
+        # An empty entry, a repeat, a literal ~ and a space all stay as they were.
+        odd = "/usr/bin::~/bin:/opt/my tools/bin:/usr/bin"
+        [row] = self.box(reports("box", (1, FRESH, []), search=odd))
+        self.assertEqual((row["reason"], row["searchedPath"]), ("missing", odd))
+        one, two = "/usr/bin:/bin", "/bin:/usr/bin"
+        later = "2026-12-23T07:00:00Z"
+        first, second = (reports("box", (n, at, [("1.9.0", OFF)]), search=s)
+                         for n, at, s in ((1, FRESH, one), (2, later, two)))
+        # The other order is another state, with its own beginning.
+        self.assertEqual([(r["searchedPath"], r["since"]) for r in self.box(first)], [(one, FRESH)])
+        self.assertEqual([(r["searchedPath"], r["since"]) for r in self.box(first, second)], [(two, later)])
+
+    def test_each_result_goes_stale_after_the_interval_and_keeps_its_last_state(self):
+        now = datetime(2026, 12, 23, 7, tzinfo=timezone.utc)
+        since = f"{now - timedelta(hours=1):%Y-%m-%dT%H:%M:%SZ}"
+        for name, age, fresh in (("just before", 3599, True), ("at", 3600, True), ("just after", 3601, False)):
+            with self.subTest(name):
+                as_of = f"{now - timedelta(seconds=age):%Y-%m-%dT%H:%M:%SZ}"
+                rows = keyed(self.run_query(results(as_of), since))
+                if fresh:
+                    self.assertEqual({k: r["status"] for k, r in rows.items()}, RESULT_REASONS)
+                    continue
+                self.assertEqual({k: r["status"] for k, r in rows.items()},
+                                 {(host, "not_reported"): "unknown" for host in [*RESULTS, "silent"]})
+                last = {host: tuple(r.get(n) for n in ("installed", "path", "onPath", "searchedPath", "reportedAt"))
+                        for (host, _), r in rows.items()}
+                self.assertEqual(last, {
+                    "found": ("1.9.0", BIN, "true", PATH, as_of), "found-old": ("1.8.0", BIN, "true", PATH, as_of),
+                    "off": ("1.9.0", OFF, "false", PATH, as_of), "absent": (None, None, None, PATH, as_of),
+                    "silent": (None,) * 5})
+
+    def test_a_fresh_report_after_a_stale_one_decides_again(self):
+        for name, copies in RESULTS.items():
+            with self.subTest(name):
+                stale = (1, STALE, copies)
+                self.assertEqual([r["reason"] for r in self.box(reports("box", stale))], ["not_reported"])
+                expected = {"found": [], "found-old": ["behind"], "off": ["off_path"], "absent": ["missing"]}[name]
+                rows = self.box(reports("box", stale, (2, FRESH, copies)))
+                self.assertEqual([r["reason"] for r in rows], expected)
+                # The state held all along, so its age does not restart.
+                self.assertEqual([r["since"] for r in rows], [STALE for _ in expected])
+                # And a repaired host is current again.
+                self.assertEqual(self.box(reports("box", stale, (2, FRESH, [("1.9.0", BIN)]))), [])
+
     def test_a_malformed_interval_never_reads_as_current(self):
         facts = HEADER + requirements(record()) + roles(box="workstation") + reports(
             "box", (1, FRESH, [("1.10.0", BIN)]))
@@ -328,7 +446,7 @@ class NativeFluent(unittest.TestCase):
         except urllib.error.HTTPError as error:
             raise AssertionError(f"{route}: HTTP {error.code} {error.read().decode()[:600]}") from None
 
-    def load(self, *versions):
+    def load(self, *versions, extra=""):
         self.post("/graph/create", {"graph": INVENTORY})
         for name, path in (("quipu-fluents-v1", ROOT / "tests/fixtures/quipu-fluents-v1.ttl"),
                            ("camayoc-stack-inventory", SHAPES)):
@@ -340,10 +458,10 @@ class NativeFluent(unittest.TestCase):
 <{pair}> a aegis:StackInstallation ; rdfs:label "tool on box" ;
     aegis:installHost <{NS}host/box> ; aegis:installMember <{NS}member/tool> .
 """ + "".join(f"""<{NS}state/{v}> a aegis:InstallState ; rdfs:label "tool {v}" ; aegis:copiesFound 1 ;
-    aegis:installedCopy <{NS}state/{v}/1> .
+    aegis:searchedPath "{PATH}" ; aegis:installedCopy <{NS}state/{v}/1> .
 <{NS}state/{v}/1> a aegis:InstalledCopy ; aegis:installedVersion "{v}" ;
-    aegis:installedPath "{BIN}" ; aegis:pathOrder 1 .
-""" for v in versions)
+    aegis:installedPath "{BIN}" ; aegis:onSearchedPath true ; aegis:pathOrder 1 .
+""" for v in versions) + extra
         self.post("/knot", {"turtle": facts, "graph": INVENTORY, "actor": "test", "source": "test"})
         self.post("/queries", json.loads(QUERY.read_text()))
 
@@ -368,6 +486,28 @@ class NativeFluent(unittest.TestCase):
         self.assertEqual(self.gap(), [("behind", "1.8.0", self.WRITER)])
         self.report(2, "1.9.0")
         self.assertEqual(self.gap(), [])
+
+    def test_a_copy_outside_the_searched_path_is_accepted_and_shown(self):
+        copy = f"<{NS}state/off/1> a aegis:InstalledCopy ; aegis:installedVersion \"1.9.0\" ; aegis:installedPath \"{OFF}\""
+        state = f"""<{NS}state/off> a aegis:InstallState ; rdfs:label "tool off PATH" ; aegis:copiesFound 1 ;
+    aegis:searchedPath "{PATH}" ; aegis:installedCopy <{NS}state/off/1> .
+"""
+        self.load(extra=f"{state}{copy} ; aegis:onSearchedPath false .\n")
+        self.report(1, "off")
+        [row] = self.rows()
+        self.assertEqual([row[n] for n in ("status", "reason", "installed", "path", "searchedPath")],
+                         ["gap", "off_path", "1.9.0", OFF, PATH])
+        self.assertIn(row["onPath"], (False, "false"))
+        # Quipu's own shapes gate refuses what the declaration forbids.
+        good = (state + copy).replace("state/off", "state/bad")
+        broken = {"no word on the PATH": " .", "outside, with a position": " ; aegis:onSearchedPath false ; aegis:pathOrder 1 .",
+                  "on it, without a position": " ; aegis:onSearchedPath true .",
+                  "no searched PATH": " ; aegis:onSearchedPath false ."}
+        for name, end in broken.items():
+            facts = good.replace(f'aegis:searchedPath "{PATH}" ; ', "") if name == "no searched PATH" else good
+            with self.subTest(name), self.assertRaisesRegex(AssertionError, "conforms|HTTP 4"):
+                answer = self.post("/knot", {"turtle": HEADER + facts + end, "graph": INVENTORY, "actor": "test", "source": "test"})
+                self.assertIsNot(answer.get("conforms"), False, f"conforms: {answer}")
 
     def test_a_gap_reported_with_a_fast_clock_starts_at_its_first_receipt(self):
         self.load("1.8.0")
@@ -417,11 +557,14 @@ class Shapes(unittest.TestCase):
 
     def test_fixture_conforms(self):
         self.assertTrue(self.conforms(FIXTURE))
+        self.assertTrue(self.conforms(results()))
 
     def test_each_break_is_refused(self):
         required = HEADER + requirements(record(pin="1.9.0"))
         reported = HEADER + requirements(record()) + reports("box", (1, FRESH, [("1.9.0", BIN)]))
         empty = HEADER + requirements(record()) + reports("box", (1, FRESH, []))
+        outside = HEADER + requirements(record()) + reports("box", (1, FRESH, [("1.9.0", OFF)]))
+        searched = f'aegis:searchedPath "{PATH}" ; '
         cases = {
             "tag instead of version": (required, 'releasedVersion "1.10.0"', 'releasedVersion "v1.10.0"'),
             "loose pin": (required, 'reviewedPin "1.9.0"', 'reviewedPin "latest"'),
@@ -433,6 +576,18 @@ class Shapes(unittest.TestCase):
             "copies found but none listed": (empty, "copiesFound 0", "copiesFound 2"),
             "copy listed but none found": (reported, "copiesFound 1", "copiesFound 0"),
             "no count": (empty, "; aegis:copiesFound 0", ""),
+            "copy found, PATH not said": (reported, searched, ""),
+            "nothing found, PATH not said": (empty, searched, ""),
+            "empty PATH": (empty, searched, 'aegis:searchedPath "" ; '),
+            "two orders in one state": (empty, searched, searched + 'aegis:searchedPath "/bin:/usr/bin" ; '),
+            "PATH as a list of IRIs": (empty, searched, "aegis:searchedPath <file:///usr/bin> ; "),
+            "on the PATH without a position": (reported, "true ; aegis:pathOrder 1", "true"),
+            "on the PATH at position zero": (reported, "pathOrder 1", "pathOrder 0"),
+            "outside the PATH with a position": (outside, "aegis:onSearchedPath false", "aegis:onSearchedPath false ; aegis:pathOrder 1"),
+            "position, but PATH not said": (reported, "aegis:onSearchedPath true ; ", ""),
+            "neither on nor outside": (outside, "; aegis:onSearchedPath false", ""),
+            "both on and outside": (reported, "onSearchedPath true", "onSearchedPath true, false"),
+            "on the PATH as text": (outside, "onSearchedPath false", 'onSearchedPath "no"'),
             "pair without a member": (reported, f"aegis:installMember <{NS}member/tool> .", "aegis:x 1 ."),
             "pair without a host": (reported, f"aegis:installHost <{NS}host/box> ;", ""),
         }
