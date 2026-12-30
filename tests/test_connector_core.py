@@ -249,6 +249,34 @@ class ReadScopeA8(ConnectorCase):
             self.assertIn("outside this connector's read scope", result["content"][0]["text"])
         self.assertEqual([], Quipu.calls)
 
+    def test_catalog_annotations_are_stable_across_a_refused_graph_read(self):
+        def catalog():
+            status, _, body = self.post({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+            self.assertEqual(200, status)
+            tools = body["result"]["tools"]
+            normalized = {tool["name"]: tool["annotations"] for tool in tools}
+            self.assertEqual(len(tools), len(normalized), "duplicate tool name")
+            return normalized
+
+        refused = "https://example.test/graph/out-of-scope"
+        before = catalog()
+        for name, args in (("quipu_search", {"query": "x"}), ("quipu_ask", {"name": "list"})):
+            with self.subTest(tool=name):
+                Quipu.calls.clear()
+                self.assertTrue(before[name]["readOnlyHint"])
+                result = self.call(name, {**args, "graph": refused})
+                self.assertTrue(result["isError"])
+                self.assertIn("outside this connector's read scope", result["content"][0]["text"])
+                self.assertEqual(before, catalog())
+                self.assertEqual([], Quipu.calls)
+
+                # Control: the same read reaches the backend when its graph is allowed.
+                self.assertFalse(self.call(name, {**args, "graph": ALLOWED[1]})["isError"])
+                [(_, body)] = Quipu.calls
+                self.assertIn(ALLOWED[1], json.dumps(body))
+                self.assertNotIn(refused, json.dumps(body))
+                self.assertEqual(before, catalog())
+
     def test_ask_always_carries_an_allowlisted_graph(self):
         self.call("quipu_ask", {"name": "entity_facts", "params": {"iri": "urn:x"}})
         self.call("quipu_ask", {"name": "entity_facts", "graph": ALLOWED[1]})
