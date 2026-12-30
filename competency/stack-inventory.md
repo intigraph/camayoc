@@ -3,9 +3,10 @@
 1. Which release and reviewed pin does each stack member have, and which host
    roles need it?
 2. What did each host last report for a member: which copies, at which versions
-   and paths, when, and by which reporter?
+   and paths, along exactly which PATH, when, and by which reporter?
 3. Where does an installed member differ from what its host needs, why (behind,
-   ahead, missing or duplicate), and since when?
+   ahead, missing, installed but not on the job's PATH, or duplicate), and since
+   when?
 4. Which host and member pairs are UNKNOWN because no report arrived inside the
    interval or the version cannot be compared?
 
