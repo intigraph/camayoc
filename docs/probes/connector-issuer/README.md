@@ -136,8 +136,7 @@ the probe was asked to cover, and 7 is the subject format.
 | 7 `CONNECTOR_SUBJECTS` holds `userid:<number>` | - | - | 403 | 0 | connector: this account is not an operator of this connector |
 
 Every 401 and 403 from our connector carried `WWW-Authenticate` with the
-`resource_metadata` address,
-so an app can find the issuer again and refresh.
+`resource_metadata` address, so an app can find the issuer again and refresh.
 
 ### Client secret at `/token`
 
