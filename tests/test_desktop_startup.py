@@ -141,7 +141,7 @@ class DesktopGuard(unittest.TestCase):
 @unittest.skipIf(os.name == 'nt', 'signals and process listings are POSIX')
 @requires_quipu_server
 class RealStore(unittest.TestCase):
-    """`desktop.main` against a real server and a scratch HOME, ended with SIGKILL."""
+    """`desktop.main` against a real server and synthetic homes."""
 
     # Only the bundle location is replaced: the server must sit beside the frozen `cy`.
     LAUNCH = ('import sys, types; from camayoc_cli import desktop; '
@@ -165,10 +165,11 @@ class RealStore(unittest.TestCase):
     def servers(self):
         return find('quipu-server', str(self.state / 'store.db'))
 
-    def open(self):
+    def open(self, home=None):
+        home = home or self.home
         proc = subprocess.Popen([sys.executable, '-c', self.LAUNCH, str(self.bundle / 'cy')], text=True,
-                                env={'PATH': os.environ['PATH'], 'HOME': str(self.home), 'PYTHONPATH': str(ROOT)},
-                                cwd=self.home, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                                env={'PATH': os.environ['PATH'], 'HOME': str(home), 'PYTHONPATH': str(ROOT)},
+                                cwd=home, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         for pipe in (proc.stdin, proc.stdout, proc.stderr):
             self.addCleanup(pipe.close)
         self.addCleanup(proc.wait)
@@ -193,6 +194,27 @@ class RealStore(unittest.TestCase):
 
     def recalls(self, proc):
         self.assertIn('Keep notes here.', self.call(proc, 'recall_decision', topic='notes'))
+
+    def test_two_profiles_recall_only_their_own_decision_after_restart(self):
+        profiles = [(self.home / 'alpha', 'Choose apricots.'), (self.home / 'beta', 'Choose blueberries.')]
+        for home, choice in profiles:
+            home.mkdir()
+            client = self.open(home)
+            self.call(client, 'record_decision', by='owner', about='owner', topic='notes',
+                      door='two-way', chose=choice)
+            client.stdin.close()
+            self.assertEqual(0, client.wait(timeout=15))
+
+        for home, choice in profiles:
+            with self.subTest(profile=home.name):
+                client = self.open(home)
+                recalled = self.call(client, 'recall_decision', topic='notes')
+                client.stdin.close()
+                self.assertEqual(0, client.wait(timeout=15))
+                self.assertIn(choice, recalled)
+                for other, foreign_choice in profiles:
+                    if other != home:
+                        self.assertNotIn(foreign_choice, recalled)
 
     def test_a_killed_client_ends_the_server(self):
         client = self.open()

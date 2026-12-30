@@ -1,13 +1,33 @@
 """Offline rehearsal for a private ChatGPT plugin. No captured client traffic."""
+import http.client
 import json
+import os
+import select
 import urllib.error
 import urllib.request
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from pyoxigraph import NamedNode, RdfFormat, Store
 
 import test_connector_core as core
 from camayoc_cli import memory, planes, quipu
+
+
+def store_client(store):
+    """A Quipu client whose reads and writes run against an in-memory store."""
+    def query(sparql, **kwargs):
+        rows = store.query(sparql)
+        return [{v.value: row[v].value for v in rows.variables if row[v] is not None}
+                for row in rows]
+
+    def knot(turtle, graph, actor, source):
+        store.load(turtle, RdfFormat.TURTLE, to_graph=NamedNode(graph))
+
+    client = Mock(spec=quipu.Client)
+    client.query.side_effect = query
+    client.knot.side_effect = knot
+    client.ask.side_effect = quipu.QuipuError("unknown stored query")
+    return client
 
 
 class ChatGPTConnector(core.ConnectorCase):
@@ -38,10 +58,11 @@ class ChatGPTConnector(core.ConnectorCase):
             self.assertEqual("object", tools[name]["inputSchema"]["type"])
         self.assertNotIn("person", tools["record_preference"]["inputSchema"]["required"])
 
-    def test_expiry_and_operator_change_after_initialize(self):
+    def test_expiry_reauthorization_and_operator_change_after_initialize(self):
         self.config.subjects.update({"op-1": "Alpha", "op-2": "Beta"})
         tokens = {
             "alpha": {**core.TOKENS["good"], "exp": 100},
+            "alpha-fresh": {**core.TOKENS["good"], "exp": 200},
             "beta": {**core.TOKENS["good"], "sub": "op-2", "exp": 200},
         }
         now = 99
@@ -90,21 +111,113 @@ class ChatGPTConnector(core.ConnectorCase):
 
             now = 100
             assert_expired(3)
-            now = 101
-            status, _, reply = write(4, "beta", "impersonated", person="Alpha")
-            self.assertEqual((200, 4, True), (status, reply["id"], reply["result"]["isError"]))
-            self.assertIn("person must be the signed-in operator (Beta)",
-                          reply["result"]["content"][0]["text"])
             record.assert_called_once()
+            now = 101
+            status, _, reply = write(4, "alpha-fresh", "renewed")
+            self.assertEqual((200, 4, False), (status, reply["id"], reply["result"]["isError"]))
+            assert_expired(5)
 
-            status, _, reply = write(5, "beta", "explicit")
-            self.assertEqual((200, 5, False), (status, reply["id"], reply["result"]["isError"]))
-            assert_expired(6)
+            for request_id, token, operator, other in (
+                (6, "alpha-fresh", "Alpha", "Beta"),
+                (7, "beta", "Beta", "Alpha"),
+            ):
+                status, _, reply = write(request_id, token, "impersonated", person=other)
+                self.assertEqual((200, request_id, True), (status, reply["id"], reply["result"]["isError"]))
+                self.assertIn(f"person must be the signed-in operator ({operator})",
+                              reply["result"]["content"][0]["text"])
+            self.assertEqual(2, record.call_count)
+
+            status, _, reply = write(8, "beta", "explicit")
+            self.assertEqual((200, 8, False), (status, reply["id"], reply["result"]["isError"]))
+            assert_expired(9)
             self.assertEqual(
-                [("preference", "Alpha", "original"), ("preference", "Beta", "explicit")],
+                [("preference", "Alpha", "original"), ("preference", "Alpha", "renewed"),
+                 ("preference", "Beta", "explicit")],
                 [(entity, values["person"], values["prefers"])
                  for (entity, values), _ in record.call_args_list],
             )
+
+    def test_expired_decision_retry_and_lost_reply_replay_store_one_proposal(self):
+        """The stored content prevents the duplicate. The JSON-RPC id does not."""
+        topic, about = "https://example.test/topic/press-run", "https://example.test/system-press"
+        seed = "https://example.test/item/demo-1"
+        store = Store()
+        store.load(f'<{memory.to_iri("Operator")}> a <{memory.ns()}Person> . '
+                   f'<{topic}> a <{memory.ns()}MemoryTopic> . <{about}> a <urn:example:System> .',
+                   RdfFormat.TURTLE, to_graph=NamedNode(quipu.ROOT_GRAPH))
+        client = store_client(store)
+        # The card desk is a stand-in. The handoff suite covers its own duplicate checks.
+        desk = Mock()
+        desk.item.return_value = (seed, 7)
+        desk.hand_over.return_value = {"status": "proposed", "signed": False, "card": "urn:example:card"}
+        tokens = {"old": {**core.TOKENS["good"], "exp": 100}, "fresh": {**core.TOKENS["good"], "exp": 200}}
+        now = 99
+        self.server.connector.introspector.clock = lambda: now
+
+        def message(chose="Ship the paper edition"):
+            return {"jsonrpc": "2.0", "id": 41, "method": "tools/call", "params": {
+                "name": "record_decision", "arguments": {
+                    "chose": chose, "about": about, "topic": topic, "door": "two-way",
+                    "rationale": "Readers asked for it", "decidedIn": "demo-1"}}}
+
+        def at(second):  # a new version stamp, so an equal IRI cannot come from an equal clock
+            return patch.dict(os.environ, {"CAMAYOC_NOW": f"2026-01-01T00:00:{second:02}Z"})
+
+        def proposals():
+            return {row["d"].value for row in store.query(
+                f'SELECT ?d WHERE {{ GRAPH ?g {{ ?d a <{memory.ns()}Decision> }} }}')}
+
+        def current():
+            return {row["d"].value for row in store.query(
+                f'SELECT ?d WHERE {{ GRAPH ?g {{ ?d a <{memory.ns()}Decision> '
+                f'FILTER NOT EXISTS {{ ?d <{memory.ns()}supersededBy> ?newer }} }} }}')}
+
+        with patch.dict(core.TOKENS, tokens), patch.object(quipu, "Client", return_value=client), \
+                patch.object(self.server.connector, "desk", desk):
+            self.assertEqual(200, self.post({"jsonrpc": "2.0", "id": 1, "method": "ping"}, token="old")[0])
+            now = 100
+            status, headers, _ = self.post(message(), token="old")
+            self.assertEqual(401, status)
+            self.assertIn('error="invalid_token"', headers["WWW-Authenticate"])
+            self.assertEqual([], client.mock_calls + desk.mock_calls)
+
+            # The retry is answered, but the client never reads the answer.
+            lost = http.client.HTTPConnection(*self.server.server_address[:2], timeout=10)
+            self.addCleanup(lost.close)
+            with at(1):
+                lost.request("POST", "/mcp", json.dumps(message()), {
+                    "Content-Type": "application/json", "Authorization": "Bearer fresh"})
+                self.assertTrue(select.select([lost.sock], [], [], 10)[0], "no answer to the retry")
+            client.knot.assert_called_once()
+            iri, = proposals()
+
+            with at(2):
+                status, _, reply = self.post(message(), token="fresh")
+            self.assertEqual((200, 41), (status, reply["id"]))
+            self.assertEqual({
+                "content": [{"type": "text", "text": "Proposed and unsigned. Its card is on the Brief; it is a "
+                                                     f"ruling only after the operator approves it there. {iri}"}],
+                "isError": False,
+                "structuredContent": {"iri": iri, **desk.hand_over.return_value},
+            }, reply["result"])
+            client.knot.assert_called_once()
+            self.assertEqual({iri}, proposals())
+            # Both attempts ask for the card of the same proposal at the same item revision.
+            self.assertEqual([call(iri, seed, 7)] * 2, desk.hand_over.mock_calls)
+
+            # The same id with other content is a new write that replaces the first proposal.
+            with at(3):
+                _, _, reply = self.post(message("Ship the web edition"), token="fresh")
+            changed = reply["result"]["structuredContent"]["iri"]
+            self.assertNotEqual(iri, changed)
+            self.assertEqual(({iri, changed}, {changed}), (proposals(), current()))
+
+            # So a replay that arrives after that change is written again as the newest proposal.
+            with at(4):
+                _, _, reply = self.post(message(), token="fresh")
+            late = reply["result"]["structuredContent"]["iri"]
+            self.assertEqual(3, len({iri, changed, late}))
+            self.assertEqual(({iri, changed, late}, {late}), (proposals(), current()))
 
     def test_operator_write_and_recall(self):
         # Run the connector's generated Turtle and fallback recall query in memory.
@@ -124,18 +237,7 @@ class ChatGPTConnector(core.ConnectorCase):
                 a:prefers "Use short subjects" .
         """, RdfFormat.TURTLE, to_graph=NamedNode(planes.plane_for("declared")))
 
-        def query(sparql, **kwargs):
-            rows = store.query(sparql)
-            return [{v.value: row[v].value for v in rows.variables if row[v] is not None}
-                    for row in rows]
-
-        def knot(turtle, graph, actor, source):
-            store.load(turtle, RdfFormat.TURTLE, to_graph=NamedNode(graph))
-
-        client = Mock(spec=quipu.Client)
-        client.query.side_effect = query
-        client.knot.side_effect = knot
-        client.ask.side_effect = quipu.QuipuError("unknown stored query")
+        client = store_client(store)
         args = {"topic": topic, "context": "chat", "prefers": "Use indigo headings"}
         with patch.object(quipu, "Client", return_value=client):
             known = self.call("recall_preference", {"person": "Operator", "context": "email"})

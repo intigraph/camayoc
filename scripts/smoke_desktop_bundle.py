@@ -91,7 +91,10 @@ def smoke(artifact):
                     proc.kill()
                     proc.wait()
                 reader.join(timeout=5)
+                proc.stdin.close()
+                proc.stdout.close()
                 diagnostics = proc.stderr.read().decode()
+                proc.stderr.close()
                 if diagnostics:
                     print(diagnostics, file=sys.stderr)
         print('Manifest proof passed: first-use store, new topic, record/recall, memory-only, restart.')
