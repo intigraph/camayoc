@@ -141,7 +141,7 @@ class Listener(unittest.TestCase):
         self.rejected_by_tls(self.client("expired"))
 
     def test_wrong_server_name(self):
-        self.start()
+        self.start("wrong")
         with patch("http.client.HTTPSConnection.request") as request, self.assertRaises(contract.NotSent):
             self.client().post(BODY)
         request.assert_not_called()
