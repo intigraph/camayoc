@@ -216,6 +216,38 @@ class RealStore(unittest.TestCase):
                     if other != home:
                         self.assertNotIn(foreign_choice, recalled)
 
+    def test_server_crash_leaves_the_other_profile_running(self):
+        def close(client):
+            client.stdin.close()
+            self.assertEqual(0, client.wait(timeout=15))
+
+        def session(home):
+            client = self.open(home)
+            self.addCleanup(close, client)
+            return client
+
+        def check(client, own, foreign):
+            recalled = self.call(client, 'recall_decision', topic='notes')
+            self.assertIn(own, recalled)
+            self.assertNotIn(foreign, recalled)
+
+        other = self.home / 'beta'
+        other.mkdir()
+        alpha = session(self.home)
+        beta = session(other)
+        first, second = 'Choose apricots.', 'Choose blueberries.'
+        for client, choice in ((alpha, first), (beta, second)):
+            self.call(client, 'record_decision', by='owner', about='owner', topic='notes',
+                      door='two-way', chose=choice)
+
+        [server] = self.servers()
+        os.kill(server, signal.SIGKILL)
+        self.assertTrue(gone(server))
+        check(beta, second, first)
+        close(alpha)
+        check(session(self.home), first, second)
+        check(beta, second, first)
+
     def test_a_killed_client_ends_the_server(self):
         client = self.open()
         server = self.record(client)
