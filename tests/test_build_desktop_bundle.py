@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
+from camayoc_cli import desktop, mcp
 from scripts import build_desktop_bundle as build
 
 
@@ -76,37 +77,33 @@ class BundleManifest(unittest.TestCase):
                                           for path in base.rglob('*'))
                                    for base in (installed, control)))
 
-    def test_native_layouts(self):
+    def test_packaged_memory_tools_and_native_layouts(self):
+        version = json.loads((build.ROOT / '.claude-plugin/plugin.json').read_bytes())['version']
+        response = desktop.handle({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'})
+        expected = [{'name': tool['name'], 'description': tool['description']}
+                    for tool in response['result']['tools']]
+        # Discovery and packaging share a catalog. Dispatch independently defines
+        # which memory tools should appear exactly once.
+        self.assertCountEqual([tool['name'] for tool in expected], mcp._routes().keys())
+
         for platform, executable, server, label in (
                 ('darwin', 'cy', 'quipu-server', 'macos'),
                 ('win32', 'cy.exe', 'quipu-server.exe', 'windows')):
             with self.subTest(platform=platform), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                cy = root / 'cy'
-                cy.mkdir()
-                (cy / executable).write_bytes(b'native')
-                native = root / 'native'
-                native.mkdir()
-                (native / server).write_bytes(b'store')
-                (native / 'LICENSE').write_text('license')
-                output = root / 'output'
-                with patch.object(sys, 'argv', ['build', '--cy-dir', str(cy), '--quipu-server',
-                        str(native / server), '--arch', 'x64', '--platform', platform,
-                        '--output', str(output), '--quipu-version', 'test-release',
-                        '--quipu-sha256', hashlib.sha256(b'store').hexdigest()]), patch.object(build.subprocess, 'run') as run:
-                    build.main()
-                stage = output / f'desktop-{platform}-x64'
-                manifest = json.loads((stage / 'manifest.json').read_text())
+                artifact, installed = self.install(Path(tmp), platform, executable, server)
+                manifest = json.loads((installed / 'manifest.json').read_bytes())
+                self.assertCountEqual(manifest['tools'], expected)
+                self.assertEqual(manifest['version'], version)
+                self.assertEqual(artifact, f'camayoc-{version}-{label}-x64.mcpb')
                 self.assertEqual(manifest['compatibility']['platforms'], [platform])
                 self.assertEqual(manifest['server']['entry_point'], 'server/' + executable)
-                self.assertEqual(manifest['server']['mcp_config']['command'],
-                                 '${__dirname}/server/' + executable)
-                self.assertEqual((stage / 'server' / server).read_bytes(), b'store')
-                source = json.loads((stage / 'quipu-source.json').read_text())
+                config = manifest['server']['mcp_config']
+                self.assertEqual(config['command'], '${__dirname}/server/' + executable)
+                self.assertEqual(config['args'], ['desktop-mcp'])
+                self.assertEqual((installed / 'server' / server).read_bytes(), b'store')
+                source = json.loads((installed / 'quipu-source.json').read_bytes())
                 self.assertEqual(source['version'], 'test-release')
                 self.assertEqual(source['sha256'], hashlib.sha256(b'store').hexdigest())
-                artifact = Path(run.call_args.args[0][-1])
-                self.assertEqual(artifact.name, f'camayoc-{manifest["version"]}-{label}-x64.mcpb')
 
     def test_signed_macos_preserves_framework_links(self):
         with tempfile.TemporaryDirectory() as tmp:
