@@ -38,10 +38,11 @@ class ChatGPTConnector(core.ConnectorCase):
             self.assertEqual("object", tools[name]["inputSchema"]["type"])
         self.assertNotIn("person", tools["record_preference"]["inputSchema"]["required"])
 
-    def test_expiry_and_operator_change_after_initialize(self):
+    def test_expiry_reauthorization_and_operator_change_after_initialize(self):
         self.config.subjects.update({"op-1": "Alpha", "op-2": "Beta"})
         tokens = {
             "alpha": {**core.TOKENS["good"], "exp": 100},
+            "alpha-fresh": {**core.TOKENS["good"], "exp": 200},
             "beta": {**core.TOKENS["good"], "sub": "op-2", "exp": 200},
         }
         now = 99
@@ -90,18 +91,28 @@ class ChatGPTConnector(core.ConnectorCase):
 
             now = 100
             assert_expired(3)
-            now = 101
-            status, _, reply = write(4, "beta", "impersonated", person="Alpha")
-            self.assertEqual((200, 4, True), (status, reply["id"], reply["result"]["isError"]))
-            self.assertIn("person must be the signed-in operator (Beta)",
-                          reply["result"]["content"][0]["text"])
             record.assert_called_once()
+            now = 101
+            status, _, reply = write(4, "alpha-fresh", "renewed")
+            self.assertEqual((200, 4, False), (status, reply["id"], reply["result"]["isError"]))
+            assert_expired(5)
 
-            status, _, reply = write(5, "beta", "explicit")
-            self.assertEqual((200, 5, False), (status, reply["id"], reply["result"]["isError"]))
-            assert_expired(6)
+            for request_id, token, operator, other in (
+                (6, "alpha-fresh", "Alpha", "Beta"),
+                (7, "beta", "Beta", "Alpha"),
+            ):
+                status, _, reply = write(request_id, token, "impersonated", person=other)
+                self.assertEqual((200, request_id, True), (status, reply["id"], reply["result"]["isError"]))
+                self.assertIn(f"person must be the signed-in operator ({operator})",
+                              reply["result"]["content"][0]["text"])
+            self.assertEqual(2, record.call_count)
+
+            status, _, reply = write(8, "beta", "explicit")
+            self.assertEqual((200, 8, False), (status, reply["id"], reply["result"]["isError"]))
+            assert_expired(9)
             self.assertEqual(
-                [("preference", "Alpha", "original"), ("preference", "Beta", "explicit")],
+                [("preference", "Alpha", "original"), ("preference", "Alpha", "renewed"),
+                 ("preference", "Beta", "explicit")],
                 [(entity, values["person"], values["prefers"])
                  for (entity, values), _ in record.call_args_list],
             )
