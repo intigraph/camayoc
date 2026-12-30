@@ -133,8 +133,9 @@ sent again. Version 1 has no renewal.
 ```
 
 The curator's half is `connector/curator/decision_proposals.py`. It checks a
-handoff against the store and answers it. It has no listener, credential or
-publisher: the curator's own service supplies them. Nothing here switches the
+handoff against the store and answers it. The optional private mTLS
+listener in `connector/curator/listener.py` requires a settings file, credentials
+and the curator's own desk and conditional publisher. Nothing here switches the
 handoff on or deploys either side.
 
 ### Declaring an approved decision
@@ -204,8 +205,8 @@ receipt from Quipu's attest routes is the only proof of approval here.
 
 ## Not in this slice
 
-- A curator service that listens for the handoff, its certificates, and switching
-  the handoff on. Until then `record_decision` stays unavailable.
+- Deploying the listener with private certificates, a desk and a conditional
+  publisher, and switching the handoff on. Until then `record_decision` stays unavailable.
 - Renewing a card that was put off or has expired.
 - Withdrawing a card. When a newer proposal replaces an unsigned one, both cards
   stay up until they expire. `decision_status` says which one was replaced.
