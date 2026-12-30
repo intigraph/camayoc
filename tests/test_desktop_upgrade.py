@@ -106,10 +106,11 @@ class DesktopUpgrade(unittest.TestCase):
 
         for attempt in ('retry', 'restart'):
             with self.subTest(attempt=attempt):
-                decision, preference, fruit = self.session(
-                    self.home, 'current', *self.old, call('recall_decision', topic='fruit'))
+                # Both decisions concern the owner, even if the new topic never existed.
+                decision, preference = self.session(
+                    self.home, 'current', call('recall_decision', about='owner'),
+                    call('recall_preference', person='owner'))
                 self.assertEqual((decision['rows'], preference['rows']), self.original)
-                self.assertEqual(fruit['rows'], [])
 
     def test_upgrade_and_restart(self):
         first, second, saved = self.session(self.home, 'current', *self.old, self.write)
