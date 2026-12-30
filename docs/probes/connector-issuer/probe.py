@@ -34,6 +34,8 @@ CLAUDE = "https://claude.ai/api/mcp/auth_callback"
 CHATGPT = "https://chatgpt.com/connector/oauth/synthetic"
 GEMINI = "https://oauth-redirect.googleusercontent.com/r/synthetic"
 
+PATHS = {"Funnel": "funnel", "the tailnet": "node", "loopback": "loopback", "an address tsidp cannot name": "unknown"}
+
 
 def require(condition, message):
     if not condition:
@@ -182,18 +184,22 @@ class App:
         require(reply.get("state") == state and set(reply) == {"code", "state"}, "wrong redirect")
         return status, reply["code"]
 
-    def token(self, resource=None, **form):
-        """A back-channel token request over Funnel. Returns the status, then the tokens or the refusal."""
+    def token(self, resource=None, *, path="funnel", auth=None, client=None, **form):
+        """A back-channel token request. Returns the status, then the tokens or the refusal."""
         headers = {"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"}
-        if self.auth == "client_secret_basic":
-            headers["Authorization"] = "Basic " + base64.b64encode(":".join(self.client).encode()).decode()
+        name, secret = client or self.client
+        if (auth or self.auth) == "client_secret_basic":
+            headers["Authorization"] = "Basic " + base64.b64encode(f"{name}:{secret}".encode()).decode()
         else:
-            form.update(client_id=self.client[0], client_secret=self.client[1])
+            form.update(client_id=name, **({"client_secret": secret} if secret else {}))
         if resource:
             form["resource"] = resource
-        status, _, body = fetch(self.issuer.paths["funnel"] + "/token", urlencode(form).encode(), headers)
+        status, _, body = fetch(self.issuer.paths[path] + "/token", urlencode(form).encode(), headers)
         body = json.loads(body)
-        return status, body if status == 200 else f"{body['error']} - {body['error_description']}"
+        if status == 200:
+            return status, body
+        require(set(body) == {"error", "error_description"}, f"a refusal holds more than the error: {sorted(body)}")
+        return status, f"{body['error']} - {body['error_description']}"
 
     def refusal_format(self):
         """How tsidp labels a refusal, with and without an Accept header for JSON."""
@@ -205,8 +211,11 @@ class App:
 
     def sign_in(self, at_authorize=RESOURCE, at_token=RESOURCE, browser="operator"):
         authorized, code = self.authorize(at_authorize, browser)
-        return authorized, *self.token(at_token, grant_type="authorization_code", code=code,
-                                       redirect_uri=self.redirect, code_verifier=self.verifier)
+        return authorized, *self.token(at_token, **self.exchange(code))
+
+    def exchange(self, code):
+        return {"grant_type": "authorization_code", "code": code, "redirect_uri": self.redirect,
+                "code_verifier": self.verifier}
 
     def refresh(self, tokens, resource=None):
         return self.token(resource, grant_type="refresh_token", refresh_token=tokens["refresh_token"])
@@ -214,7 +223,7 @@ class App:
 
 class Table:
     def __init__(self):
-        self.rows, self.wrong = [], []
+        self.rows, self.clients, self.wrong = [], [], []
 
     def row(self, case, authorize, token, mcp, reads, answer, expected):
         observed = (authorize, token, mcp, reads, answer)
@@ -225,6 +234,10 @@ class Table:
     def show(self):
         print("| Case | `/authorize` | Token request | `/mcp` | Reads at Quipu | Answer |\n| --- | --- | --- | --- | --- | --- |")
         for row in self.rows:
+            print("| " + " | ".join(row) + " |")
+        print("\n| Token request | Client sends | In | " + " | ".join(f"Over {name}" for name in PATHS)
+              + " | Reads at Quipu | Then the right secret |\n" + "| --- " * (len(PATHS) + 5) + "|")
+        for row in self.clients:
             print("| " + " | ".join(row) + " |")
 
 
@@ -258,6 +271,37 @@ def session(connector, token, path="/mcp"):
 WORKS = (200, 1, "read works")
 NOT_FOR_US = (401, 0, "connector: the token is not for this resource")
 INACTIVE = (401, 0, "connector: the token is not active")
+
+
+def client_checks(connector, table, app, other):
+    """Who may use a code or a refresh token at /token. Each attempt gets a new one, then repeats it with the right secret."""
+    name, secret = app.client
+    wrong = secret[:-1] + ("1" if secret[-1] == "0" else "0")  # the right length, and only the last character differs
+    senders = (("Right secret", app.client, "200, read works", 1),
+               ("**Wrong** secret", (name, wrong), "401 invalid_client", 0),
+               ("Only its ID, no secret", (name, ""), "401 invalid_client", 0),
+               ("ID and secret of another client", other.client, "400 invalid_client", 0))
+
+    def attempt(**request):
+        status, reply = app.token(RESOURCE, **request)
+        return f"{status}, {session(connector, reply['access_token'])[2]}" if status == 200 else f"{status} {reply.split()[0]}"
+
+    for request in ("Code exchange", "Refresh"):
+        for sender, client, expected, reads in senders:
+            for place, auth in (("Basic header", "client_secret_basic"), ("form", "client_secret_post")):
+                answers, repeats, before = [], [], len(StubQuipu.calls)
+                for path in PATHS.values():
+                    if request == "Refresh":
+                        form = {"grant_type": "refresh_token", "refresh_token": app.sign_in()[2]["refresh_token"]}
+                    else:
+                        form = app.exchange(app.authorize(RESOURCE)[1])
+                    answers.append(attempt(path=path, auth=auth, client=client, **form))
+                    repeats.append(attempt(path=path, auth=auth, **form))
+                observed = (answers, len(StubQuipu.calls) - before, repeats)
+                table.clients.append((request, sender, place, *answers, str(observed[1]), " / ".join(sorted(set(repeats)))))
+                wanted = ([expected] * len(PATHS), reads * len(PATHS), ["400 invalid_grant"] * len(PATHS))
+                if observed != wanted:
+                    table.wrong.append(f"{request}, {sender}, {place}: expected {wanted}, got {observed}")
 
 
 def probe(issuer, connector, table, start):
@@ -318,14 +362,15 @@ def probe(issuer, connector, table, start):
     signed_in("4 Unknown user with a grant", claude,
               (403, 0, "connector: this account is not an operator of this connector"), browser="stranger")
     table.row("4 Made-up token", None, None, *session(connector, secrets.token_hex(32)), (None, None, *INACTIVE))
-    for name, path, expected in (("Funnel", "funnel", WORKS), ("the tailnet", "node", WORKS),
-                                 ("loopback", "loopback", WORKS), ("an address tsidp cannot name", "unknown", INACTIVE)):
+    for name, path in PATHS.items():
         control = start(path=path)
         table.row(f"4 Right introspection secret, over {name}", None, None, *session(control, good["access_token"]),
                   (None, None, *WORKS))
         wrong = start(path=path, secret="wrong")
         table.row(f"4 **Wrong** introspection secret, over {name}", None, None, *session(wrong, good["access_token"]),
-                  (None, None, *expected))
+                  (None, None, *(INACTIVE if path == "unknown" else WORKS)))
+
+    client_checks(connector, table, claude, chatgpt)
 
     second = refreshed("5 Claude refreshes, with `resource`", claude, good, WORKS, RESOURCE)
     refreshed("5 The used refresh token again", claude, good, refused("invalid_grant - invalid refresh token"), RESOURCE)

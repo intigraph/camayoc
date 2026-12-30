@@ -24,6 +24,8 @@ introspection.
   refuses the token.
 - **A wrong introspection secret is not refused**, except from an address that
   tsidp cannot name. See below.
+- **A wrong client secret at `/token` is refused on every path**, for the code
+  exchange and for the refresh. See below.
 - **After the grant is removed**, refresh is refused, but an access token that was
   already issued works until it expires, at most five minutes. Deleting the
   client stops both at once.
@@ -43,6 +45,27 @@ simulated it here. We did not see it on a real Funnel.
 - A working connector does not prove that its secret is right. Compare the secret
   itself.
 - Our connector cannot detect this, because tsidp answers `active: true`.
+
+### The client secret at `/token` is checked strictly
+
+These are two separate checks in tsidp. `/introspect` falls back to the caller's
+address, as described above. `/token` calls `allowRelyingParty`, which needs the
+exact ID and secret of the client that the code or refresh token belongs to, and has
+no fallback. So the static clients of the chat apps are protected by their secret,
+also over Funnel, the tailnet and loopback. The [second table](#client-secret-at-token)
+shows both kinds of token request.
+
+**A refused attempt uses up the code or the refresh token.** tsidp deletes it before
+it checks the client, so the same request with the right secret then gets 400
+`invalid_grant`. For the user this means:
+
+- If the app was set up with a wrong secret, correcting it is not enough. The user
+  must also sign in again.
+- Someone who holds a user's refresh token but not the secret gets no access, but can
+  end that user's connection.
+
+The status alone does not identify the cause. A wrong or missing secret gets 401, and
+another client's ID gets 400. The error code is `invalid_client` for both.
 
 ### Finding the number for `CONNECTOR_SUBJECTS`
 
@@ -112,8 +135,37 @@ the probe was asked to cover, and 7 is the subject format.
 | 6 Claude refreshes after that 401 | - | 200 | 200 | 1 | read works |
 | 7 `CONNECTOR_SUBJECTS` holds `userid:<number>` | - | - | 403 | 0 | connector: this account is not an operator of this connector |
 
-Every 401 and 403 carried `WWW-Authenticate` with the `resource_metadata` address,
+Every 401 and 403 from our connector carried `WWW-Authenticate` with the
+`resource_metadata` address,
 so an app can find the issuer again and refresh.
+
+### Client secret at `/token`
+
+Every attempt had its own new code or refresh token. The wrong secret differs from
+the right one only in its last character. The last column is the answer when the same
+code or refresh token was sent again with the right secret. No refusal contained a
+token, only `error` and `error_description`.
+
+| Token request | Client sends | In | Over Funnel | Over the tailnet | Over loopback | Over an address tsidp cannot name | Reads at Quipu | Then the right secret |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Code exchange | Right secret | Basic header | 200, read works | 200, read works | 200, read works | 200, read works | 4 | 400 invalid_grant |
+| Code exchange | Right secret | form | 200, read works | 200, read works | 200, read works | 200, read works | 4 | 400 invalid_grant |
+| Code exchange | **Wrong** secret | Basic header | 401 invalid_client | 401 invalid_client | 401 invalid_client | 401 invalid_client | 0 | 400 invalid_grant |
+| Code exchange | **Wrong** secret | form | 401 invalid_client | 401 invalid_client | 401 invalid_client | 401 invalid_client | 0 | 400 invalid_grant |
+| Code exchange | Only its ID, no secret | Basic header | 401 invalid_client | 401 invalid_client | 401 invalid_client | 401 invalid_client | 0 | 400 invalid_grant |
+| Code exchange | Only its ID, no secret | form | 401 invalid_client | 401 invalid_client | 401 invalid_client | 401 invalid_client | 0 | 400 invalid_grant |
+| Code exchange | ID and secret of another client | Basic header | 400 invalid_client | 400 invalid_client | 400 invalid_client | 400 invalid_client | 0 | 400 invalid_grant |
+| Code exchange | ID and secret of another client | form | 400 invalid_client | 400 invalid_client | 400 invalid_client | 400 invalid_client | 0 | 400 invalid_grant |
+| Refresh | Right secret | Basic header | 200, read works | 200, read works | 200, read works | 200, read works | 4 | 400 invalid_grant |
+| Refresh | Right secret | form | 200, read works | 200, read works | 200, read works | 200, read works | 4 | 400 invalid_grant |
+| Refresh | **Wrong** secret | Basic header | 401 invalid_client | 401 invalid_client | 401 invalid_client | 401 invalid_client | 0 | 400 invalid_grant |
+| Refresh | **Wrong** secret | form | 401 invalid_client | 401 invalid_client | 401 invalid_client | 401 invalid_client | 0 | 400 invalid_grant |
+| Refresh | Only its ID, no secret | Basic header | 401 invalid_client | 401 invalid_client | 401 invalid_client | 401 invalid_client | 0 | 400 invalid_grant |
+| Refresh | Only its ID, no secret | form | 401 invalid_client | 401 invalid_client | 401 invalid_client | 401 invalid_client | 0 | 400 invalid_grant |
+| Refresh | ID and secret of another client | Basic header | 400 invalid_client | 400 invalid_client | 400 invalid_client | 400 invalid_client | 0 | 400 invalid_grant |
+| Refresh | ID and secret of another client | form | 400 invalid_client | 400 invalid_client | 400 invalid_client | 400 invalid_client | 0 | 400 invalid_grant |
+
+### Refusals and apps
 
 Two details of tsidp's refusals can matter to an app:
 
@@ -142,7 +194,8 @@ that has only loopback.
 [`issuer_test.go`](issuer_test.go) added. [`probe.py`](probe.py) then starts the
 processes, prints the table and exits with 1 if a row differs from what it expects.
 With our audience check or our subject check switched off in a scratch copy, it
-exits with 1.
+exits with 1. It also does so if tsidp's comparison of the client secret in
+`allowRelyingParty` is switched off: the wrong secret then gets tokens that work.
 
 ## Limits
 
