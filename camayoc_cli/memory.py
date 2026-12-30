@@ -1130,7 +1130,9 @@ def _search_memory(entity_name, text, filters, history, limit, client):
     count = len(rows)
     overflow = truncated or count > cap
     rows = rows[:cap]
-    warning = f"Recall truncated: at least {count} matches; showing {len(rows)}. Narrow the query or give --limit."
+    warning = ""
+    if overflow:
+        warning = f"Recall truncated: at least {count} matches; showing {len(rows)}. Narrow the query or give --limit."
     lines = [f"[{r['kind']}] {r.get('text', '')} {r['iri']}" for r in rows]
     if not rows:
         lines = ["no indexed memory records match (search coverage is bounded)"]

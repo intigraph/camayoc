@@ -11,12 +11,15 @@ HOME_HIT = {**HOME, 'entity': 'urn:rule:current', 'text': 'current rule', 'score
 ARCHIVE_HIT = {**ARCHIVE, 'entity': 'urn:rule:past', 'text': 'past rule', 'score': 0.8}
 
 
+def shard(store, tx):
+    if tx is None:
+        return {**store, 'status': 'timeout', 'error': 'deadline exceeded'}
+    return {**store, 'status': 'ok', 'as_of_tx': tx}
+
+
 def response(hits, home_tx, archive_tx):
-    archive = ({**ARCHIVE, 'status': 'timeout', 'error': 'deadline exceeded'}
-               if archive_tx is None else
-               {**ARCHIVE, 'status': 'ok', 'as_of_tx': archive_tx})
     return {'results': hits, 'search_scope': {'shards': [
-        {**HOME, 'status': 'ok', 'as_of_tx': home_tx}, archive,
+        shard(HOME, home_tx), shard(ARCHIVE, archive_tx),
     ]}}
 
 
@@ -63,6 +66,39 @@ class RecallPartialCoverageTests(unittest.TestCase):
             scope, = recovered.data['search_scope']
             self.assertCountEqual(
                 [{**HOME, 'status': 'ok', 'as_of_tx': 12},
+                 {**ARCHIVE, 'status': 'ok', 'as_of_tx': 21}],
+                scope['shards'])
+
+    def test_empty_recall_is_partial_until_home_recovers(self):
+        with patch.object(self.client, '_request', side_effect=[
+            response([], None, 20),
+            response([], 11, 21),
+        ]):
+            partial = self.recall()
+            self.assertEqual(1, partial.code)
+            self.assertIs(partial.data['partial'], True)
+            self.assertEqual([], partial.data['rows'])
+            warning = partial.data['warning']
+            self.assertIn('Recall partial', warning)
+            self.assertIn('home (urn:graph:current)', warning)
+            self.assertNotIn('archive', warning)
+            self.assertIn(warning, partial.lines)
+            scope, = partial.data['search_scope']
+            self.assertCountEqual(
+                [{**HOME, 'status': 'timeout', 'error': 'deadline exceeded'},
+                 {**ARCHIVE, 'status': 'ok', 'as_of_tx': 20}],
+                scope['shards'])
+
+            recovered = self.recall()
+            self.assert_complete(recovered)
+            self.assertEqual([], recovered.data['rows'])
+            self.assertEqual('', recovered.data['warning'])
+            output = '\n'.join(recovered.lines)
+            self.assertIn('no indexed memory records match', output)
+            self.assertNotIn('timeout', output)
+            scope, = recovered.data['search_scope']
+            self.assertCountEqual(
+                [{**HOME, 'status': 'ok', 'as_of_tx': 11},
                  {**ARCHIVE, 'status': 'ok', 'as_of_tx': 21}],
                 scope['shards'])
 
