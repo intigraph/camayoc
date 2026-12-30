@@ -1,109 +1,112 @@
 package server
 
 import (
-	"context"
+	"encoding/json"
 	"io"
 	"log"
-	"net"
-	"net/http"
 	"net/http/httptest"
+	"os/exec"
+	"strings"
 	"testing"
 
-	"golang.org/x/oauth2"
-	"tailscale.com/client/local"
+	"tailscale.com/client/tailscale/apitype"
+	"tailscale.com/tailcfg"
 )
 
-const issuer = "https://issuer.example.invalid"
-const browser = "100.64.0.7:443"
-
-func syntheticIdentity(t *testing.T) *local.Client {
-	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/localapi/v0/whois" || r.URL.Query().Get("addr") != browser {
-			t.Error("unexpected LocalAPI request")
-			w.WriteHeader(404)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, `{"Node":{"ID":7,"User":1,"Name":"browser.example.invalid.","Addresses":["100.64.0.7/32"]},
-        "UserProfile":{"ID":1,"LoginName":"user@example.invalid","DisplayName":"Synthetic"},
-        "CapMap":{"tailscale.com/cap/tsidp":[{"users":["user@example.invalid"],"resources":["`+resource+`"]}]}}`)
-	}))
-	t.Cleanup(api.Close)
-	return &local.Client{UseSocketOnly: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "tcp", api.Listener.Addr().String())
-	}}
-}
-
-type funnelTransport struct{ mux http.Handler }
-
-func (f funnelTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	defer r.Body.Close()
-	req := r.Clone(r.Context())
-	req.RemoteAddr = "203.0.113.7:443"
-	req.Header.Set("Tailscale-Funnel-Request", "true")
-	rec := httptest.NewRecorder()
-	f.mux.ServeHTTP(rec, req)
-	return rec.Result(), nil
-}
-
 func TestGeminiProbe(t *testing.T) {
+	const callback = "https://relay.example.invalid/r/synthetic"
+	const resource = "https://connector.example.invalid/mcp/"
+	const login = "user@example.invalid"
 	old := log.Writer()
 	log.SetOutput(io.Discard)
 	defer log.SetOutput(old)
-	t.Chdir(t.TempDir())
-	cfg := oauth2.Config{ClientID: "static-probe", ClientSecret: "synthetic", RedirectURL: callback,
-		Endpoint: oauth2.Endpoint{AuthURL: issuer + "/authorize", TokenURL: issuer + "/token", AuthStyle: oauth2.AuthStyleInHeader},
-		Scopes:   []string{"openid"}}
-	s := &IDPServer{serverURL: issuer, loopbackURL: "http://localhost:8080", lc: syntheticIdentity(t),
-		funnelClients: map[string]*FunnelClient{cfg.ClientID: {ID: cfg.ClientID, Secret: cfg.ClientSecret, Name: "Synthetic", RedirectURIs: []string{callback}}},
-		code:          map[string]*AuthRequest{}, accessToken: map[string]*AuthRequest{}, refreshToken: map[string]*AuthRequest{}}
-	mux := s.newMux()
-	client := &http.Client{Transport: funnelTransport{mux}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	ctx := context.WithValue(t.Context(), oauth2.HTTPClient, client)
-	target := oauth2.SetAuthURLParam("resource", resource)
-	authorize := func(c oauth2.Config, state, verifier string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest("GET", c.AuthCodeURL(state, oauth2.S256ChallengeOption(verifier), target), nil)
-		req.RemoteAddr = browser
-		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, req)
-		return rec
+	who := &apitype.WhoIsResponse{
+		Node:        &tailcfg.Node{ID: 7, User: 1, Name: "browser.example.invalid."},
+		UserProfile: &tailcfg.UserProfile{ID: 1, LoginName: login, DisplayName: "Synthetic"},
+		CapMap:      tailcfg.PeerCapMap{"tailscale.com/cap/tsidp": {mustMarshalJSON(t, capRule{Users: []string{login}, Resources: []string{resource}})}},
 	}
-	changed := cfg
-	changed.RedirectURL += "/"
-	t.Run("changed-callback", func(t *testing.T) {
-		rec := authorize(changed, oauth2.GenerateVerifier(), oauth2.GenerateVerifier())
-		if rec.Code != 400 || len(rec.Header().Values("Location")) != 0 {
-			t.Fatalf("expected refusal without redirect, status=%d", rec.Code)
+	s := setupTestServer(t, newTestWhoIsClient(t, who, false))
+	client := s.funnelClients["test-client"]
+	client.RedirectURI = ""
+	client.RedirectURIs = []string{callback}
+	mux := s.newMux()
+
+	cmd := exec.CommandContext(t.Context(), "python3", "-I", "client.py")
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		in.Close()
+		if err := cmd.Wait(); err != nil {
+			t.Error("OAuthLib client failed")
 		}
-	})
-	seen := map[string]bool{}
-	for _, name := range []string{"valid", "wrong-verifier", "changed-exchange-uri"} {
-		t.Run(name, func(t *testing.T) {
-			state, verifier := oauth2.GenerateVerifier(), oauth2.GenerateVerifier()
-			rec := authorize(cfg, state, verifier)
-			code := callbackCode(rec.Code, rec.Header().Get("Location"), state)
-			if code == "" || seen[code] || len(rec.Header().Values("Location")) != 1 {
-				t.Fatalf("expected fresh callback and state, status=%d", rec.Code)
+	}()
+	send := json.NewEncoder(in)
+	recv := json.NewDecoder(out)
+	if send.Encode(map[string]string{"issuer": s.serverURL, "callback": callback, "client": client.ID, "resource": resource}) != nil {
+		t.Fatal("client setup failed")
+	}
+	for _, step := range []struct {
+		name     string
+		exchange bool
+		status   int
+		refusal  string
+	}{
+		{"changed-callback", false, 400, "invalid_request - redirect_uri mismatch"},
+		{"valid", false, 302, ""},
+		{"valid", true, 200, ""},
+		{"wrong-verifier", false, 302, ""},
+		{"wrong-verifier", true, 400, "invalid_grant - code verification failed"},
+		{"changed-exchange-uri", false, 302, ""},
+		{"changed-exchange-uri", true, 400, "invalid_request - redirect_uri mismatch"},
+	} {
+		var msg struct{ Case, URI, Form string }
+		if recv.Decode(&msg) != nil || msg.Case != step.name {
+			t.Fatalf("%s: client request failed", step.name)
+		}
+		rec := httptest.NewRecorder()
+		stage := "authorize"
+		if step.exchange {
+			stage = "token"
+			req := httptest.NewRequest("POST", "/token", strings.NewReader(msg.Form))
+			req.RemoteAddr = "203.0.113.7:443"
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("Tailscale-Funnel-Request", "true")
+			req.SetBasicAuth(client.ID, client.Secret)
+			mux.ServeHTTP(rec, req)
+		} else {
+			req := httptest.NewRequest("GET", msg.URI, nil)
+			req.RemoteAddr = "100.64.0.7:443"
+			mux.ServeHTTP(rec, req)
+		}
+		t.Logf("%s %s status=%d", step.name, stage, rec.Code)
+		if rec.Code != step.status || (step.refusal != "" && rec.Body.String() != "Error 400: "+step.refusal) {
+			t.Fatal("unexpected issuer response")
+		}
+		if step.status == 200 {
+			var token oidcTokenResponse
+			if json.Unmarshal(rec.Body.Bytes(), &token) != nil {
+				t.Fatal("invalid token response")
 			}
-			seen[code] = true
-			c := cfg
-			if name == "wrong-verifier" {
-				verifier = oauth2.GenerateVerifier()
+			grant := s.accessToken[token.AccessToken]
+			if grant == nil || len(grant.Resources) != 1 || grant.Resources[0] != resource {
+				t.Fatal("access token missing exact resource grant")
 			}
-			if name == "changed-exchange-uri" {
-				c = changed
-			}
-			token, err := c.Exchange(ctx, code, oauth2.VerifierOption(verifier), target)
-			if name == "valid" {
-				if err != nil || token == nil || !token.Valid() {
-					t.Fatal("valid exchange failed")
-				}
-				return
-			}
-			rejection, ok := err.(*oauth2.RetrieveError)
-			if token != nil || !ok || !refusedToken(rejection.Response.StatusCode, rejection.Body) {
-				t.Fatal("expected explicit grant refusal without token")
-			}
-		})
+		}
+		locations := rec.Header().Values("Location")
+		if (step.status == 302 && len(locations) != 1) || (step.status != 302 && len(locations) != 0) {
+			t.Fatal("unexpected redirect count")
+		}
+		if send.Encode(map[string]string{"location": rec.Header().Get("Location"), "body": rec.Body.String()}) != nil {
+			t.Fatal("client response failed")
+		}
 	}
 }

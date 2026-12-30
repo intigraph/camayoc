@@ -14,11 +14,9 @@ trap 'rm -rf "$scratch"' EXIT
 git -C "$1" archive "$pin" | tar -x -C "$scratch"
 cd "$scratch"
 grep -qx 'module github.com/tailscale/tsidp' go.mod
-cp "$here"/*_test.go server/
+cp "$here"/gemini_probe_test.go "$here"/client.py server/
 export HOME="$scratch/home" GOCACHE="$scratch/build" GOPATH="$scratch/gopath"
 export GOMODCACHE="$GOPATH/pkg/mod" GOENV=off GOWORK=off GOTOOLCHAIN=local
 export GOPROXY="file://$proxy" GONOPROXY=none GOPRIVATE='' GOSUMDB=off GOVCS='*:off'
 export GOFLAGS=-modcacherw GOAUTH=off
-# Resolve the standard client from the local mirror only in this disposable module.
-grep -Eq '^[[:space:]]*(require[[:space:]]+)?golang.org/x/oauth2[[:space:]]' go.mod || go mod edit -require=golang.org/x/oauth2@v0.37.0
-go test -mod=mod -count=1 -timeout=30s ./server -run '^TestGeminiProbe$' -v
+go test -p 2 -mod=readonly -count=1 -timeout=30s ./server -run '^TestGeminiProbe$' -v

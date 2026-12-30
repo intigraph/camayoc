@@ -21,35 +21,36 @@ separate prerequisites for real decision proposals.
 
 ### Pinned issuer exchange
 
-**Unverified.** The standalone tsidp checkout and OAuth client module were
-unavailable in the offline environment. The older bundled Tailscale command
-cannot stand in for this issuer. Supply a local Git checkout containing
-`github.com/tailscale/tsidp` commit `ac61632fd213c1757a94762547be6c23ccd31bce`,
-a compatible local Go toolchain and a trusted file proxy with the server test
-dependencies and `golang.org/x/oauth2` (v0.37.0 if absent from go.mod).
+**Passed offline** with Go 1.27.5 and Python 3 OAuthLib 3.3.1. Supply a local
+Git checkout containing `github.com/tailscale/tsidp` commit
+`ac61632fd213c1757a94762547be6c23ccd31bce` and a file proxy containing the
+server test dependencies from its go.mod and go.sum. Run from the repository
+root with OAuthLib importable by `python3 -I`.
 
 ```sh
 docs/probes/gemini/run.sh /path/to/tsidp "$(go env GOMODCACHE)/cache/download"
 ```
 
-The runner exports the pinned tree into scratch space, adds the tests and
-uses disposable module and build caches. Only the file proxy is enabled.
-Checksum database lookups and toolchain downloads are disabled. Missing
-dependencies or a fixture compile error leave the issuer result unknown.
+The runner exports the pinned tree into scratch space and uses disposable
+module and build caches. Go reads only the file proxy with the pinned module
+files read-only. Checksum database lookups and toolchain downloads are disabled.
 
-The [probe](gemini_probe_test.go) supplies only a loopback WhoIs identity
-and grant. The real server mux handles browser requests and the standard Go
-OAuth client sends Basic-authenticated token requests through the mux with
-the Funnel marker. Neither the synthetic relay nor the MCP URL is contacted.
+The [probe](gemini_probe_test.go) uses tsidp's own test signer and synthetic
+WhoIs response with a single user and MCP resource grant. The
+[OAuthLib client](client.py) passes requests and responses through pipes.
+The real server mux handles tailnet browser requests and Basic-authenticated
+token requests with the Funnel marker. No listener, relay or MCP call is needed.
 
-A pass requires a changed callback to return 400 without Location. Each
-exchange needs a distinct code from a 302 to the exact callback with matching
-state. The matching S256 verifier and resource must yield a usable token.
-Changing only the verifier or only the exchange redirect must yield 400
-invalid_grant without tokens. These checks leave Google relay behavior open.
+| Case | Authorization | Token exchange |
+| --- | --- | --- |
+| Changed callback | 400 invalid_request without Location | No exchange |
+| Matching callback and S256 verifier | 302 | 200 Bearer with exact MCP resource |
+| Changed verifier | 302 | 400 invalid_grant, code verification failed |
+| Changed exchange redirect | 302 | 400 invalid_request, redirect_uri mismatch |
 
-To test only response classification without issuer dependencies, run from
-this directory with `go test checks_test.go checks_unit_test.go`.
+Each 302 returned a distinct code and matching state to the exact synthetic
+callback. Both rejected exchanges returned only the expected error. This
+checks issuer behavior and leaves Google discovery and relay behavior open.
 
 ## Before a human connects
 
