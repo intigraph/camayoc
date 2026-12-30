@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-pin=ac61632fd213c1757a94762547be6c23ccd31bce
+pin=a2a5cff0b782dc90dca3de801212dc0816854b70
 here=$(cd "$(dirname "$0")" && pwd)
 export GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1
 if [[ $# != 2 ]] || ! git -C "$1" cat-file -e "$pin^{commit}" 2>/dev/null; then
