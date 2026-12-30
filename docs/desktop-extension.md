@@ -38,6 +38,14 @@ code 3.
 A server that an earlier version left behind does not hold this lock. If the
 first start after an upgrade fails, stop that old `quipu-server` once.
 
+In Linux x86_64 tests, Quipu 0.14.1 reopened copies upgraded to 0.19.13
+or 0.19.27 and recalled both decisions (including one written after the
+upgrade) and the preference exactly once, with unchanged identifiers and
+text. Desktop setup failed when moving from 0.19.13 to 0.19.27. Going back
+to 0.19.13 on a copy recovered both original records. These tests cover the
+database format only. They do not establish rollback support on macOS or
+Windows.
+
 What the tests cover:
 
 - Linux: a real server, with `cy` ended by SIGKILL, a leftover lock file, and a
