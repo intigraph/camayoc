@@ -46,6 +46,7 @@ def smoke(artifact):
             state = home / 'AppData/Roaming/Camayoc'
         else:
             state = home / 'Library/Application Support/Camayoc'
+        decision = 'Keep desktop decisions locally.'
         for attempt in range(2):  # same persisted store survives a full restart
             proc = subprocess.Popen(command, cwd=root, env=env, stdin=subprocess.PIPE,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -64,32 +65,44 @@ def smoke(artifact):
                     line = replies.get(timeout=45)
                 except queue.Empty:
                     raise AssertionError('Manifest launch timed out') from None
-                assert line, 'Manifest process exited before replying'
+                if not line:
+                    raise AssertionError('Manifest process exited before replying')
                 reply = json.loads(line)
-                assert reply['id'] == mid and 'error' not in reply, reply
+                if reply.get('id') != mid or 'error' in reply or 'result' not in reply:
+                    raise AssertionError(f'Invalid manifest reply for {method}')
                 return reply['result']
             try:
                 request(1, 'initialize', {'protocolVersion': '2025-06-18', 'capabilities': {},
                                         'clientInfo': {'name': 'bundle-proof', 'version': '1'}})
                 tools = request(2, 'tools/list')['tools']
                 expected = {t['name'] for t in manifest['tools']}
-                assert {t['name'] for t in tools} == expected
-                assert all(t['name'].startswith(('record_', 'recall_')) for t in tools)
+                if {t['name'] for t in tools} != expected:
+                    raise AssertionError('Tool list differs from manifest')
+                if not all(name.startswith(('record_', 'recall_')) for name in expected):
+                    raise AssertionError('Manifest exposes non-memory tools')
                 if attempt == 0:
                     result = request(3, 'tools/call', {'name': 'record_decision', 'arguments': {
                         'by': 'owner', 'about': 'owner', 'topic': 'first-desktop-topic',
-                        'door': 'two-way', 'chose': 'Keep desktop decisions locally.'}})
-                    assert not result.get('isError'), result
-                    assert 'queued' not in json.dumps(result).lower(), result
+                        'door': 'two-way', 'chose': decision}})
+                    if result.get('isError'):
+                        raise AssertionError('Decision record failed')
+                    if 'queued' in json.dumps(result).lower():
+                        raise AssertionError('Decision was queued')
                 result = request(4, 'tools/call', {'name': 'recall_decision', 'arguments': {
                     'topic': 'first-desktop-topic'}})
-                assert not result.get('isError'), result
-                assert 'Keep desktop decisions locally.' in json.dumps(result), result
+                if result.get('isError'):
+                    raise AssertionError('Decision recall failed')
+                if decision not in json.dumps(result):
+                    raise AssertionError(f'Missing decision in session {attempt + 1}')
                 refused = request(5, 'tools/call', {'name': 'job_run', 'arguments': {}})
-                assert refused['isError'], refused
-                assert (state / 'store.db').is_file()
+                if refused.get('isError') is not True:
+                    raise AssertionError('Expected job_run refusal')
+                if not (state / 'store.db').is_file():
+                    raise AssertionError('Desktop store missing')
                 proc.stdin.close()
-                assert proc.wait(timeout=10) == 0, proc.stderr.read().decode(errors='replace')
+                exit_code = proc.wait(timeout=10)
+                if exit_code != 0:
+                    raise AssertionError(f'Manifest process exited with status {exit_code}')
             finally:
                 if proc.poll() is None:
                     proc.kill()
