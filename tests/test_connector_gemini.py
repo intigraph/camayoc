@@ -39,6 +39,41 @@ class GeminiStaticClient(core.ConnectorCase):
         self.assertEqual(403, self.post(write, token="stranger")[0])
         self.assertEqual([], core.Quipu.calls)
 
+    def test_scoped_reads_survive_refused_operator_change(self):
+        claims = {**core.TOKENS["good"], "aud": ["synthetic-gemini", core.RESOURCE]}
+        subjects = self.config.subjects.copy()
+
+        def read(query):
+            result = self.call("quipu_search", {"query": query}, token="bound")
+            self.assertFalse(result["isError"], result)
+            path, request = core.Quipu.calls[-1]
+            self.assertEqual("/search", path)
+            self.assertEqual(query, request["query"])
+            self.assertEqual(core.ALLOWED, request["graphs"])
+            self.assertNotIn("all_graphs", request)
+
+        with patch.dict(core.TOKENS, {"bound": claims}):
+            status, _, body = self.post({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                                         "params": {"protocolVersion": "2025-06-18"}}, token="bound")
+            self.assertEqual(200, status)
+            self.assertIn("result", body)
+            status, _, _ = self.post({"jsonrpc": "2.0", "method": "notifications/initialized"},
+                                     token="bound")
+            self.assertEqual(202, status)
+
+            read("press-run")
+            with patch.object(core.memory, "record") as record:
+                refused = self.call("record_preference", {
+                    "person": "Other", "topic": "press-run", "context": "chat", "prefers": "Blue ink"
+                }, token="bound")
+            self.assertTrue(refused["isError"], refused)
+            self.assertIn("must be the signed-in operator", refused["content"][0]["text"])
+            record.assert_not_called()
+            self.assertEqual(1, len(core.Quipu.calls))
+            read("ink")
+            self.assertEqual(2, len(core.Quipu.calls))
+            self.assertEqual(subjects, self.config.subjects)
+
 
 @requires_quipu_memory_server
 class GeminiScratchSession(writes.ScratchStore):
