@@ -19,6 +19,38 @@ only the HTTP boundary is covered. The scratch fixture uses a disposable
 store and test curator. A configured curator and human signing path are
 separate prerequisites for real decision proposals.
 
+### Pinned issuer exchange
+
+**Unverified.** The standalone tsidp checkout and OAuth client module were
+unavailable in the offline environment. The older bundled Tailscale command
+cannot stand in for this issuer. Supply a local Git checkout containing
+`github.com/tailscale/tsidp` commit `ac61632fd213c1757a94762547be6c23ccd31bce`,
+a compatible local Go toolchain and a trusted file proxy with the server test
+dependencies and `golang.org/x/oauth2` (v0.37.0 if absent from go.mod).
+
+```sh
+docs/probes/gemini/run.sh /path/to/tsidp "$(go env GOMODCACHE)/cache/download"
+```
+
+The runner exports the pinned tree into scratch space, adds the tests and
+uses disposable module and build caches. Only the file proxy is enabled.
+Checksum database lookups and toolchain downloads are disabled. Missing
+dependencies or a fixture compile error leave the issuer result unknown.
+
+The [probe](gemini_probe_test.go) supplies only a loopback WhoIs identity
+and grant. The real server mux handles browser requests and the standard Go
+OAuth client sends Basic-authenticated token requests through the mux with
+the Funnel marker. Neither the synthetic relay nor the MCP URL is contacted.
+
+A pass requires a changed callback to return 400 without Location. Each
+exchange needs a distinct code from a 302 to the exact callback with matching
+state. The matching S256 verifier and resource must yield a usable token.
+Changing only the verifier or only the exchange redirect must yield 400
+invalid_grant without tokens. These checks leave Google relay behavior open.
+
+To test only response classification without issuer dependencies, run from
+this directory with `go test checks_test.go checks_unit_test.go`.
+
 ## Before a human connects
 
 - [ ] Obtain explicit approval for exposure, account linking and the test data.
