@@ -1,7 +1,9 @@
 """Provision working memory; no successful readiness claim without a gate verdict."""
 from __future__ import annotations
 
+from contextlib import closing
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -9,6 +11,7 @@ import re
 import secrets
 import shutil
 import socket
+import sqlite3
 import subprocess
 import time
 from urllib.parse import urlsplit
@@ -120,15 +123,65 @@ def supports_deferred(client):
     return tuple(int(n) for n in match.groups()) >= DEFERRED_SINCE
 
 
-def load_vocabulary(client, text, source, allow_inline=False):
+VOCABULARIES = ('ontology/core.ttl', 'ontology/agent-memory.ttl')
+
+
+def desktop_vocabulary_ready(project, resources):
+    """Recognize a completed install before replacing either ontology.
+
+    Quipu keeps ontology Turtle outside the fact graph. /ontology list only
+    reports axiom counts, and reloading changes the registry even if derivation
+    fails. Read the private store and its last job read-only under the desktop
+    guard. An unfamiliar format must fall back to server-confirmed setup.
+    """
+    def open_readonly(path):
+        return closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=1))
+
+    def registry(db):
+        identity = db.execute('SELECT store_id FROM store_identity WHERE id=1').fetchone()
+        rows = db.execute('SELECT name, turtle, loaded_at FROM ontologies '
+                          'WHERE valid_to IS NULL ORDER BY name')
+        return identity[0] if identity else None, [list(row) for row in rows]
+
+    try:
+        with open_readonly(project / 'store.db') as db:
+            identity, rows = registry(db)
+        expected = {'camayoc-' + Path(path).stem: resources[path] for path in VOCABULARIES}
+        if not isinstance(identity, str) or not identity or len(rows) != len(expected):
+            return False
+        if {n: t for n, t, _ in rows} != expected:
+            return False
+        key = hashlib.sha256(identity.encode()).hexdigest()
+        directory = project / ('.owl-job-' + key)
+        snapshot = directory / 'snapshot.sqlite'
+        if directory.is_symlink() or snapshot.is_symlink():
+            return False
+        with open_readonly(snapshot) as db:
+            generation, captured = registry(db)
+            row = db.execute('SELECT state FROM owl_page_job WHERE id=1').fetchone()
+        job = json.loads(row[0]) if row else None
+        return (isinstance(job, dict) and job.get('phase') == 'COMPLETE'
+                and job.get('failure') is None and job.get('identity') == identity
+                and isinstance(generation, str) and generation and job.get('generation') == generation
+                and job.get('ontologies') == captured == rows)
+    except (sqlite3.Error, OSError, ValueError, TypeError):
+        return False
+
+
+def vocabulary_present(client, text):
     prefixes = dict(re.findall(r'^@prefix\s+([\w-]*):\s*<([^>]+)>\s*\.', text, re.M))
     terms = sorted({prefixes[p] + n for p, n in re.findall(r'^([\w-]+):([\w-]+)\s+a\s+', text, re.M)})
     values = ' '.join(memory.iri_ref(i) for i in terms)
     rows = client.query(f'SELECT (COUNT(DISTINCT ?s) AS ?n) WHERE {{ VALUES ?s {{ {values} }} ?s a ?t }}')
     if not rows:
         raise quipu.QuipuError('Vocabulary presence is unknown; no setup write attempted.')
-    if int(quipu.value(rows[0]['n'])) == len(terms):
-        return
+    return int(quipu.value(rows[0]['n'])) == len(terms)
+
+
+def load_vocabulary(client, text, source, allow_inline=False, *, desktop=False, can_retry=True):
+    """Return True only when this load used the desktop's one retry."""
+    if not desktop and vocabulary_present(client, text):
+        return False
     body = {'action': 'load', 'name': 'camayoc-' + Path(source).stem, 'turtle': text}
     deferred = supports_deferred(client)
     if deferred is not True:
@@ -140,17 +193,32 @@ def load_vocabulary(client, text, source, allow_inline=False):
                 f'writer while it derives. No setup write attempted. Upgrade the store, or '
                 f'accept the inline load with --allow-inline-materialize or {INLINE_ENV}=1.')
         checked(client, '/ontology', body)
-        return
+        return False
     result = checked(client, '/ontology', {**body, 'materialize': 'deferred'})
     progress = result.get('materialization')
     if result.get('materialize') != 'deferred' or not isinstance(progress, dict):
         raise quipu.QuipuError(f'{source}: the store did not confirm a deferred load; '
                                'materialization state unknown, readiness unproved.')
-    if progress.get('complete') is not True:
+    if progress.get('complete') is True:
+        return False
+    if not desktop:
         detail = str(progress.get('error') or 'no detail')[:300]
         raise quipu.QuipuError(
             f'{source}: vocabulary loaded but materialization is incomplete ({detail}); '
             'run /ontology action=materialize on the store before relying on it. Readiness unproved.')
+    if (not can_retry or progress.get('complete') is not False
+            or progress.get('retry') != {'action': 'materialize'}):
+        raise quipu.QuipuError('Desktop memory setup is incomplete. Readiness unproved.')
+    try:
+        # The synchronous action reports completion at the top level.
+        state = client._request('/ontology', {'action': 'materialize'}, timeout=15)
+    except quipu.QuipuError as exc:
+        raise quipu.QuipuError('Desktop memory setup failed. Readiness unproved.') from exc
+    if (not isinstance(state, dict) or state.get('action') != 'materialize'
+            or state.get('complete') is not True or state.get('error')
+            or state.get('conforms') is False):
+        raise quipu.QuipuError('Desktop memory setup is incomplete. Readiness unproved.')
+    return True
 
 
 def register_queries(client, resources, plane_ns=None):
@@ -173,8 +241,17 @@ def run(person, agent, project=None, allow_inline=None):
     ensure_server(client, Path(project or Path.cwd()).resolve())
     if not quipu.has_token():
         raise quipu.QuipuError('Configure an accepted Quipu credential before loading memory.')
-    for path in ('ontology/core.ttl', 'ontology/agent-memory.ttl'):
-        load_vocabulary(client, resources[path], path, allow_inline)
+    # Only the bundled connector supplies its private project and explicitly
+    # accepts inline work. A CLI opt-in alone never enables desktop recovery.
+    desktop = (project is not None and allow_inline and agent == 'claude-desktop'
+               and os.environ.get('QUIPU_AGENT') == agent
+               and urlsplit(client.base).hostname == '127.0.0.1')
+    if not desktop or not desktop_vocabulary_ready(Path(project).resolve(), resources):
+        can_retry = True
+        for path in VOCABULARIES:
+            if load_vocabulary(client, resources[path], path, allow_inline,
+                               desktop=desktop, can_retry=can_retry):
+                can_retry = False
     for path in ('shapes/core.shapes.ttl', 'shapes/agent-memory.shapes.ttl',
                  'shapes/observation-debt.shapes.ttl', 'shapes/desire-path.shapes.ttl'):
         checked(client, '/shapes', {'action': 'load', 'name': {'core.shapes.ttl': 'camayoc-core',

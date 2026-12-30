@@ -1,8 +1,11 @@
 """A fresh installed CLI store must support memory without manual shape loads."""
+from contextlib import closing
+import hashlib
 import json
 import os
 import re
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -115,6 +118,66 @@ class DeferredVocabularyTests(unittest.TestCase):
             client, _ = self.client(load=load)
             with self.subTest(load=load), self.assertRaisesRegex(quipu.QuipuError, 'incomplete'):
                 initialize.load_vocabulary(client, VOCAB, 'ontology/x.ttl')
+
+    def test_desktop_materializes_once_and_requires_explicit_completion(self):
+        load = {'materialize': 'deferred', 'materialization': {
+            'complete': False, 'retry': {'action': 'materialize'}}}
+        for reply in ({'action': 'materialize', 'complete': True},
+                      {'action': 'materialize', 'complete': False},
+                      {'action': 'materialize', 'complete': 'true'},
+                      {'action': 'materialize', 'complete': True, 'error': 'failed'},
+                      {}, None, quipu.TimedOut('timeout')):
+            with self.subTest(reply=reply):
+                client = mock.Mock()
+                client._request.side_effect = [{'version': '0.19.27'}, load, reply]
+                if reply == {'action': 'materialize', 'complete': True}:
+                    self.assertTrue(initialize.load_vocabulary(client, VOCAB, 'x.ttl', desktop=True))
+                else:
+                    with self.assertRaisesRegex(quipu.QuipuError, 'Desktop memory') as failure:
+                        initialize.load_vocabulary(client, VOCAB, 'x.ttl', desktop=True)
+                    self.assertNotIn('/ontology', str(failure.exception))
+                self.assertEqual(client._request.call_count, 3)
+                client._request.assert_called_with('/ontology', {'action': 'materialize'}, timeout=15)
+
+    def test_no_implicit_materialization(self):
+        for desktop, can_retry, progress in (
+                (False, True, {'complete': False, 'retry': {'action': 'materialize'}}),
+                (True, False, {'complete': False, 'retry': {'action': 'materialize'}}),
+                (True, True, {'complete': False}),
+                (True, True, {'retry': {'action': 'materialize'}})):
+            client, writes = self.client(load={'materialize': 'deferred', 'materialization': progress})
+            with self.subTest(desktop=desktop, progress=progress), self.assertRaises(quipu.QuipuError):
+                initialize.load_vocabulary(client, VOCAB, 'x.ttl', allow_inline=True,
+                                           desktop=desktop, can_retry=can_retry)
+            self.assertEqual([body['action'] for _, body in writes], ['load'])
+
+    def test_desktop_requires_matching_completed_registry(self):
+        resources = {path: VOCAB for path in initialize.VOCABULARIES}
+        with tempfile.TemporaryDirectory() as temp:
+            project = Path(temp)
+            directory = project / ('.owl-job-' + hashlib.sha256(b'live').hexdigest())
+            directory.mkdir()
+            snapshot = directory / 'snapshot.sqlite'
+            rows = [['camayoc-agent-memory', VOCAB, 'then'], ['camayoc-core', VOCAB, 'then']]
+            for path, identity in ((project / 'store.db', 'live'), (snapshot, 'scratch')):
+                with closing(sqlite3.connect(path)) as db, db:
+                    db.execute('CREATE TABLE store_identity(id, store_id)')
+                    db.execute('INSERT INTO store_identity VALUES(1, ?)', (identity,))
+                    db.execute('CREATE TABLE ontologies(name, turtle, loaded_at, valid_to)')
+                    db.executemany('INSERT INTO ontologies VALUES(?, ?, ?, NULL)', rows)
+            job = dict(phase='COMPLETE', identity='live', generation='scratch', ontologies=rows,
+                       failure=None)
+            with closing(sqlite3.connect(snapshot)) as db:
+                db.execute('CREATE TABLE owl_page_job(id, state)')
+                for delta in ({'phase': 'CAPTURED'}, {'identity': 'other'}, {'generation': 'other'},
+                              {'ontologies': []}, {'failure': 'failed'}, {}):
+                    db.execute('DELETE FROM owl_page_job')
+                    db.execute('INSERT INTO owl_page_job VALUES(1, ?)', (json.dumps(job | delta),))
+                    db.commit()
+                    with self.subTest(delta=delta):
+                        self.assertEqual(initialize.desktop_vocabulary_ready(project, resources), not delta)
+            resources['ontology/core.ttl'] += '# changed'
+            self.assertFalse(initialize.desktop_vocabulary_ready(project, resources))
 
     def test_unconfirmed_deferred_load_is_a_failure(self):
         for load in ({}, {'materialized': {'total': 3}}, {'materialize': 'deferred'},
