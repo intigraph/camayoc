@@ -21,6 +21,7 @@ class GraphRouteTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
+        self.attempts = []
         self.writes = {'home': [], 'store': []}
         self.down = False
         self.write_ids = []
@@ -43,6 +44,8 @@ class GraphRouteTests(unittest.TestCase):
                 pass
 
             def do_POST(self):
+                if self.path in ('/knot', '/update'):
+                    owner.attempts.append(name)
                 body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
                 status = 200
                 if self.path == '/search':
@@ -78,20 +81,54 @@ class GraphRouteTests(unittest.TestCase):
 
     def test_routed_write_only_reaches_store(self):
         quipu.Client(self.home).knot('<urn:s> <urn:p> <urn:o> .', GRAPH, 'example', 'test')
+        self.assertEqual(['store'], self.attempts)
         self.assertEqual(1, len(self.writes['store']))
         self.assertEqual([], self.writes['home'])
 
-    def test_unrouted_owned_write_names_graph_and_store(self):
-        self.config.write_text('{}')
-        with self.assertRaisesRegex(quipu.QuipuError, f'graph {GRAPH} is owned by graph store archive'):
+    def misconfigured_routes(self):
+        route = json.loads(self.config.read_text())[GRAPH]
+        return {
+            'missing': {},
+            'wrong graph': {'urn:other': route},
+            'wrong endpoint': {GRAPH: {**route, 'endpoint': self.home}},
+        }
+
+    def test_misrouted_write_reaches_home_once_and_is_rejected(self):
+        for case, routes in self.misconfigured_routes().items():
+            with self.subTest(case=case):
+                self.attempts.clear()
+                self.config.write_text(json.dumps(routes))
+                with self.assertRaisesRegex(quipu.QuipuError, f'graph {GRAPH} is owned by graph store archive'):
+                    quipu.Client(self.home).knot('', GRAPH, 'example', 'test')
+                self.assertEqual(['home'], self.attempts)
+                self.assertEqual({'home': [], 'store': []}, self.writes)
+
+    def assert_refused_before_send(self, case):
+        self.config.write_text(json.dumps(self.misconfigured_routes()[case]))
+        with self.assertRaises(quipu.QuipuError):
             quipu.Client(self.home).knot('', GRAPH, 'example', 'test')
-        self.assertEqual({'home': [], 'store': []}, self.writes)
+        self.assertEqual([], self.attempts)
+
+    # Home currently rejects these writes after transmission. Each unexpected
+    # success fails the suite when the client starts refusing locally.
+    @unittest.expectedFailure
+    def test_missing_route_should_send_nothing(self):
+        self.assert_refused_before_send('missing')
+
+    @unittest.expectedFailure
+    def test_wrong_graph_should_send_nothing(self):
+        self.assert_refused_before_send('wrong graph')
+
+    @unittest.expectedFailure
+    def test_wrong_endpoint_should_send_nothing(self):
+        self.assert_refused_before_send('wrong endpoint')
 
     def test_mixed_batch_refuses_before_http(self):
         with self.assertRaisesRegex(quipu.QuipuError, 'mixed graph batch'):
             quipu.Client(self.home)._request('/knot', {'graphs': [GRAPH, 'urn:local']})
         with self.assertRaisesRegex(quipu.QuipuError, 'no write sent'):
             quipu.Client(self.home)._request('/update', {'update': 'INSERT DATA { GRAPH <urn:local> {} }'})
+        self.assertEqual([], self.attempts)
         self.assertEqual({'home': [], 'store': []}, self.writes)
 
     def test_store_identity_is_read_at_home(self):
@@ -131,6 +168,7 @@ class GraphRouteTests(unittest.TestCase):
         with patch.object(planes, 'SERVER', self.home):
             planes._post('/knot', {'graph': GRAPH, 'turtle': ''}, client='example', write_id='a'*64)
         self.assertEqual(['a'*64], self.write_ids)
+        self.assertEqual(['store'], self.attempts)
         self.assertEqual(1, len(self.writes['store']))
         self.assertEqual([], self.writes['home'])
 
