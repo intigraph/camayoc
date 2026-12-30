@@ -35,10 +35,12 @@ jobs:
             arch: arm64
             target: aarch64-apple-darwin
             sha256: 1951c1bb1637b91806ea90db142e6363da9465e3c638e711fad661981b4c5cda
+            previous_sha256: 22dc1acc2588d16088c1c3ce669f082bdb462502e473fe8dd3aaf6dab957acad
           - runner: macos-15-intel
             arch: x64
             target: x86_64-apple-darwin
             sha256: 5f2d6748de3d92ca1f880c6e2912fdb4f423398e8c0e7fe8b9d6a01ba4af39fc
+            previous_sha256: 7062c6437089945d051b3fc0093b7c73a018888e35d8731a1b12b5ad55925836
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -130,6 +132,17 @@ jobs:
           if [ "$SIGNING_MODE" = developer-id ]; then set -- --signed-macos; fi
           python scripts/build_desktop_bundle.py "$@" --cy-dir dist/cy --quipu-server native/quipu-server --arch "$ARCH" --output bundles
           python scripts/smoke_desktop_bundle.py bundles/*.mcpb
+      - name: Prove memory survives an upgrade from the released v0.1.21 bundle
+        env:
+          ARCH: ${{ matrix.arch }}
+          SHA256: ${{ matrix.previous_sha256 }}
+        run: |
+          set -euo pipefail
+          mkdir previous
+          asset="camayoc-0.1.21-macos-${ARCH}.mcpb"
+          curl -fsSL --retry 3 -o "previous/$asset" "https://github.com/intigraph/camayoc/releases/download/v0.1.21/$asset"
+          echo "$SHA256  previous/$asset" | shasum -a 256 -c -
+          python scripts/smoke_desktop_bundle.py bundles/*.mcpb --previous "previous/$asset"
       - name: Notarize and verify both unpacked executables
         if: github.event_name != 'pull_request' && steps.signing.outputs.mode == 'developer-id'
         env:
@@ -170,6 +183,7 @@ jobs:
     env:
       STORE_VERSION: quipu-ai-v0.19.13
       STORE_ARCHIVE_SHA256: a647e4be1b105858296766e754a21ae4e9802104d424bbde0b95a503f4bc2c1d
+      PREVIOUS_SHA256: 9f312065e4bfe11d5e3eb09af9195c48cdff1ba80e7c9dffd666e6d6e0cb38dd
     steps:
       - uses: actions/checkout@v4
         with:
@@ -217,6 +231,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $hash = (Get-FileHash $bundle.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $($bundle.Name)" | Set-Content bundles/desktop-windows-x64.sha256 -Encoding ascii
+      - name: Prove memory survives an upgrade from the released v0.1.21 bundle
+        run: |
+          New-Item -ItemType Directory previous
+          $asset = 'camayoc-0.1.21-windows-x64.mcpb'
+          Invoke-WebRequest "https://github.com/intigraph/camayoc/releases/download/v0.1.21/$asset" -OutFile "previous/$asset"
+          $actual = (Get-FileHash "previous/$asset" -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $env:PREVIOUS_SHA256) { throw 'Previous bundle checksum mismatch' }
+          $bundle = Get-Item bundles/*-windows-x64.mcpb
+          python scripts/smoke_desktop_bundle.py $bundle.FullName --previous "previous/$asset"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-windows-x64

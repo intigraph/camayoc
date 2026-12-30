@@ -60,6 +60,18 @@ refusal of an external interface command, and recall after a complete restart.
 Release publication depends on both native proofs and attaches both bundles and
 their checksums alongside the existing source and wheel artifacts.
 
+On macOS arm64, macOS Intel and Windows x64 the workflow also proves an upgrade.
+It downloads the released v0.1.21 bundle, checks it against a pinned SHA256, and
+runs `smoke_desktop_bundle.py <new bundle> --previous <old bundle>`. The old
+bundle records a decision and a preference and stops. The proof then deletes the
+bundle folder, unpacks the new bundle in its place, recalls both records, adds a
+decision, and recalls all three after a restart. This shows that the packed
+programs keep memory when the extension folder is replaced. It does not show how
+Claude Desktop itself installs an update, or an upgrade on a real user's machine
+with an existing store. It covers v0.1.21 as the only old version, and a change
+of the bundled store version only when the two bundles contain different ones.
+The manual acceptance steps below stay open.
+
 ### Developer ID signing and notarization
 
 With Developer ID credentials configured, the macOS job signs every Mach-O file

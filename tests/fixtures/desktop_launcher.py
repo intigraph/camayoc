@@ -1,4 +1,4 @@
-"""Synthetic frozen entry point with a single-decision file store."""
+"""Synthetic frozen entry point with a small file store."""
 import json
 import os
 from pathlib import Path
@@ -13,16 +13,25 @@ def trace(event):
         print(event, file=stream)
 
 
+def load():
+    return json.loads(database.read_text()) if database.exists() else {}
+
+
 def record(entity, values, **kwargs):
     trace('record')
-    with database.open('x') as stream:
-        json.dump({values['topic']: values['chose']}, stream)
-    return memory.Outcome(0)
+    rows = load()
+    assert values['topic'] not in rows
+    row = {'iri': f"urn:test:{entity}:{values['topic']}", 'entity': entity, 'topic': values['topic'],
+           'body': values.get('chose') or values.get('prefers'), 'person': values.get('person')}
+    database.write_text(json.dumps({**rows, row['topic']: row}))
+    return memory.Outcome(0, [], {'iri': row['iri'], 'status': 'recorded'})
 
 
 def recall(entity, filters, **kwargs):
     trace('recall')
-    return memory.Outcome(0, [json.loads(database.read_text())[filters['topic']]])
+    rows = [row for row in load().values() if row['entity'] == entity
+            and all(row[name] == value for name, value in filters.items() if value)]
+    return memory.Outcome(0, [row['body'] for row in rows], {'rows': rows})
 
 
 sys.executable = str(Path(__file__).resolve())
