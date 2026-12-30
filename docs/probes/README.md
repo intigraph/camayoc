@@ -20,3 +20,6 @@ The [pinned issuer exchange](gemini/README.md#pinned-issuer-exchange) requires
 a separate local checkout and offline Go module proxy. The desktop platform
 simulations and the issuer exchange leave native installation and provider
 sign-in unverified.
+
+The [connector and issuer probe](connector-issuer/README.md) runs our server against the
+real tsidp handlers for all three clients. It has the same two requirements.
