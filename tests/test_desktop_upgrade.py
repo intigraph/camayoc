@@ -59,13 +59,16 @@ def call(name, **arguments):
 
 @requires_quipu_server
 class DesktopUpgrade(unittest.TestCase):
-    def session(self, home, mode, *requests):
-        proc = subprocess.run(
+    def launch(self, home, mode, *requests):
+        return subprocess.run(
             [sys.executable, __file__, mode], cwd=home,
             env={'HOME': str(home), 'PATH': os.environ['PATH'], 'PYTHONPATH': str(ROOT)},
             input=''.join(json.dumps(r) + '\n' for r in requests),
             text=True, capture_output=True, timeout=90,
         )
+
+    def session(self, home, mode, *requests):
+        proc = self.launch(home, mode, *requests)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         replies = proc.stdout.splitlines()
         self.assertEqual(len(replies), len(requests), proc.stderr)
@@ -75,33 +78,51 @@ class DesktopUpgrade(unittest.TestCase):
             self.assertFalse(reply['result'].get('isError'), reply)
             yield reply['result']['structuredContent']
 
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.home = home = Path(directory.name).resolve()
+        (home / 'quipu-server').symlink_to(Path(QUIPU_SERVER).resolve())
+        old = [call('recall_decision', topic='notes'), call('recall_preference', person='owner')]
+        decision, preference = self.session(home, 'legacy', *old)
+        for result, kind, topic, body in (
+            (decision, 'decision', 'notes', 'Keep notes here.'),
+            (preference, 'preference', 'tea', 'Green tea please.'),
+        ):
+            [row] = result['rows']
+            self.assertEqual(row['iri'], f'{memory.ns()}mem/{kind}/owner/{topic}/20250101T000000Z')
+            self.assertEqual(row['body'], body)
+
+        self.write = call('record_decision', by='owner', about='owner', topic='fruit',
+                          door='two-way', chose='Choose apricots.')
+        self.old = old
+        self.original = decision['rows'], preference['rows']
+
+    def test_interrupted_upgrade_and_restart(self):
+        failed = self.launch(self.home, 'interrupt', self.write)
+        self.assertEqual(failed.returncode, 3, failed.stderr)
+        self.assertIn('local memory unavailable: interrupted query registration', failed.stderr)
+        self.assertEqual(failed.stdout, '')
+
+        for attempt in ('retry', 'restart'):
+            with self.subTest(attempt=attempt):
+                # Both decisions concern the owner, even if the new topic never existed.
+                decision, preference = self.session(
+                    self.home, 'current', call('recall_decision', about='owner'),
+                    call('recall_preference', person='owner'))
+                self.assertEqual((decision['rows'], preference['rows']), self.original)
+
     def test_upgrade_and_restart(self):
-        with tempfile.TemporaryDirectory() as directory:
-            home = Path(directory).resolve()
-            (home / 'quipu-server').symlink_to(Path(QUIPU_SERVER).resolve())
-            old = [call('recall_decision', topic='notes'), call('recall_preference', person='owner')]
-            decision, preference = self.session(home, 'legacy', *old)
-            for result, kind, topic, body in (
-                (decision, 'decision', 'notes', 'Keep notes here.'),
-                (preference, 'preference', 'tea', 'Green tea please.'),
-            ):
-                [row] = result['rows']
-                self.assertEqual(row['iri'], f'{memory.ns()}mem/{kind}/owner/{topic}/20250101T000000Z')
-                self.assertEqual(row['body'], body)
+        first, second, saved = self.session(self.home, 'current', *self.old, self.write)
+        self.assertEqual((first['rows'], second['rows']), self.original)
+        self.assertEqual(saved['status'], 'recorded')
 
-            write = call('record_decision', by='owner', about='owner', topic='fruit',
-                         door='two-way', chose='Choose apricots.')
-            first, second, saved = self.session(home, 'current', *old, write)
-            self.assertEqual(first['rows'], decision['rows'])
-            self.assertEqual(second['rows'], preference['rows'])
-            self.assertEqual(saved['status'], 'recorded')
-
-            first, second, new = self.session(home, 'current', *old, call('recall_decision', topic='fruit'))
-            self.assertEqual(first['rows'], decision['rows'])
-            self.assertEqual(second['rows'], preference['rows'])
-            [row] = new['rows']
-            self.assertEqual(row['iri'], saved['iri'])
-            self.assertEqual(row['body'], 'Choose apricots.')
+        first, second, new = self.session(
+            self.home, 'current', *self.old, call('recall_decision', topic='fruit'))
+        self.assertEqual((first['rows'], second['rows']), self.original)
+        [row] = new['rows']
+        self.assertEqual(row['iri'], saved['iri'])
+        self.assertEqual(row['body'], 'Choose apricots.')
 
 
 if __name__ == '__main__':
@@ -109,4 +130,10 @@ if __name__ == '__main__':
                                         stdin=sys.stdin, stderr=sys.stderr)
     if sys.argv[1] == 'legacy':
         initialize.run = seed_legacy_store
+    elif sys.argv[1] == 'interrupt':
+        # Fail after the real initializer has loaded shapes and labeled the graphs.
+        def interrupt_registration(client, resources):
+            raise quipu.QuipuError('interrupted query registration')
+
+        initialize.register_queries = interrupt_registration
     sys.exit(desktop.main())
