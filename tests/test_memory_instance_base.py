@@ -2,7 +2,7 @@
 while every read still finds records minted before the change (aegis-m5s.4)."""
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from camayoc_cli import capture, memory, promote
 
@@ -127,6 +127,38 @@ class InstanceBase(unittest.TestCase):
         self.assertEqual(asked, [BASE + 'mem/decision/crew/release-path',
                                  LEGACY + 'mem/decision/crew/release-path'])
         self.assertEqual([r['iri'][-1] for r in result.data['rows']], ['2', '1'])
+
+    def test_history_limit_applies_after_merging_unique_records(self):
+        path = 'mem/decision/crew/release-path'
+        current, legacy = BASE + path, LEGACY + path
+        newest = {'iri': legacy + '/4', 'recordedAt': '2026-12-04T00:00:00Z'}
+        shared = {'iri': current + '/3', 'recordedAt': '2026-12-03T00:00:00Z'}
+        third = {'iri': legacy + '/2', 'recordedAt': '2026-12-02T00:00:00Z'}
+        oldest = {'iri': current + '/1', 'recordedAt': '2026-12-01T00:00:00Z'}
+        histories = {current: [shared, oldest], legacy: [newest, dict(shared), third]}
+
+        for limit, expected, overflow in (
+            (3, [newest, shared, third], True),
+            (4, [newest, shared, third, oldest], False),
+        ):
+            with self.subTest(limit=limit), env(BASE):
+                asked = []
+
+                def query(sparql):
+                    key, = [key for key in histories if f'<{key}>' in sparql]
+                    asked.append(key)
+                    return histories[key]
+
+                client = Mock(spec=['query'])
+                client.query.side_effect = query
+                result = memory.recall('decision', {}, history='crew/release-path',
+                                       limit=limit, client=client)
+                self.assertEqual(result.code, 0, result.lines)
+                self.assertCountEqual(asked, [current, legacy])
+                self.assertEqual(result.data['rows'], expected)
+                self.assertIs(result.data['overflow'], overflow)
+                if overflow:
+                    self.assertIn('at least 4 matches; showing 3', result.data['warning'])
 
 
 if __name__ == '__main__':
