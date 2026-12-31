@@ -44,7 +44,7 @@ def recall():
 
 @unittest.skipUnless(sys.platform == 'linux', 'Linux store-format test')
 class DesktopStoreUpgrade(unittest.TestCase):
-    def session(self, home, version, action=None, *, refused=False):
+    def session(self, home, version, action=None, *, starts=1):
         home.mkdir(exist_ok=True)
         server = home / 'quipu-server'
         server.unlink(missing_ok=True)
@@ -56,15 +56,23 @@ class DesktopStoreUpgrade(unittest.TestCase):
             state = desktop.state_directory()
             state.mkdir(parents=True, exist_ok=True)
             with closing(store_guard.Guard(state, store_guard.DESKTOP_LOCK)) as guard:
-                self.run_session(state, guard, version, action, refused)
+                self.run_session(state, guard, version, action, starts)
 
-    def run_session(self, state, guard, version, action, refused):
+    def run_session(self, state, guard, version, action, starts):
         setup = initialize.run
+        start = store_guard.Guard.start
+        servers = []
+
+        def track_start(owner, *args, **kwargs):
+            server = start(owner, *args, **kwargs)
+            servers.append(server)
+            return server
 
         def interrupt(*args):
             # The guard reaps the actual server, leaving the database in place.
-            os.kill(guard.pid, signal.SIGKILL)
-            self.assertEqual(guard.wait(timeout=10), 1)
+            self.assertEqual(len(servers), starts)
+            os.kill(servers[-1].pid, signal.SIGKILL)
+            self.assertEqual(servers[-1].wait(timeout=10), 1)
             raise InterruptedError('killed during setup')
 
         def on_ready(*args, **kwargs):
@@ -72,30 +80,17 @@ class DesktopStoreUpgrade(unittest.TestCase):
             print(f'{Path.home().name} /version: {answer["version"]}', flush=True)
             self.assertEqual(answer['version'], version, answer)
             if action is None:
-                # The failing pair never reaches query registration. Kill it
-                # after opening the database but before vocabulary loading.
-                checkpoint = 'load_vocabulary' if refused else 'register_queries'
-                with patch.object(initialize, checkpoint, interrupt):
+                with patch.object(initialize, 'register_queries', interrupt):
                     with self.assertRaisesRegex(InterruptedError, 'killed during setup'):
                         setup(*args, **kwargs)
                 return
-            if refused:
-                # Characterize this exact startup failure. Inspect the persisted
-                # queries read-only before teardown, without retrying setup.
-                with self.assertRaises(quipu.QuipuError) as failure:
-                    setup(*args, **kwargs)
-                self.assertEqual(str(failure.exception), (
-                    'ontology/core.ttl: vocabulary loaded but materialization is incomplete '
-                    '(OWL scratch generation/engine/ontology changed); run /ontology '
-                    'action=materialize on the store before relying on it. Readiness unproved.'))
-                print(f'Desktop startup refused: {failure.exception}', flush=True)
-            else:
-                setup(*args, **kwargs)
+            setup(*args, **kwargs)
             action()
 
-        with patch.object(initialize, 'run', side_effect=on_ready) as started:
+        with patch.object(store_guard.Guard, 'start', track_start), patch.object(
+                initialize, 'run', side_effect=on_ready) as started:
             desktop.run(state, guard)
-            started.assert_called_once()
+            self.assertEqual(started.call_count, starts)
 
     def check_gate(self):
         client = quipu.Client()
@@ -118,7 +113,7 @@ class DesktopStoreUpgrade(unittest.TestCase):
                 'edges': [{'source': 'doorless', 'target': 'owner', 'relation': 'about'}]})
         self.assertEqual(client.query(f'SELECT ?p WHERE {{ <{ns}doorless> ?p ?o }}'), [])
 
-    def exercise(self, old, new, *, refused=False):
+    def exercise(self, old, new, *, starts=1):
         binary(old)
         binary(new)
         directory = tempfile.TemporaryDirectory()
@@ -154,16 +149,13 @@ class DesktopStoreUpgrade(unittest.TestCase):
 
         self.session(home, old, seed)
         interrupted = shutil.copytree(home, root / 'interrupted')
-        self.session(interrupted, new, refused=refused)
-        self.session(interrupted, new, check, refused=refused)
-        if refused:
-            self.session(home, new, check, refused=True)
-        else:
-            self.session(home, new, upgrade)
-            self.session(home, new, check)
+        self.session(interrupted, new, starts=starts)
+        self.session(interrupted, new, check)
+        self.session(home, new, upgrade, starts=starts)
+        self.session(home, new, check)
         rollback = shutil.copytree(home, root / 'rollback')
         self.session(rollback, old, check)
-        self.session(rollback, new, check, refused=refused)
+        self.session(rollback, new, check, starts=starts)
 
         def negative_control():
             rows = recall()
@@ -179,5 +171,5 @@ class DesktopStoreUpgrade(unittest.TestCase):
     def test_0141_to_01927(self):
         self.exercise('0.14.1', '0.19.27')
 
-    def test_01913_to_01927_refuses_desktop_startup(self):
-        self.exercise('0.19.13', '0.19.27', refused=True)
+    def test_01913_to_01927_restarts_and_preserves_memory(self):
+        self.exercise('0.19.13', '0.19.27', starts=2)
