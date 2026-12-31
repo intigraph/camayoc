@@ -107,3 +107,42 @@ class DesktopStatePaths(unittest.TestCase):
                 guard.return_value.close.assert_called_once_with()
                 self.assertEqual(stat.S_IMODE(state.stat().st_mode), 0o700)
                 self.assertEqual((state / 'sentinel').read_bytes(), b'untouched')
+
+    def test_missing_state_below_redirected_ancestor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            home = root / 'home'
+            state = home / 'Library/Application Support/Camayoc'
+            parent = state.parent
+            parent.mkdir(parents=True)
+            parent.chmod(0o750)
+
+            # The redirected parent exists, but no profile was ever created in it.
+            target = root / 'redirected'
+            parent.rename(target)
+            parent.symlink_to(target, target_is_directory=True)
+
+            with patch.object(desktop.sys, 'platform', 'darwin'), \
+                    patch.object(Path, 'home', return_value=home), \
+                    patch.object(desktop.signal, 'signal'), \
+                    patch.object(desktop.store_guard, 'Guard') as guard, \
+                    patch.object(desktop, 'run', return_value=0) as run:
+                with patch.object(desktop.os, 'chmod', wraps=os.chmod) as chmod, \
+                        patch.object(desktop.sys, 'stderr', new_callable=io.StringIO) as errors:
+                    self.assertEqual(desktop.main(), 3)
+                self.assertIn('symlink', errors.getvalue())
+                chmod.assert_not_called()
+                guard.assert_not_called()
+                run.assert_not_called()
+                self.assertEqual(list(target.iterdir()), [])
+                self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o750)
+
+                parent.unlink()
+                target.rename(parent)
+                self.assertEqual(desktop.main(), 0)
+                guard.assert_called_once_with(state, desktop.store_guard.DESKTOP_LOCK)
+                run.assert_called_once_with(state, guard.return_value)
+                guard.return_value.close.assert_called_once_with()
+                self.assertEqual(stat.S_IMODE(state.stat().st_mode), 0o700)
+                self.assertEqual(list(state.iterdir()), [])
+                self.assertEqual(stat.S_IMODE(parent.stat().st_mode), 0o750)
