@@ -104,3 +104,46 @@ class DesktopEnvironment(unittest.TestCase):
                     self.assertIn('local memory unavailable', output.getvalue())
                 for value in (inline, from_file, session):
                     self.assertNotIn(value, output.getvalue())
+
+    def test_second_start_uses_only_its_own_endpoint_and_identity(self):
+        launches = (('first', 12345, 'dummy-first'), ('second', 23456, 'dummy-second'))
+        # The second launch inherits everything that the first one left behind.
+        parent = {'UNRELATED_SENTINEL': 'preserved'}
+        with tempfile.TemporaryDirectory() as tmp:
+            configs = []
+            for (name, port, session), (_, other_port, other_session) in zip(launches, launches[::-1]):
+                with self.subTest(launch=name):
+                    state = Path(tmp).resolve() / name
+                    state.mkdir()
+                    seen = []
+
+                    def observe(where):
+                        self.assertEqual(os.environ['UNRELATED_SENTINEL'], 'preserved')
+                        self.assertEqual(os.environ['QUIPU_AGENT'], 'claude-desktop')
+                        for value in os.environ.values():
+                            self.assertNotIn(other_session, value)
+                            self.assertNotIn(str(other_port), value)
+                        seen.append((where, desktop.quipu.server(), desktop.quipu.token()))
+
+                    def start(command, cwd, log):
+                        observe('guard')
+                        self.assertEqual(command[1:], ['--db', str(state / 'store.db'),
+                                                       '--bind', f'127.0.0.1:{port}'])
+                        self.assertEqual((cwd, log), (state, state / 'server.log'))
+                        return Mock(poll=Mock(return_value=None))
+
+                    def construct():
+                        observe('client')
+                        return Mock()
+
+                    guard = Mock()
+                    guard.start.side_effect = start
+                    with mocked_startup(state, parent, port, session) as client:
+                        client.side_effect = construct
+                        self.assertEqual(desktop.run(state, guard), 0)
+                        parent = dict(os.environ)
+                    endpoint = f'http://127.0.0.1:{port}'
+                    self.assertEqual(seen, [('guard', endpoint, session), ('client', endpoint, session)])
+                    configs.append((state / '.bobbin/config.toml', session))
+            for config, session in configs:
+                self.assertIn(f'auth_token = "{session}"', config.read_text())
