@@ -172,7 +172,7 @@ class ChatGPTConnector(core.ConnectorCase):
                 f'SELECT ?d WHERE {{ GRAPH ?g {{ ?d a <{memory.ns()}Decision> '
                 f'FILTER NOT EXISTS {{ ?d <{memory.ns()}supersededBy> ?newer }} }} }}')}
 
-        with patch.dict(core.TOKENS, tokens), patch.object(quipu, "Client", return_value=client), \
+        with patch.dict(core.TOKENS, tokens), patch.object(self.server.connector, "client_factory", lambda: client), \
                 patch.object(self.server.connector, "desk", desk):
             self.assertEqual(200, self.post({"jsonrpc": "2.0", "id": 1, "method": "ping"}, token="old")[0])
             now = 100
@@ -254,7 +254,7 @@ class ChatGPTConnector(core.ConnectorCase):
             self.assertFalse(receipt["signed"])
             return receipt
 
-        with patch.dict(core.TOKENS, tokens), patch.object(quipu, "Client", return_value=client), \
+        with patch.dict(core.TOKENS, tokens), patch.object(self.server.connector, "client_factory", lambda: client), \
                 patch.object(self.server.connector, "desk", desk):
             a = submit("good", first, 1)
             b = submit("other", second, 2)
@@ -285,7 +285,7 @@ class ChatGPTConnector(core.ConnectorCase):
 
         client = store_client(store)
         args = {"topic": topic, "context": "chat", "prefers": "Use indigo headings"}
-        with patch.object(quipu, "Client", return_value=client):
+        with patch.object(self.server.connector, "client_factory", lambda: client):
             known = self.call("recall_preference", {"person": "Operator", "context": "email"})
             self.assertIn("Use short subjects", known["content"][0]["text"])
             status, _, _ = self.post({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
