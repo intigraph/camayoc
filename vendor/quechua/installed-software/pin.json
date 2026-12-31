@@ -1,0 +1,18 @@
+{
+  "source": "https://github.com/intigraph/quechua/tree/a0e47cca849b6952432f1e8e2a871def01393deb/profiles/installed-software",
+  "release": "v0.20.0",
+  "files": [
+    {
+      "file": "iri-map.json",
+      "sha256": "ac870787aadadaba8318f69bf34ac982f406b81e04c79736a3c9c84cc1d27bdb"
+    },
+    {
+      "file": "shapes.ttl",
+      "sha256": "7006566a788e5f3e4c94dea623c7ec9e34b5ab3d274af2b12d8db58b72d6def6"
+    },
+    {
+      "file": "vocabulary.ttl",
+      "sha256": "0b6d7738f8493f5d9e83d972921d13d2f661f2c4a56e5f14d71dbb8df1f19740"
+    }
+  ]
+}

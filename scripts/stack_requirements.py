@@ -37,7 +37,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MEMBERS = ROOT / "mappings" / "stack-members.json"
 INSTANCE_NS = os.environ.get("CAMAYOC_STACK_NS", "https://camayoc.local/stack/")
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
-PREFIXES = """@prefix aegis: <http://aegis.gastown.local/ontology/> .
+PREFIXES = """@prefix q: <https://w3id.org/intigraph/quechua/ns#> .
 @prefix prov: <http://www.w3.org/ns/prov#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
@@ -146,22 +146,22 @@ def turtle(records: list[dict], ns: str = INSTANCE_NS) -> str:
         member = f"<{ns}member/{r['member']}>"
         required = r["pin"] or r["released"]
         lines = [
-            f"{member} a aegis:StackMember ;",
+            f"{member} a q:StackMember ;",
             f"    rdfs:label {q(r['member'])} ;",
-            f"    aegis:memberProgram {q(r['program'])} .",
+            f"    q:executableName {q(r['program'])} .",
             "",
-            f"<{ns}requirement/{r['member']}/{r['digest'][:32]}> a aegis:StackRequirement ;",
+            f"<{ns}requirement/{r['member']}/{r['digest'][:32]}> a q:SoftwareRequirement ;",
             f"    rdfs:label {q(r['member'] + ' required at ' + required)} ;",
-            '    aegis:sourceKind "observed" ;',
-            f"    aegis:requirementFor {member} ;",
-            f"    aegis:releasedVersion {q(r['released'])} ;",
+            '    q:sourceKind "observed" ;',
+            f"    q:requirementFor {member} ;",
+            f"    q:releasedVersion {q(r['released'])} ;",
         ]
         if r["pin"]:
-            lines.append(f"    aegis:reviewedPin {q(r['pin'])} ;")
+            lines.append(f"    q:reviewedPin {q(r['pin'])} ;")
         lines += [
-            f"    aegis:requiredFrom {q(r['required_from'])}^^xsd:dateTime ;",
-            f"    aegis:sourcedAt {q(r['sourced_at'])}^^xsd:dateTime ;",
-            f"    aegis:requiredOnRole {' , '.join(q(role) for role in r['roles'])} ;",
+            f"    q:requiredFrom {q(r['required_from'])}^^xsd:dateTime ;",
+            f"    q:sourcedAt {q(r['sourced_at'])}^^xsd:dateTime ;",
+            f"    q:requiredOnRole {' , '.join(q(role) for role in r['roles'])} ;",
             f"    prov:wasDerivedFrom {' , '.join(f'<{s}>' for s in r['sources'])} .",
         ]
         blocks.append("\n".join(lines) + "\n")
