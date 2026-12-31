@@ -714,6 +714,13 @@ fails again or memory is missing, quit and seek help with the extension
 version, operating system and redacted error message. Keep both copies
 intact. Do not overwrite the store or assume an older release can read it.</li>
 </ol>
+<p>In Linux x86_64 tests, Quipu 0.14.1 reopened copies upgraded to 0.19.13
+or 0.19.27 and recalled both decisions (including one written after the
+upgrade) and the preference exactly once, with unchanged identifiers and
+text. Desktop setup failed when moving from 0.19.13 to 0.19.27. Going back
+to 0.19.13 on a copy recovered both original records. These tests cover the
+database format only. They do not establish rollback support on macOS or
+Windows.</p>
 <p>What the tests cover:</p>
 <ul>
 <li>Linux: a real server, with <code>cy</code> ended by SIGKILL, a leftover lock file, and a
