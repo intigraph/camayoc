@@ -107,7 +107,9 @@ MAX_SEARCH = 25
 MAX_ENTITY_ROWS = 200
 INTROSPECTION_TIMEOUT_S = 10.0
 CLOCK_SKEW_S = 60
-MAX_UNCONFIRMED = 8  # requests that wait for the issuer with a token it has not confirmed before
+# Requests that wait for the issuer with a token it has not confirmed before. A waiting line in front of
+# fewer places would hold just as many connections and answer later.
+MAX_UNCONFIRMED = 20
 MAX_CONFIRMED = 64
 CONNECTOR_AGENT = "camayoc-connector"
 _GRAPH_IRI = re.compile(r'^(?:[a-z][a-z0-9+.-]*://|urn:)[^\s<>"{}|\\^`\x00-\x1f\x7f]+$', re.I)
@@ -272,6 +274,20 @@ class _IssuerReply(http.client.HTTPResponse):
         self.fp = io.BufferedReader(_Input(sock, deadline, self.fp))
 
 
+class _IssuerConnection(http.client.HTTPConnection):
+    """A connection whose TLS handshake gets only the time that connecting has left."""
+
+    deadline = math.inf
+
+    def connect(self):
+        super().connect()
+        self.sock.settimeout(self.deadline - time.monotonic())
+
+
+class _IssuerTLSConnection(http.client.HTTPSConnection, _IssuerConnection):
+    """HTTPSConnection.connect calls _IssuerConnection.connect, and then starts the handshake."""
+
+
 class Introspector:
     """RFC 7662 token introspection, held to this resource's issuer and audience."""
 
@@ -285,9 +301,9 @@ class Introspector:
             if not url.hostname or url.username is not None or url.fragment or url.port == 0:
                 raise ValueError
             if url.scheme == "https":
-                self.connection = http.client.HTTPSConnection
+                self.connection = _IssuerTLSConnection
             elif url.scheme == "http" and ipaddress.ip_address(url.hostname).is_loopback:
-                self.connection = http.client.HTTPConnection
+                self.connection = _IssuerConnection
             else:
                 raise ValueError
         except ValueError:
@@ -306,6 +322,7 @@ class Introspector:
         limit = 64 * 1024
         try:
             conn = self.connection(self.host, self.port, timeout=deadline - time.monotonic())
+            conn.deadline = deadline
             conn.response_class = functools.partial(_IssuerReply, deadline=deadline)
             try:
                 conn.connect()
@@ -872,7 +889,7 @@ class Connector:
 REQUEST_SECONDS = 15.0
 SEND_SECONDS = 15.0
 MAX_REQUESTS = 32
-MAX_SLOW_HEADERS = 16  # with MAX_UNCONFIRMED, this leaves places for signed-in requests
+MAX_SLOW_HEADERS = 16  # together with MAX_UNCONFIRMED this can fill every place, see the README
 HEADER_GRACE_SECONDS = 0.15
 MAX_NESTING = 64
 
