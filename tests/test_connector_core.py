@@ -169,9 +169,14 @@ class AuthenticationA1(ConnectorCase):
         self.assertEqual(403, status)
 
     def test_unreachable_issuer_fails_closed(self):
-        self.server.connector.introspector.config.introspection_url = f"http://127.0.0.1:{closed_port()}/i"
-        status, _, _ = self.post({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
-        self.assertEqual(401, status)
+        request = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+        with patch.object(self.config, "introspection_url", f"http://127.0.0.1:{closed_port()}/i"):
+            with patch.object(self.server.connector, "introspector", front.Introspector(self.config)):
+                status, headers, _ = self.post(request)
+                self.assertEqual(503, status)
+                self.assertNotIn("WWW-Authenticate", headers)
+                self.assertEqual([], Quipu.calls)
+        self.assertEqual(200, self.post(request)[0])
 
     def test_stateless_json_transport(self):
         status, headers, body = self.post({"jsonrpc": "2.0", "id": 1, "method": "initialize",

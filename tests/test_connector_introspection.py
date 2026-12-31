@@ -1,0 +1,104 @@
+"""Offline checks for the connector's issuer boundary."""
+import base64
+import contextlib
+import io
+import json
+import secrets
+import time
+from dataclasses import replace
+from unittest.mock import patch
+
+import test_connector_core as core
+
+TOKEN = secrets.token_hex(16)
+SECRET = secrets.token_hex(16)
+ACTIVE = json.dumps({**core.TOKENS["good"], "exp": 4102444800}).encode()
+REQUEST = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+           "params": {"name": "quipu_search", "arguments": {"query": "example"}}}
+
+
+class Introspection(core.ConnectorCase):
+    def setUp(self):
+        super().setUp()
+        self.config.introspection_client_id = "client"
+        self.config.introspection_secret = SECRET
+
+    def test_endpoint_policy(self):
+        for url in ("http://issuer.example.test/i", "ftp://127.0.0.1/i", "https:///i",
+                    "http://127.0.0.1.example.test/i", "https://issuer.example.test:bad/i"):
+            with self.subTest(url=url), self.assertRaises(core.front.ConfigError):
+                core.front.Introspector(replace(self.config, introspection_url=url))
+        for url in ("https://issuer.example.test/i", "http://[::1]/i"):
+            core.front.Introspector(replace(self.config, introspection_url=url))
+
+    def check_failure(self, status=200, body=b"", location=None, slow=False, length=True):
+        class Reply(core.Issuer):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                if slow:
+                    time.sleep(0.3)
+                    return
+                self.send_response(status)
+                if location:
+                    self.send_header("Location", location)
+                if length:
+                    self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        log = io.StringIO()
+        core.Quipu.calls.clear()
+        with patch.object(self.issuer, "RequestHandlerClass", Reply), contextlib.redirect_stderr(log):
+            response, headers, message = self.post(REQUEST, TOKEN)
+        self.assertEqual(503, response)
+        self.assertNotIn("WWW-Authenticate", headers)
+        self.assertGreater(int(headers["Retry-After"]), 0)
+        self.assertNotIn("token", str(message).lower())
+        for value in (TOKEN, SECRET, base64.b64encode(f"client:{SECRET}".encode()).decode()):
+            self.assertNotIn(value, str((headers, message)) + log.getvalue())
+        self.assertEqual([], core.Quipu.calls)
+        with patch.dict(core.TOKENS, {TOKEN: core.TOKENS["good"]}):
+            self.assertFalse(self.call("quipu_search", {"query": "example"}, TOKEN)["isError"])
+        self.assertEqual(1, len(core.Quipu.calls))
+
+    def test_redirect_never_contacts_second_server(self):
+        hits = []
+
+        class Destination(core.Issuer):
+            def handle(self):
+                hits.append(True)
+                super().handle()
+
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(ACTIVE)
+
+            do_POST = do_GET
+
+        other = core._serve(Destination)
+        self.addCleanup(other.server_close)
+        self.addCleanup(other.shutdown)
+        try:
+            self.check_failure(302, location=f"http://127.0.0.1:{other.server_port}/i")
+        finally:
+            self.assertEqual([], hits)
+
+    def test_endpoint_errors(self):
+        for status in (401, 403, 500):
+            with self.subTest(status=status):
+                self.check_failure(status, f"{TOKEN} {SECRET}".encode())
+
+    def test_unusable_answer(self):
+        for body in (b"not JSON", b"[]", b"{}", b'{"active":"true"}'):
+            with self.subTest(body=body):
+                self.check_failure(body=body)
+
+    def test_size_limit(self):
+        for length in (True, False):
+            with self.subTest(length=length):
+                self.check_failure(body=ACTIVE.ljust(65537), length=length)
+
+    def test_timeout(self):
+        with patch.object(core.front, "INTROSPECTION_TIMEOUT_S", 0.1):
+            self.check_failure(slow=True)

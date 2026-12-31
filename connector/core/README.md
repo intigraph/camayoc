@@ -15,9 +15,11 @@ a chat app's custom connector. It needs only the standard library and
   `/.well-known/oauth-protected-resource`. A request without a bearer token gets
   401 with `WWW-Authenticate: Bearer resource_metadata="…"`. Tokens are checked
   by RFC 7662 introspection. The token must be active and unexpired, issued by
-  the configured issuer, and have this resource in its audience. If the issuer
-  can't be asked, the request is refused. A valid token whose subject isn't
-  mapped to an operator gets 403.
+  the configured issuer, and have this resource in its audience. Introspection
+  uses HTTPS (HTTP only for loopback IPs), without proxies or redirects.
+  An unreachable issuer, endpoint error or unusable reply (including replies
+  over 64 KiB) returns 503 with `Retry-After` and no challenge. Retry with the
+  same credentials. Invalid tokens get 401 and unmapped operators get 403.
 - **Identity:** the operator identity comes from the token subject
   (`CONNECTOR_SUBJECTS`). It is stamped into the field that names who ruled:
   decision `by`, directive `issuedBy` or preference `person`. A call that
