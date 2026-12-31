@@ -1,5 +1,6 @@
 """Offline read results through the MCP dispatcher."""
 import json
+import re
 import unittest
 from unittest.mock import Mock
 
@@ -22,7 +23,7 @@ class ReadSize(unittest.TestCase):
         self.connector = server.Connector(config, client_factory=lambda: self.client)
 
     def read(self, answer, tool="ask", **arguments):
-        self.client._request = Mock(return_value=answer)
+        self.client._request = Mock(side_effect=answer if isinstance(answer, list) else lambda *_: answer)
         params = {"name": "quipu_" + tool, "arguments": arguments or {"name": "example"}}
         reply = self.connector.handle({"id": 1, "method": "tools/call", "params": params}, None)
         result = json.loads(json.dumps(reply))["result"]
@@ -65,10 +66,27 @@ class ReadSize(unittest.TestCase):
             "/ask", {"name": "example", "params": {}, "graph": "urn:example:graph"})
 
     def test_search(self):
-        rows = [{"label": "😀" * 49000}] * 3
-        data = self.read({"results": rows}, "search", query="example")
-        self.cut(data, 2, 3)
-        self.assertEqual(data["results"], rows[:2])
+        """A hit has a short text of its own graphs, so the most hits there can be always fit."""
+        iris = [f"urn:example:{i}" for i in range(server.MAX_SEARCH)]
+        hits = [{"entity": iri, "graph": "urn:example:graph", "score": 1, "similarity": 1, "text": "other graph"}
+                for iri in iris]
+        texts = [{"s": iri, "p": "urn:example:p", "o": "😀" * 49000} for iri in iris]
+        data = self.read([{"results": hits, "context": {}, "context_results": hits, "insufficient_context": False},
+                          {"rows": texts}], "search", query="example", limit=server.MAX_SEARCH)
+        self.assertEqual(["results"], list(data))
+        self.assertEqual(iris, [hit["entity"] for hit in data["results"]])
+        for hit in data["results"]:
+            self.assertEqual({"entity", "graph", "score", "text"}, set(hit))
+            self.assertTrue(hit["text"].startswith("😀") and hit["text"].endswith("[shortened]"))
+        path, body = self.client._request.call_args.args
+        self.assertEqual("/query", path)
+        self.assertEqual(["<urn:example:graph>"], re.findall(r"FROM (\S+)", body["query"]))
+
+    def test_search_says_when_the_texts_are_not_complete(self):
+        hits = [{"entity": "urn:example:1"}, {"entity": "_:blank"}]
+        data = self.read([{"results": hits}, {"rows": [], "truncated": True}], "search", query="example")
+        self.assertEqual([{**hit, "text": ""} for hit in hits], data["results"])
+        self.assertIn("not complete", data["text_note"])
 
     def test_catalog(self):
         questions = [{"name": str(i), "params": ["query"]} for i in range(4000)]

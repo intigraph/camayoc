@@ -89,6 +89,16 @@ a chat app's custom connector. It needs only the standard library and
   `urn:stiwi:graph:job-search` is always denied, and a configuration that
   allowlists it won't start. `recall_*` reads only camayoc's own memory planes.
   There is no raw SPARQL tool and no raw Quipu write tool.
+- **Text of a search hit:** Quipu keeps one text for meaning per entity, made
+  from every graph that has facts about it. So a hit in an allowed graph could
+  show text from another graph. The connector reads the text of each hit again,
+  from the allowed graphs only, and leaves out Quipu's `context` block. One
+  trace stays: for an entity that is in both, the order of the hits by meaning
+  still depends on the other graph's text. Only Quipu can change that.
+- **Unclear end of a write:** a write is UNKNOWN after a lost connection, HTTP
+  408 or 5xx, and after an answer that is cut off or isn't JSON. The connector
+  then never says that nothing was written. Send the same call again: it can't
+  make a second record.
 - **Stored questions:** `quipu_ask` runs only the questions named in
   `CONNECTOR_QUESTIONS`, and `list` shows only those. Without that setting
   `quipu_ask` is off and `list` is empty. A stored question can name graphs of

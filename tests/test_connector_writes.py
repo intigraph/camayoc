@@ -195,12 +195,17 @@ class ConfirmWithoutAStore(core.ConnectorCase):
         [(path, body)] = sent
         self.assertEqual("/update", path)
         insert, guard = body["update"].split(" WHERE { FILTER ")
+        self.assertNotRegex(body["update"], r"GRAPH\s*[?$]", "a store with graph sets refuses this")
+        self.assertNotIn(f"GRAPH <{quipu.ROOT_GRAPH}>", body["update"], "this matches nothing")
         self.assertEqual({planes.plane_for("declared")}, set(re.findall(r"GRAPH <([^>]+)>", insert)))
         self.assertIn("supersededBy", guard)
         self.assertEqual("camayoc-connector", body["actor"])
 
-    def confirmed_write(self, answer):
-        """Send a named replacement to a store that answers the update with this: failed, text, log."""
+    def confirmed_write(self, answer, cut=False):
+        """Send a named replacement to a store that answers the update with this: failed, text, log.
+
+        A cut answer announces more bytes than it has.
+        """
         class Store(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
                 self.rfile.read(int(self.headers["Content-Length"]))
@@ -211,6 +216,8 @@ class ConfirmWithoutAStore(core.ConnectorCase):
                     self.send_response(status)
                     here = f"127.0.0.1:{self.server.server_address[1]}"
                     self.send_header("Location", f"http://127.0.0.1:{other.server_address[1]}/elsewhere")
+                    if cut:
+                        self.send_header("Content-Length", str(len(body) + 9))
                     self.end_headers()
                     self.wfile.write(body.replace("HERE", here).encode())
 
@@ -241,9 +248,17 @@ class ConfirmWithoutAStore(core.ConnectorCase):
                 ("late", (200, "{}", 1), "no answer in time from Quipu"),
                 ("gateway page", (502, "<p>HERE is down</p>", 0), "HTTP 502 <p>[Quipu] is down</p>"),
                 ("redirect", (302, "moved", 0), "Quipu answered with a redirect"),
-                ("no count", (200, "{}", 0), "did not say whether it wrote")):
+                ("no count", (200, "{}", 0), "did not say whether it wrote"),
+                ("no object", (200, "[1]", 0), "did not say whether it wrote"),
+                ("time limit", (408, '{"error": "query timeout at HERE"}', 0), "HTTP 408 query timeout at [Quipu]"),
+                ("time limit, no JSON", (408, "", 0), "HTTP 408"),
+                ("gateway page about a refusal", (502, "<p>HTTP 403</p>", 0), "HTTP 502 <p>HTTP 403</p>"),
+                ("web page", (200, "<html>Welcome to HERE</html>", 0), "the answer to /update is not readable JSON"),
+                ("half of the JSON", (200, '{"asserted": ', 0), "the answer to /update is not readable JSON"),
+                ("cut off", (200, '{"asserted": 1}', 0), "the answer to /update was cut off"),
+                ("cut off error page", (502, "<p>down</p>", 0), "HTTP 502 the error text was cut off")):
             with self.subTest(name):
-                failed, text, log = self.confirmed_write(answer)
+                failed, text, log = self.confirmed_write(answer, cut=name.startswith("cut off"))
                 self.assertTrue(failed)
                 self.assertTrue(text.startswith("UNKNOWN whether the record was written: "), text)
                 self.assertIn(said, text)
@@ -254,12 +269,24 @@ class ConfirmWithoutAStore(core.ConnectorCase):
         for answer, said in (
                 ((403, '{"error": "HERE is read-only"}', 0), "Nothing was written: /update failed: HTTP 403 [Quipu] is"),
                 ((400, '{"error": "Violation: the rule is too long. No facts were written"}', 0),
-                 "the rule is too long")):
+                 "the rule is too long"),
+                ((409, '["update spans writable files"]', 0), "Nothing was written: /update failed: HTTP 409"),
+                ((401, "", 0), "Nothing was written: Quipu refused the credential (HTTP 401)")):
             with self.subTest(said):
                 failed, text, _ = self.confirmed_write(answer)
                 self.assertTrue(failed)
                 self.assertNotIn("UNKNOWN", text)
                 self.assertIn(said, text)
+
+    def test_an_error_names_no_ipv6_address_of_the_store(self):
+        page = ("<p>bad gateway: [::1]:3030</p> [::1] ::1 ::1: refused, ::1:3030, http://[::1]:3030/update; "
+                "other host: [2001:db8::1]:3030")
+        with patch.dict(os.environ, {"QUIPU_SERVER": "http://[::1]:3030"}), \
+                patch.object(quipu.Client, "_request", side_effect=quipu.QuipuError(page)), \
+                self.assertRaises(quipu.QuipuError) as caught:
+            front.StoreClient()._request("/update", {})
+        self.assertEqual("<p>bad gateway: [Quipu]</p> [Quipu] [Quipu] [Quipu]: refused, [Quipu], "
+                         "http://[Quipu]/update; other host: [2001:db8::1]:3030", str(caught.exception))
 
     def test_planes_in_different_stores_refuse_before_anything_is_sent(self):
         routes, token = Path(self.state.name, "routes.json"), Path(self.state.name, "token")
@@ -295,6 +322,11 @@ class NoSecondSigningPath(unittest.TestCase):
 
 class ScratchStore(unittest.TestCase):
     """A real quipu-server on a throwaway store, with a connector and a curator. No tests of its own."""
+    SERVER = QUIPU_MEMORY_SERVER
+
+    @classmethod
+    def before_start(cls, home):
+        """Change the closed store or its configuration. The server starts after this."""
 
     @classmethod
     def setUpClass(cls):
@@ -316,11 +348,12 @@ class ScratchStore(unittest.TestCase):
                   "--expires-at", str(int(time.time()) + 86400))
         cls.quipu("signer", "protect-graph", B["answerGraph"])
         cls.quipu("signer", "enable")
+        cls.before_start(home)
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             bind = f"127.0.0.1:{s.getsockname()[1]}"
         cls.base = "http://" + bind
-        cls.server = subprocess.Popen([QUIPU_MEMORY_SERVER, "--db", "store.db", "--bind", bind], cwd=home,
+        cls.server = subprocess.Popen([cls.SERVER, "--db", "store.db", "--bind", bind], cwd=home,
                                       env=cls.server_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         cls.addClassCleanup(cls.server.wait, 10)
         cls.addClassCleanup(cls.server.terminate)
@@ -351,9 +384,9 @@ class ScratchStore(unittest.TestCase):
         cls.who = {**WHO, "audience": probe["challenge"]["audience"]}
 
     @classmethod
-    def quipu(cls, *args):
-        binary = Path(QUIPU_MEMORY_SERVER).with_name("quipu")
-        done = subprocess.run([str(binary), *args, "--db", "store.db"], cwd=cls.temp.name, env=cls.server_env,
+    def quipu(cls, *args, db="store.db"):
+        binary = Path(cls.SERVER).with_name("quipu")
+        done = subprocess.run([str(binary), *args, "--db", db], cwd=cls.temp.name, env=cls.server_env,
                               capture_output=True, text=True, timeout=60)
         if done.returncode:
             raise AssertionError(f"quipu {args[:2]}: {done.stderr}")
@@ -693,6 +726,92 @@ class LiveStore(ScratchStore):
             error, text, data = self.write("record_directive", self.LATER, rule="Second", supersede=first)
         self.assertEqual((False, "superseded"), (error, data.get("status")), text)
         self.assertEqual([data["iri"]], self.current("record_directive"))
+
+    def test_after_a_time_limit_the_answer_claims_nothing_and_a_repeat_makes_no_second_record(self):
+        """HTTP 408 can come while the store still works on the write. Here it lands before or after the repeat."""
+        real = front.StoreClient._open
+
+        def out_of_time(client, req, timeout):
+            if not req.full_url.endswith("/update"):
+                return real(client, req, timeout)
+            waiting.append((client, req))
+            raise urllib.error.HTTPError(req.full_url, 408, "", {}, io.BytesIO(b'{"error": "query timeout"}'))
+
+        def land():
+            [(client, req)] = waiting
+            with real(client, req, 20) as resp:
+                return json.load(resp)["asserted"]
+
+        for before_the_repeat in (True, False):
+            with self.subTest(before_the_repeat=before_the_repeat):
+                self.setUp()
+                waiting, first = [], self.write("record_directive")[2]["iri"]
+                again = {"rule": "Second", "supersede": first}
+                with patch.object(front.StoreClient, "_open", out_of_time):
+                    error, text, data = self.write("record_directive", self.LATER, **again)
+                self.assertEqual((True, {}), (error, data))
+                self.assertIn("UNKNOWN whether the record was written: /update failed: HTTP 408", text)
+                self.assertNotIn("Nothing was written", text)
+                self.assertNotIn("Not recorded", text)
+                if before_the_repeat:
+                    self.assertGreater(land(), 0)
+                error, text, data = self.write("record_directive", "2031-01-01T00:01:00Z", **again)
+                self.assertEqual((False, "unchanged" if before_the_repeat else "superseded"),
+                                 (error, data["status"]), text)
+                if not before_the_repeat:
+                    self.assertEqual(0, land())
+                self.assertEqual([data["iri"]], self.current("record_directive"))
+                written = self.rows(f"GRAPH <{planes.plane_for('declared')}> {{ ?s <{A}appliesTo> <{A}{self.about}> }}")
+                self.assertEqual({first, data["iri"]}, {row["s"] for row in written})
+
+    def move_to_root(self, iri):
+        plane = planes.plane_for("declared")
+        self.update(f"INSERT {{ <{iri}> ?p ?o }} WHERE {{ GRAPH <{plane}> {{ <{iri}> ?p ?o }} }}")
+        self.update(f"DELETE {{ GRAPH <{plane}> {{ <{iri}> ?p ?o }} }} WHERE {{ GRAPH <{plane}> {{ <{iri}> ?p ?o }} }}")
+        self.assertEqual({}, self.facts(iri, "declared"))
+        self.assertEqual([iri], self.current("record_directive"))
+
+    def test_a_record_in_root_counts_too(self):
+        first = self.write("record_directive")[2]["iri"]
+        self.move_to_root(first)
+        error, text, data = self.write("record_directive", self.LATER, rule="Second", supersede=first)
+        self.assertEqual((False, "superseded"), (error, data.get("status")), text)
+        self.assertEqual([data["iri"]], self.current("record_directive"))
+
+    def test_a_record_that_lands_in_root_at_the_same_moment_is_not_passed_over(self):
+        real, landed = quipu.Client.write_if, []
+
+        def later(client, *args):
+            if not landed:
+                landed.append(None)
+                landed[0] = self.write("record_directive", "2026-01-01T00:00:00Z", rule="Landed first")[2]["iri"]
+                self.move_to_root(landed[0])
+            return real(client, *args)
+
+        with patch.object(quipu.Client, "write_if", later):
+            error, text, data = self.write("record_directive", self.LATER)
+        self.assertEqual((True, "exists", landed[0]), (error, data.get("status"), data.get("iri")), text)
+        self.assertEqual(landed, self.current("record_directive"))
+
+    def test_a_record_that_changed_in_place_is_not_replaced(self):
+        """The call names the record, but its content is no longer what the connector read."""
+        real, first = quipu.Client.write_if, self.write("record_directive")[2]["iri"]
+        plane = planes.plane_for("declared")
+
+        def changed_before(client, *args):
+            self.rewrite_rule(first, "Changed meanwhile.")
+            self.update(f'DELETE {{ GRAPH <{plane}> {{ <{first}> <{A}contentHash> ?old }} }} '
+                        f'INSERT {{ GRAPH <{plane}> {{ <{first}> <{A}contentHash> "sha256:{"1" * 64}" }} }} '
+                        f'WHERE {{ GRAPH <{plane}> {{ <{first}> <{A}contentHash> ?old }} }}')
+            return real(client, *args)
+
+        with patch.object(quipu.Client, "write_if", changed_before):
+            error, text, data = self.write("record_directive", self.LATER, rule="Second", supersede=first)
+        self.assertTrue(error, text)
+        self.assertIn("Nothing was written", text)
+        self.assertEqual(("exists", first, "Changed meanwhile."), (data["status"], data["iri"], data["text"]))
+        self.assertEqual([first], self.current("record_directive"))
+        self.assertNotIn(A + "supersededBy", self.facts(first, "declared"))
 
     def test_a_shape_refusal_keeps_its_plain_words(self):
         with patch.object(memory, "iso", lambda t: "not a time"):

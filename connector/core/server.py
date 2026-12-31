@@ -44,7 +44,7 @@ The connector is only a resource server (RFC 9728). It never issues tokens.
   configuration that allowlists a denied graph does not start.
   ``recall_*`` reads only camayoc's own memory planes. ``quipu_ask`` runs only
   the questions the configuration names, because a stored question can name
-  graphs of its own.
+  graphs of its own. A search hit shows only its text from the allowlisted graphs.
 - **Stored text is data.** The instructions and every read tool say so, and a
   recalled record is always one line. A cut answer says that it is cut.
 - **Quipu is reached directly.** No redirect, no proxy from the environment, and
@@ -114,6 +114,7 @@ METADATA_PATH = "/.well-known/oauth-protected-resource"
 MAX_BODY = 1024 * 1024
 MAX_SEARCH = 25
 MAX_ENTITY_ROWS = 200
+MAX_HIT_TEXT = 1000
 INTROSPECTION_TIMEOUT_S = 10.0
 CLOCK_SKEW_S = 60
 # Requests that wait for the issuer with a token it has not confirmed before. A waiting line in front of
@@ -648,7 +649,10 @@ class StoreClient(quipu.Client):
             # A gateway's own error page can name the host behind it.
             text = str(exc)
             for host in self._hosts():
-                text = re.sub(rf"\b{re.escape(host)}\b(:\d+)?", "[Quipu]", text, flags=re.I)
+                name = rf"\b{re.escape(host)}\b(:\d+)?"
+                if ":" in host:  # IPv6: it can start with a colon, and stands in brackets before a port
+                    name = rf"(?<![\w:])\[?{re.escape(host)}\]?(:\d+)?(?!:?\w)"
+                text = re.sub(name, "[Quipu]", text, flags=re.I)
             raise quipu.QuipuError(text) from None
 
     def _hosts(self):
@@ -851,11 +855,42 @@ class Connector:
             return scope
         asked = arguments.get("limit")
         limit = max(1, min(MAX_SEARCH, asked if isinstance(asked, int) and not isinstance(asked, bool) else 10))
-        answer = self.client_factory().search(query, graphs=scope, limit=limit)
+        client = self.client_factory()
+        answer = client.search(query, graphs=scope, limit=limit, verbose=True)
+        if isinstance(answer, dict) and answer.get("results"):
+            answer = self._only_from(scope, client, answer)
         if asked is not None and asked != limit and isinstance(answer, dict):
             answer = {**answer, "limit_note": f"The requested limit was changed to {limit}. "
                                               f"This connector accepts 1 to {MAX_SEARCH}."}
         return self._read_json(answer)
+
+    @staticmethod
+    def _only_from(scope: list[str], client, answer: dict) -> dict:
+        """The hits with a text from these graphs only.
+
+        Quipu keeps one text for meaning per entity, made from every graph that has facts about it. A hit in
+        an allowed graph can carry the text of another graph, and the context block is computed from it.
+        """
+        hits = [hit for hit in answer["results"] if isinstance(hit, dict)]
+        iris = {hit["entity"] for hit in hits if isinstance(hit.get("entity"), str) and _GRAPH_IRI.match(hit["entity"])}
+        limit, found = MAX_SEARCH * MAX_ENTITY_ROWS, {"rows": []}
+        if iris:
+            found = client._request("/query", {"verbose": True, "query": (
+                f"SELECT ?s ?p ?o {' '.join(f'FROM <{g}>' for g in scope)} WHERE {{ "
+                f"VALUES ?s {{ {' '.join(f'<{iri}>' for iri in sorted(iris))} }} ?s ?p ?o FILTER(isLiteral(?o)) }} "
+                f"LIMIT {limit}")})
+        label, facts = "http://www.w3.org/2000/01/rdf-schema#label", {}
+        for row in found.get("rows", []):
+            s, p, o = (quipu.value(row[key]) for key in ("s", "p", "o"))
+            facts.setdefault(s, set()).add((p != label, p, o))
+        texts = {iri: _shorten(". ".join(dict.fromkeys(o for _, _, o in sorted(rows))), MAX_HIT_TEXT)
+                 for iri, rows in facts.items()}
+        kept = {k: v for k, v in answer.items() if k not in ("context", "context_results", "insufficient_context")}
+        kept["results"] = [{**{k: hit[k] for k in ("entity", "graph", "score") if k in hit},
+                            "text": texts.get(hit.get("entity"), "")} for hit in hits]
+        if found.get("truncated") or len(found.get("rows", [])) >= limit:
+            kept["text_note"] = "Some texts are not complete. Read an entity with quipu_entity."
+        return kept
 
     def _ask(self, arguments: dict) -> memory.Outcome:
         name = arguments.get("name")
