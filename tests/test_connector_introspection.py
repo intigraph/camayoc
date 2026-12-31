@@ -5,8 +5,10 @@ import io
 import json
 import os
 import secrets
+import threading
 import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from unittest.mock import patch
 
@@ -115,3 +117,49 @@ class Introspection(core.ConnectorCase):
     def test_timeout(self):
         with patch.object(core.front, "INTROSPECTION_TIMEOUT_S", 0.1):
             self.check_failure(slow=True)
+
+    def test_silent_issuer_releases_all_listener_slots(self):
+        capacity = core.front.MAX_REQUESTS
+        entered = threading.Semaphore(0)
+        release = threading.Event()
+
+        class Silent(core.Issuer):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                entered.release()
+                release.wait(8)
+
+        log = io.StringIO()
+        slots = self.server.slots
+        with patch.object(self.issuer, "RequestHandlerClass", Silent), \
+                patch.object(core.front, "INTROSPECTION_TIMEOUT_S", 2), \
+                contextlib.redirect_stderr(log), ThreadPoolExecutor(capacity) as pool:
+            deadline = time.monotonic() + 5
+            pending = []
+            try:
+                # Stagger connections so the listen backlog is never the bottleneck.
+                for _ in range(capacity):
+                    pending.append(pool.submit(self.post, REQUEST, TOKEN))
+                    self.assertTrue(entered.acquire(timeout=1))
+                self.assertFalse(slots.acquire(blocking=False))
+                for request in pending:
+                    status, headers, _ = request.result(timeout=deadline - time.monotonic())
+                    self.assertEqual(503, status)
+                    self.assertIn("Retry-After", headers)
+                    self.assertNotIn("WWW-Authenticate", headers)
+                with contextlib.ExitStack() as held:
+                    for _ in range(capacity):
+                        self.assertTrue(slots.acquire(timeout=deadline - time.monotonic()))
+                        held.callback(slots.release)
+                self.assertLess(time.monotonic(), deadline)
+            finally:
+                release.set()
+
+        self.assertEqual([], core.Quipu.calls)
+        self.assertNotIn(TOKEN, log.getvalue())
+        self.assertNotIn(SECRET, log.getvalue())
+        records = [json.loads(line) for line in log.getvalue().splitlines()]
+        self.assertEqual([(503, "-")] * capacity,
+                         [(r["status"], r["identity"]) for r in records])
+        with patch.dict(core.TOKENS, {TOKEN: core.TOKENS["good"]}):
+            self.assertFalse(self.call("quipu_search", {"query": "example"}, TOKEN)["isError"])
