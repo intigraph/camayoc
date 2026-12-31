@@ -252,6 +252,21 @@ class Workflows(unittest.TestCase):
                 (root / missing).unlink()
                 self.assertNotEqual(self.merge_checksums(root).returncode, 0)
 
+    def test_release_checksum_merge_refuses_a_receipt_without_its_bundle(self):
+        for missing in self.BUNDLES.values():
+            with self.subTest(missing=missing), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                self.release_files(root)
+                (root / missing).unlink()
+                self.assertTrue(all((root / name).is_file() for name in self.BUNDLES))
+                result = self.merge_checksums(root)
+                self.assertNotEqual(result.returncode, 0)
+                # The source archive and the other bundles still verify.
+                self.assertEqual(
+                    {line for line in result.stdout.splitlines() if line.endswith(': OK')},
+                    {f'{name}: OK' for name in ('src.tar.gz', *self.BUNDLES.values()) if name != missing})
+                self.assertIn(f'{missing}: FAILED open or read', result.stdout)
+
     def test_pull_request_skips_every_secret_even_with_full_credentials(self):
         workflow = yaml.safe_load((ROOT / '.github/workflows/desktop-bundle.yml').read_text())
         bundle = workflow['jobs']['bundle']
