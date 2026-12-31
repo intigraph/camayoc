@@ -11,6 +11,15 @@ a chat app's custom connector. It needs only the standard library and
   `application/json` reply out. There is no session id, GET stream or SSE.
   A notification gets 202, a batch gets 400, and an unknown method gets
   JSON-RPC method-not-found.
+- **Request limits** allow 32 concurrent connections. Excess connections close
+  immediately. Headers and body share 15 seconds, including sign-in. While 24
+  clients are reading headers, new clients have 150 ms to finish headers.
+  This leaves room for prompt requests but cannot reserve places by identity
+  before the issuer verifies a token. Running tools have no request deadline.
+  Interrupting a write could leave its outcome unknown. Each request logs one
+  JSON line to stderr with UTC time, status, elapsed milliseconds, recognized
+  method and tool, and mapped identity. Local close codes include 408 for a
+  deadline, 499 for disconnect and 503 for capacity.
 - **Authentication:** RFC 9728 metadata is served at
   `/.well-known/oauth-protected-resource`. A request without a bearer token gets
   401 with `WWW-Authenticate: Bearer resource_metadata="…"`. Tokens are checked
