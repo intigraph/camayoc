@@ -516,10 +516,9 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 class StoreClient(quipu.Client):
     """Quipu at its configured address only, and no error text that names the address."""
 
-    _direct = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
-
     def _open(self, req, timeout):
-        return self._direct.open(req, timeout=timeout)
+        direct = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+        return direct.open(req, timeout=timeout)
 
     def _request(self, path, body=None, timeout=None):
         try:
