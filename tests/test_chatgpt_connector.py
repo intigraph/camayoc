@@ -23,8 +23,17 @@ def store_client(store):
     def knot(turtle, graph, actor, source):
         store.load(turtle, RdfFormat.TURTLE, to_graph=NamedNode(graph))
 
+    def request(path, body):
+        assert path == "/update", path
+        before = len(store)
+        store.update(body["update"])
+        return {"asserted": len(store) - before}
+
+    guarded = quipu.Client("http://127.0.0.1:9")
+    guarded._request = request
     client = Mock(spec=quipu.Client)
     client.query.side_effect = query
+    client.write_if.side_effect = guarded.write_if
     client.knot.side_effect = knot
     client.ask.side_effect = quipu.QuipuError("unknown stored query")
     return client
@@ -294,11 +303,16 @@ class ChatGPTConnector(core.ConnectorCase):
             self.assertEqual(403, status)
             denied = self.call("record_preference", {**args, "person": "Other"})
             self.assertTrue(denied["isError"])
-            client.knot.assert_not_called()
+            client.write_if.assert_not_called()
             written = self.call("record_preference", args)
             self.assertFalse(written["isError"], written)
-            client.knot.assert_called_once()
-            self.assertEqual(planes.plane_for("declared"), client.knot.call_args.args[1])
+            client.write_if.assert_called_once()
+            client.knot.assert_not_called()
+            self.assertEqual([planes.plane_for("declared")], list(client.write_if.call_args.args[0]))
+            other = self.call("record_preference", {**args, "prefers": "Use black headings"})
+            self.assertTrue(other["isError"])
+            self.assertIn(written["structuredContent"]["iri"], other["content"][0]["text"])
+            client.write_if.assert_called_once()
             result = self.call("recall_preference", {"person": "Operator", "context": "chat"})
             self.assertFalse(result["isError"], result)
             self.assertIn(args["prefers"], result["content"][0]["text"])
