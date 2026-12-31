@@ -32,7 +32,8 @@ def encode(value):
 class Answers(unittest.TestCase):
     def setUp(self):
         url = "http://127.0.0.1"
-        self.connector = server.Connector(server.Config(url, url, url, {"sub": "Operator"}, [GRAPH]))
+        self.connector = server.Connector(server.Config(url, url, url, {"sub": "Operator"}, [GRAPH],
+                                                        clients=["chat-app"]))
 
     def reply(self, method, **params):
         return self.connector.handle({"id": 1, "method": method, "params": params}, OPERATOR)["result"]

@@ -1,5 +1,6 @@
 """Gemini custom app compatibility at the resource boundary, without a Google account."""
 import json
+import os
 import urllib.request
 from unittest.mock import patch
 
@@ -129,3 +130,76 @@ class GeminiScratchSession(writes.ScratchStore):
         status = self.status(iri)
         self.assertEqual(("proposed", False), (status["status"], status["signed"]))
         self.assertEqual({}, self.facts(iri, "declared"))
+
+    # Preferences are keyed by person and topic, so each test registers its own topic. It also
+    # uses its own context, so a recall in that context returns this test's records only.
+    LATER = "2031-01-01T00:00:00Z"
+
+    def gemini(self, name, arguments):
+        return self.call(name, arguments, token="bound")
+
+    def record_original(self, context):
+        """Connect the synthetic Gemini client and record one preference with it."""
+        claims = {**core.TOKENS["good"], "aud": ["synthetic-gemini", core.RESOURCE]}
+        tokens = patch.dict(core.TOKENS, {"bound": claims})
+        tokens.start()
+        self.addCleanup(tokens.stop)
+        topic = f"gemini-ink-{self.n}"
+        self.api("/knot", {"actor": "test", "turtle": (
+            f'<{writes.A}mem/topic/{topic}> a <{writes.A}MemoryTopic> ; <{writes.LABEL}> "{topic}" .')})
+        wish = {"topic": topic, "context": context, "prefers": "Black ink"}
+        result = self.gemini("record_preference", wish)
+        self.assertFalse(result["isError"], result)
+        return wish, result["structuredContent"]["iri"]
+
+    def recalled(self, context):
+        result = self.gemini("recall_preference", {"person": "Operator", "context": context})
+        self.assertFalse(result["isError"], result)
+        return result["structuredContent"]["rows"]
+
+    def test_a_conflicting_preference_that_names_no_record_changes_nothing(self):
+        wish, original = self.record_original("document")
+        before, watermark = self.recalled("document"), self.api("/watermark")
+        self.assertEqual([(original, "Black ink")], [(row["iri"], row["body"]) for row in before])
+
+        with patch.dict(os.environ, {"CAMAYOC_NOW": self.LATER}):
+            refused = self.gemini("record_preference", {**wish, "prefers": "Blue ink"})
+        self.assertTrue(refused["isError"], refused)
+        text = refused["content"][0]["text"]
+        for part in ("Nothing was written", "Black ink", f"supersede set to exactly {original}"):
+            self.assertIn(part, text)
+        self.assertEqual(("exists", original, "Black ink"),
+                         tuple(refused["structuredContent"][k] for k in ("status", "iri", "text")))
+
+        self.assertEqual(watermark, self.api("/watermark"), "the store has a new transaction")
+        self.assertEqual(before, self.recalled("document"))
+
+    def test_the_named_preference_is_replaced_for_the_same_client_without_a_card(self):
+        wish, original = self.record_original("email")
+        _, _, listed = self.post({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, token="bound")
+        [tool] = [t for t in listed["result"]["tools"] if t["name"] == "record_preference"]
+        self.assertIn("supersede", tool["inputSchema"]["properties"])
+        self.assertNotIn("supersede", tool["inputSchema"]["required"])
+
+        def card_graphs():
+            return [self.rows(f"GRAPH <{writes.B[name]}> {{ ?s ?p ?o }}") for name in ("requestGraph", "answerGraph")]
+
+        cards = card_graphs()
+        change = {**wish, "prefers": "Blue ink"}
+        with patch.dict(os.environ, {"CAMAYOC_NOW": self.LATER}):
+            refused = self.gemini("record_preference", change)
+            self.assertTrue(refused["isError"], refused)
+            named = refused["structuredContent"]["iri"]
+            self.assertEqual(original, named)
+            replaced = self.gemini("record_preference", {**change, "supersede": named})
+        self.assertFalse(replaced["isError"], replaced)
+        outcome = replaced["structuredContent"]
+        self.assertEqual(("superseded", original), (outcome["status"], outcome["supersedes"]))
+        self.assertNotEqual(original, outcome["iri"])
+
+        self.assertEqual([(outcome["iri"], "Blue ink")],
+                         [(row["iri"], row["body"]) for row in self.recalled("email")])
+        self.assertEqual(outcome["iri"], self.facts(original, "declared")[writes.A + "supersededBy"])
+        self.assertEqual("declared", self.facts(outcome["iri"], "declared")[writes.A + "sourceKind"])
+        self.assertEqual([], self.cards())
+        self.assertEqual(cards, card_graphs())

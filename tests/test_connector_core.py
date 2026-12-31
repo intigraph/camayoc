@@ -33,8 +33,8 @@ RESOURCE = "https://memory.example.test/mcp"
 ISSUER = "https://issuer.example.test"
 ALLOWED = ["urn:quipu:graph:root", "https://camayoc.local/plane/declared"]
 TOKENS = {
-    "good": {"active": True, "iss": ISSUER, "aud": RESOURCE, "sub": "op-1"},
-    "stranger": {"active": True, "iss": ISSUER, "aud": RESOURCE, "sub": "someone-else"},
+    "good": {"active": True, "iss": ISSUER, "aud": RESOURCE, "sub": "op-1", "client_id": "chat-app"},
+    "stranger": {"active": True, "iss": ISSUER, "aud": RESOURCE, "sub": "someone-else", "client_id": "chat-app"},
     "other-aud": {"active": True, "iss": ISSUER, "aud": "https://elsewhere.test/mcp", "sub": "op-1"},
     "other-iss": {"active": True, "iss": "https://evil.test", "aud": RESOURCE, "sub": "op-1"},
     "expired": {"active": True, "iss": ISSUER, "aud": [RESOURCE], "sub": "op-1", "exp": 1},
@@ -54,7 +54,7 @@ class Issuer(http.server.BaseHTTPRequestHandler):
         claims = dict(TOKENS.get(form.get("token", [""])[0], {"active": False}))
         if claims.get("active") and "exp" not in claims:
             claims["exp"] = int(time.time()) + 600
-        out = json.dumps(claims).encode()
+        out = json.dumps(claims).replace("Infinity", "1e999").encode()  # valid JSON that reads as infinity
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(out)))
@@ -113,7 +113,8 @@ class ConnectorCase(unittest.TestCase):
         self.config = front.Config(
             resource=RESOURCE, issuer=ISSUER,
             introspection_url=f"http://127.0.0.1:{self.issuer.server_address[1]}/introspect",
-            subjects={"op-1": "Stiwi"}, read_graphs=list(ALLOWED), port=0, questions=["entity_facts"])
+            subjects={"op-1": "Stiwi"}, clients=["chat-app"], read_graphs=list(ALLOWED), port=0,
+            questions=["entity_facts"])
         self.server = front.build(self.config)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
@@ -212,7 +213,8 @@ class AuthenticationA1(ConnectorCase):
         for name, tool in tools.items():
             notes = tool["annotations"]
             self.assertTrue(notes["title"], name)
-            self.assertFalse(notes["destructiveHint"], name)
+            # Every record_ tool can take a current record out of recall. declare_decision never does.
+            self.assertEqual(name.startswith("record_"), notes["destructiveHint"], name)
             self.assertEqual(not name.startswith(("record_", "declare_")), notes["readOnlyHint"], name)
         self.assertNotIn("person", tools["record_preference"]["inputSchema"]["required"])
         self.assertNotIn("by", tools["record_decision"]["inputSchema"]["required"])
@@ -301,9 +303,11 @@ class ReadScopeA8(ConnectorCase):
     def test_job_search_graph_can_never_be_allowlisted(self):
         with self.assertRaisesRegex(front.ConfigError, "job-search"):
             front.Config(resource=RESOURCE, issuer=ISSUER, introspection_url="http://x/i",
-                         subjects={"op-1": "Stiwi"}, read_graphs=[*ALLOWED, front.JOB_SEARCH_GRAPH])
+                         subjects={"op-1": "Stiwi"}, clients=["chat-app"],
+                         read_graphs=[*ALLOWED, front.JOB_SEARCH_GRAPH])
         env = {"CONNECTOR_RESOURCE": RESOURCE, "CONNECTOR_ISSUER": ISSUER,
                "CONNECTOR_INTROSPECTION_URL": "http://x/i", "CONNECTOR_SUBJECTS": "op-1=Stiwi",
+               "CONNECTOR_CLIENTS": "chat-app",
                "CONNECTOR_READ_GRAPHS": f"{ALLOWED[0]},{front.JOB_SEARCH_GRAPH}",
                "CONNECTOR_DENY_GRAPHS": ""}
         with self.assertRaisesRegex(front.ConfigError, "job-search"):
@@ -338,6 +342,53 @@ class IdentityA9(ConnectorCase):
         for _, _, kwargs in seen:
             self.assertEqual("camayoc-connector", memory.agent_name(kwargs["env"]))
             self.assertTrue(kwargs["source"].startswith("camayoc:connector "))
+
+
+class HandoffAgents(ConnectorCase):
+    HANDOFF = {"agent": "press-bot", "next": ["demo-1"]}
+
+    def tools(self):
+        _, _, body = self.post({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        return {t["name"]: t for t in body["result"]["tools"]}
+
+    def test_without_a_list_the_tool_is_not_offered(self):
+        self.assertNotIn("record_handoff", self.tools())
+        self.assertIn("recall_handoff", self.tools())
+        with patch.object(memory, "record") as record:
+            result = self.call("record_handoff", self.HANDOFF)
+        self.assertTrue(result["isError"])
+        self.assertIn("Not recorded", result["content"][0]["text"])
+        record.assert_not_called()
+        self.assertEqual([], Quipu.calls)
+
+    def test_only_a_listed_agent_reaches_the_store(self):
+        self.config.handoff_agents = ["press-bot", "https://example.test/agent/ink"]
+        self.assertEqual(self.config.handoff_agents,
+                         self.tools()["record_handoff"]["inputSchema"]["properties"]["agent"]["enum"])
+        with patch.object(memory, "record", return_value=memory.Outcome(0, ["recorded"])) as record:
+            for agent in ("someone-else", "Press-bot", "press-bot2", "https://example.test/press-bot", "ink", "",
+                          None, 7, ["press-bot"], ["press-bot", "someone-else"], "press-bot> } #"):
+                with self.subTest(agent=agent):
+                    result = self.call("record_handoff", {**self.HANDOFF, "agent": agent})
+                    self.assertTrue(result["isError"])
+                    self.assertIn("press-bot, https://example.test/agent/ink", result["content"][0]["text"])
+            record.assert_not_called()
+            self.assertEqual([], Quipu.calls)
+            for agent in ("press-bot", memory.ns() + "press-bot", "https://example.test/agent/ink"):
+                self.assertFalse(self.call("record_handoff", {**self.HANDOFF, "agent": agent})["isError"], agent)
+        self.assertEqual(3, record.call_count)
+
+    def test_the_list_comes_from_the_environment_and_a_bad_name_does_not_start(self):
+        env = {"CONNECTOR_RESOURCE": RESOURCE, "CONNECTOR_ISSUER": ISSUER,
+               "CONNECTOR_INTROSPECTION_URL": "http://x/i", "CONNECTOR_SUBJECTS": "op-1=Stiwi",
+               "CONNECTOR_CLIENTS": "chat-app",
+               "CONNECTOR_READ_GRAPHS": ALLOWED[0]}
+        self.assertEqual([], front.Config.from_env(env).handoff_agents)
+        env["CONNECTOR_HANDOFF_AGENTS"] = "press-bot, ink-bot"
+        self.assertEqual(["press-bot", "ink-bot"], front.Config.from_env(env).handoff_agents)
+        env["CONNECTOR_HANDOFF_AGENTS"] = "press bot"
+        with self.assertRaisesRegex(front.ConfigError, "handoff agent"):
+            front.Config.from_env(env)
 
 
 if __name__ == "__main__":

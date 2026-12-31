@@ -1,15 +1,18 @@
 """Offline checks for the connector's issuer boundary."""
 import base64
 import contextlib
+import http.client
 import io
 import json
 import os
 import secrets
+import tempfile
 import threading
 import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from pathlib import Path
 from unittest.mock import patch
 
 import test_connector_core as core
@@ -34,6 +37,86 @@ class Introspection(core.ConnectorCase):
                 core.front.Introspector(replace(self.config, introspection_url=url))
         for url in ("https://issuer.example.test/i", "http://[::1]/i"):
             core.front.Introspector(replace(self.config, introspection_url=url))
+
+    def answered(self, **claims):
+        """One read with a token the issuer describes like this. None leaves a claim out."""
+        claims = {k: v for k, v in {**core.TOKENS["good"], **claims}.items() if v is not None}
+        core.Quipu.calls.clear()
+        with patch.dict(core.TOKENS, {TOKEN: claims}):
+            status, headers, _ = self.post(REQUEST, TOKEN)
+        self.assertEqual(1 if status == 200 else 0, len(core.Quipu.calls))
+        if status != 200:
+            error = {401: "invalid_token", 403: "insufficient_scope"}[status]
+            self.assertIn(f'error="{error}"', headers["WWW-Authenticate"])
+        return status
+
+    def test_only_listed_clients(self):
+        self.config.clients = ["chat-app", "second-app"]
+        for client in ("chat-app", "second-app"):
+            self.assertEqual(200, self.answered(client_id=client))
+        for client in ("some-other-app", "client", "CHAT-APP", "chat-app ", "chat-app,second-app", "",
+                       ["chat-app"], {"chat-app": 1}, 7, True, None):
+            with self.subTest(client=client):
+                self.assertEqual(403, self.answered(client_id=client))
+
+    def test_only_access_tokens(self):
+        for kind in ("Bearer", "bearer", "BEARER", None):
+            with self.subTest(kind=kind):
+                self.assertEqual(200, self.answered(token_type=kind))
+        for kind in ("refresh_token", "DPoP", "N_A", "Bearer ", "", ["Bearer"], 1, False):
+            with self.subTest(kind=kind):
+                self.assertEqual(401, self.answered(token_type=kind))
+
+    def test_not_before(self):
+        now, skew = time.time(), core.front.CLOCK_SKEW_S
+        for start in (None, 0, -62135596800, now, now + skew - 10):
+            with self.subTest(start=start):
+                self.assertEqual(200, self.answered(nbf=start))
+        for start in (now + skew + 10, 4102444800, float("inf"), float("-inf"), 10 ** 400, str(int(now)), True, [0]):
+            with self.subTest(start=start):
+                self.assertEqual(401, self.answered(nbf=start))
+
+    def test_expiry_is_a_finite_number(self):
+        for end in (1e999, -1e999, "4102444800", True, [4102444800]):
+            with self.subTest(end=end):
+                self.assertEqual(401, self.answered(exp=end))
+
+    def test_required_scope_only_if_configured(self):
+        for scope in (None, "", "email", 7):
+            self.assertEqual(200, self.answered(scope=scope))
+        self.config.required_scope = "memory offline_access"
+        for scope in ("memory offline_access", "offline_access email memory"):
+            with self.subTest(scope=scope):
+                self.assertEqual(200, self.answered(scope=scope))
+        for scope in (None, "", "email", "memory", "memory2 offline_access", "MEMORY offline_access",
+                      ["memory", "offline_access"], 7):
+            with self.subTest(scope=scope):
+                self.assertEqual(403, self.answered(scope=scope))
+
+    def test_starts_only_with_clients_and_a_whole_credential(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            secret, empty = Path(tmp, "secret"), Path(tmp, "empty")
+            secret.write_text(SECRET + "\n")
+            empty.touch()
+            env = {"CONNECTOR_RESOURCE": core.RESOURCE, "CONNECTOR_ISSUER": core.ISSUER,
+                   "CONNECTOR_INTROSPECTION_URL": self.config.introspection_url,
+                   "CONNECTOR_SUBJECTS": "op-1=Stiwi", "CONNECTOR_READ_GRAPHS": core.ALLOWED[0],
+                   "CONNECTOR_CLIENTS": "chat-app, second-app", "CONNECTOR_SCOPE": "memory",
+                   "CONNECTOR_INTROSPECTION_CLIENT_ID": "client",
+                   "CONNECTOR_INTROSPECTION_SECRET_FILE": str(secret)}
+            config = core.front.Config.from_env(env)
+            self.assertEqual((["chat-app", "second-app"], "memory", "client", SECRET),
+                             (config.clients, config.required_scope, config.introspection_client_id,
+                              config.introspection_secret))
+            for name, value in (("CLIENTS", None), ("CLIENTS", ""), ("CLIENTS", " , "),
+                                ("INTROSPECTION_CLIENT_ID", None), ("INTROSPECTION_CLIENT_ID", "")):
+                for file in (secret, empty):
+                    changed = {**env, "CONNECTOR_INTROSPECTION_SECRET_FILE": str(file), f"CONNECTOR_{name}": value}
+                    changed = {k: v for k, v in changed.items() if v is not None}
+                    with self.subTest(name=name, value=value, file=file.name), \
+                            self.assertRaises(core.front.ConfigError) as refused:
+                        core.front.Config.from_env(changed)
+                    self.assertNotIn(SECRET, str(refused.exception))
 
     def check_failure(self, status=200, body=b"", location=None, slow=False, length=True):
         class Reply(core.Issuer):
@@ -118,6 +201,115 @@ class Introspection(core.ConnectorCase):
         with patch.object(core.front, "INTROSPECTION_TIMEOUT_S", 0.1):
             self.check_failure(slow=True)
 
+    def test_a_dripping_issuer_has_one_deadline(self):
+        for head in (b"", b"HTTP/1.0 200 OK\r\nX-Slow: ", b"HTTP/1.0 200 OK\r\n\r\n",
+                     b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"):
+            class Dripping(core.Issuer):
+                def do_POST(self):
+                    self.rfile.read(int(self.headers["Content-Length"]))
+                    with contextlib.suppress(OSError):
+                        self.wfile.write(head)
+                        for _ in range(60):
+                            time.sleep(0.05)
+                            self.wfile.write(b" " if head.endswith(b"\r\n") and b"chunked" not in head else b"1")
+
+            introspector = self.server.connector.introspector
+            with self.subTest(head=head), patch.object(self.issuer, "RequestHandlerClass", Dripping):
+                start = time.monotonic()
+                with patch.object(core.front, "INTROSPECTION_TIMEOUT_S", 0.3):
+                    self.assertEqual(503, self.post(REQUEST, TOKEN)[0])
+                self.assertLess(time.monotonic() - start, 1)
+                # What is left of the request's own time is a limit too.
+                start = time.monotonic()
+                with self.assertRaises(core.front.IssuerUnavailable):
+                    introspector.principal(TOKEN, start + 0.3)
+                self.assertLess(time.monotonic() - start, 1)
+        self.assertEqual([], core.Quipu.calls)
+
+    def wait(self, settled):
+        end = time.monotonic() + 3
+        while not settled() and time.monotonic() < end:
+            time.sleep(0.01)
+
+    @contextlib.contextmanager
+    def junk(self, count=40):
+        """The issuer thinks about made-up tokens for long. More of them wait than there are places."""
+        asked, release = [], threading.Event()
+
+        class Thinking(core.Issuer):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                asked.append(body)
+                if b"junk" in body:
+                    release.wait(8)
+                self.rfile = io.BytesIO(body)
+                super().do_POST()
+
+        def send(n):
+            with contextlib.suppress(OSError, http.client.HTTPException):
+                return self.post(REQUEST, f"junk-{n}")[0]
+
+        with patch.object(self.issuer, "RequestHandlerClass", Thinking), ThreadPoolExecutor(count) as pool, \
+                contextlib.redirect_stderr(io.StringIO()):
+            try:
+                pending = [pool.submit(send, n) for n in range(count)]
+                # Until only those that wait for the issuer are left.
+                self.wait(lambda: sum(not p.done() for p in pending) <= core.front.MAX_UNCONFIRMED <= len(asked))
+                yield asked, release, pending
+            finally:
+                release.set()
+
+    def attempt(self, token):
+        try:
+            return self.post(REQUEST, token)[:2]
+        except (OSError, http.client.HTTPException) as exc:
+            return type(exc).__name__, {}
+
+    def test_junk_tokens_leave_places_for_a_confirmed_one(self):
+        self.assertEqual(200, self.attempt("good")[0])
+        with patch.dict(core.TOKENS, {TOKEN: core.TOKENS["good"]}), self.junk() as (asked, release, pending):
+            for _ in range(5):
+                self.assertEqual(200, self.attempt("good")[0])
+            # A new token has to wait its turn, and is told to come back.
+            before = len(asked)
+            status, headers = self.attempt(TOKEN)
+            self.assertEqual((503, "5"), (status, headers.get("Retry-After")))
+            self.assertNotIn("WWW-Authenticate", headers)
+            self.assertEqual(before, len(asked))
+            release.set()
+            answers = [request.result(5) for request in pending]
+            self.assertEqual(core.front.MAX_UNCONFIRMED, answers.count(401))
+            self.assertLessEqual(set(answers), {401, 503, None})  # None: there was no place at all
+            self.assertEqual(200, self.attempt(TOKEN)[0])
+
+    def test_a_confirmed_token_is_still_checked_every_time(self):
+        with patch.dict(core.TOKENS, {TOKEN: core.TOKENS["good"]}):
+            self.assertEqual(200, self.attempt(TOKEN)[0])
+            for claims, refused in (({"active": False}, 401), ({**core.TOKENS["good"], "sub": "x"}, 403)):
+                with self.subTest(refused=refused), self.junk() as (asked, _, _):
+                    before = len(asked)
+                    self.assertEqual(200, self.attempt(TOKEN)[0])
+                    self.assertEqual(before + 1, len(asked))
+                    core.Quipu.calls.clear()
+                    with patch.dict(core.TOKENS, {TOKEN: claims}):
+                        self.assertEqual(refused, self.attempt(TOKEN)[0])
+                        # It has lost its place, so it now waits with the others.
+                        self.assertEqual(503, self.attempt(TOKEN)[0])
+                    self.assertEqual([], core.Quipu.calls)
+                self.assertEqual(200, self.attempt(TOKEN)[0])
+
+    def test_confirmed_tokens_are_few_and_not_stored_as_text(self):
+        introspector = self.server.connector.introspector
+        many = {f"{TOKEN}-{n}": core.TOKENS["good"] for n in range(core.front.MAX_CONFIRMED + 5)}
+        with patch.dict(core.TOKENS, many):
+            for token in many:
+                introspector.principal(token)
+        for token in ("nonsense", "stranger"):
+            with self.assertRaises((core.front.Unauthorized, core.front.Forbidden)):
+                introspector.principal(token)
+        self.assertEqual(core.front.MAX_CONFIRMED, len(introspector.confirmed))
+        self.assertNotIn(TOKEN, repr(vars(introspector)))
+
     def test_silent_issuer_releases_all_listener_slots(self):
         capacity = core.front.MAX_REQUESTS
         entered = threading.Semaphore(0)
@@ -129,8 +321,13 @@ class Introspection(core.ConnectorCase):
                 entered.release()
                 release.wait(8)
 
+        with patch.dict(core.TOKENS, {TOKEN: core.TOKENS["good"]}):
+            self.assertEqual(200, self.attempt(TOKEN)[0])  # only a confirmed token may take every place
+        core.Quipu.calls.clear()
         log = io.StringIO()
         slots = self.server.slots
+        # The server logs and gives the place back just after it has answered.
+        self.wait(lambda: slots._value == capacity)
         with patch.object(self.issuer, "RequestHandlerClass", Silent), \
                 patch.object(core.front, "INTROSPECTION_TIMEOUT_S", 2), \
                 contextlib.redirect_stderr(log), ThreadPoolExecutor(capacity) as pool:

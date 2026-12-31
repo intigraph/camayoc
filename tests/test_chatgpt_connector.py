@@ -23,11 +23,41 @@ def store_client(store):
     def knot(turtle, graph, actor, source):
         store.load(turtle, RdfFormat.TURTLE, to_graph=NamedNode(graph))
 
+    def request(path, body):
+        assert path == "/update", path
+        before = len(store)
+        store.update(body["update"])
+        return {"asserted": len(store) - before}
+
+    guarded = quipu.Client("http://127.0.0.1:9")
+    guarded._request = request
     client = Mock(spec=quipu.Client)
     client.query.side_effect = query
+    client.write_if.side_effect = guarded.write_if
     client.knot.side_effect = knot
     client.ask.side_effect = quipu.QuipuError("unknown stored query")
     return client
+
+
+TOPIC = "https://example.test/topic/layout"
+# Tool -> arguments of a first record, and a field with another answer to the same question.
+REPLACEABLE = {
+    "record_directive": ({"topic": TOPIC, "appliesTo": "crew", "rule": "Use indigo headings",
+                          "verbatim": "Please use indigo headings."}, "rule", "Use black headings"),
+    "record_preference": ({"topic": TOPIC, "context": "chat", "prefers": "Use indigo headings"},
+                          "prefers", "Use black headings"),
+    "record_reference": ({"topic": TOPIC, "subject": "Operator", "locator": "https://example.test/one"},
+                         "locator", "https://example.test/two"),
+}
+
+
+def memory_store():
+    """A store that knows the operator and the topic."""
+    store = Store()
+    store.load(f'<{memory.to_iri("Operator")}> a <{memory.ns()}Person> . '
+               f'<{TOPIC}> a <{memory.ns()}MemoryTopic> .',
+               RdfFormat.TURTLE, to_graph=NamedNode(quipu.ROOT_GRAPH))
+    return store
 
 
 class ChatGPTConnector(core.ConnectorCase):
@@ -35,11 +65,8 @@ class ChatGPTConnector(core.ConnectorCase):
         super().setUp()
         self.config.subjects["op-1"] = "Operator"
 
-    def test_private_plugin_scan(self):
-        scan = {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}
-        status, headers, _ = self.post(scan, token=None)
-        self.assertEqual(401, status)
-        self.assertIn("resource_metadata=", headers["WWW-Authenticate"])
+    def discover(self):
+        """Initialize as the plugin does, then return the listed tools by name."""
         status, _, reply = self.post({
             "jsonrpc": "2.0", "id": 1, "method": "initialize",
             "params": {"protocolVersion": "2025-06-18", "capabilities": {},
@@ -48,15 +75,91 @@ class ChatGPTConnector(core.ConnectorCase):
         self.assertEqual(200, status)
         self.assertIn("tools", reply["result"]["capabilities"])
         self.assertEqual(202, self.post({"jsonrpc": "2.0", "method": "notifications/initialized"})[0])
-        status, _, reply = self.post(scan)
+        status, _, reply = self.post({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
         self.assertEqual(200, status)
-        tools = {t["name"]: t for t in reply["result"]["tools"]}
+        return {t["name"]: t for t in reply["result"]["tools"]}
+
+    def test_private_plugin_scan(self):
+        scan = {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}
+        status, headers, _ = self.post(scan, token=None)
+        self.assertEqual(401, status)
+        self.assertIn("resource_metadata=", headers["WWW-Authenticate"])
+        tools = self.discover()
         for name in ("recall_preference", "decision_status", "record_preference",
                      "record_decision", "declare_decision"):
             self.assertEqual(name in ("recall_preference", "decision_status"),
                              tools[name]["annotations"]["readOnlyHint"], name)
             self.assertEqual("object", tools[name]["inputSchema"]["type"])
         self.assertNotIn("person", tools["record_preference"]["inputSchema"]["required"])
+        # Only these tools take the IRI of the record to replace, and none of them needs it.
+        self.assertEqual(set(REPLACEABLE),
+                         {name for name, tool in tools.items() if "supersede" in tool["inputSchema"]["properties"]})
+        for name in REPLACEABLE:
+            schema = tools[name]["inputSchema"]
+            self.assertEqual("string", schema["properties"]["supersede"]["type"], name)
+            self.assertIn("exact IRI", schema["properties"]["supersede"]["description"], name)
+            self.assertNotIn("supersede", schema["required"], name)
+
+    def test_a_record_needs_no_replacement_target(self):
+        store = memory_store()
+        with patch.object(self.server.connector, "client_factory", lambda: store_client(store)):
+            tools = self.discover()
+            for name, (args, field, text) in REPLACEABLE.items():
+                with self.subTest(tool=name):
+                    schema = tools[name]["inputSchema"]
+                    self.assertLessEqual(set(schema["required"]), set(args))
+                    self.assertLessEqual(set(args), set(schema["properties"]))
+                    before = len(store)
+                    created = self.call(name, args)
+                    self.assertFalse(created["isError"], created)
+                    self.assertEqual("recorded", created["structuredContent"]["status"])
+                    self.assertGreater(len(store), before)
+
+                    # A different answer writes nothing and names the discovered argument.
+                    before = set(store)
+                    refused = self.call(name, {**args, field: text})
+                    self.assertTrue(refused["isError"])
+                    self.assertIn(f"supersede set to exactly {created['structuredContent']['iri']}",
+                                  refused["content"][0]["text"])
+                    self.assertEqual(before, set(store))
+
+    def test_annotations_after_reinitialization_agree_with_what_the_tools_do(self):
+        store = memory_store()
+        newer = NamedNode(memory.ns() + "supersededBy")
+        client = store_client(store)
+        # Writes use the connector's client; recall makes its own.
+        with patch.object(self.server.connector, "client_factory", lambda: client), \
+                patch.object(quipu, "Client", return_value=client):
+            first = self.discover()
+            with patch.dict(os.environ, {"CAMAYOC_NOW": "2026-01-01T00:00:01Z"}):
+                created = {name: self.call(name, args) for name, (args, _, _) in REPLACEABLE.items()}
+            tools = self.discover()
+            self.assertEqual(first, tools)
+            replacing = {name for name, tool in tools.items() if "supersede" in tool["inputSchema"]["properties"]}
+            self.assertEqual(set(REPLACEABLE), replacing)
+            for name, (args, field, text) in REPLACEABLE.items():
+                recall = name.replace("record_", "recall_")
+                filters = {k: args[k] for k in ("appliesTo", "context", "subject") if k in args}
+                with self.subTest(tool=name):
+                    old = created[name]["structuredContent"]["iri"]
+                    notes = tools[recall]["annotations"]
+                    self.assertEqual((True, False), (notes["readOnlyHint"], notes["destructiveHint"]))
+                    before = set(store)
+                    self.assertIn(args[field], self.call(recall, filters)["content"][0]["text"])
+                    self.assertEqual(before, set(store), "recall changed the store")
+
+                    notes = tools[name]["annotations"]
+                    self.assertEqual((False, True), (notes["readOnlyHint"], notes["destructiveHint"]))
+                    replaced = self.call(name, {**args, field: text, "supersede": old})
+                    self.assertFalse(replaced["isError"], replaced)
+                    new = replaced["structuredContent"]["iri"]
+                    self.assertEqual([NamedNode(new)], [q.object for q in store.quads_for_pattern(
+                        NamedNode(old), newer, None, None)])
+
+                    # The old answer has left recall, which is why the tool is marked destructive.
+                    shown = self.call(recall, filters)["content"][0]["text"]
+                    self.assertIn(text, shown)
+                    self.assertNotIn(args[field], shown)
 
     def test_expiry_reauthorization_and_operator_change_after_initialize(self):
         self.config.subjects.update({"op-1": "Alpha", "op-2": "Beta"})
@@ -294,11 +397,16 @@ class ChatGPTConnector(core.ConnectorCase):
             self.assertEqual(403, status)
             denied = self.call("record_preference", {**args, "person": "Other"})
             self.assertTrue(denied["isError"])
-            client.knot.assert_not_called()
+            client.write_if.assert_not_called()
             written = self.call("record_preference", args)
             self.assertFalse(written["isError"], written)
-            client.knot.assert_called_once()
-            self.assertEqual(planes.plane_for("declared"), client.knot.call_args.args[1])
+            client.write_if.assert_called_once()
+            client.knot.assert_not_called()
+            self.assertEqual([planes.plane_for("declared")], list(client.write_if.call_args.args[0]))
+            other = self.call("record_preference", {**args, "prefers": "Use black headings"})
+            self.assertTrue(other["isError"])
+            self.assertIn(written["structuredContent"]["iri"], other["content"][0]["text"])
+            client.write_if.assert_called_once()
             result = self.call("recall_preference", {"person": "Operator", "context": "chat"})
             self.assertFalse(result["isError"], result)
             self.assertIn(args["prefers"], result["content"][0]["text"])

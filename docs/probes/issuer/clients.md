@@ -31,7 +31,21 @@ UNKNOWN means that the vendor's pages are silent or contradict each other.
 | PKCE | S256 always (C5) | S256, and it must be advertised (O5) | Required (G6). The guide says "usually" SHA256. | Advertises `plain` and `S256`, checks the verifier |
 | Token endpoint authentication | Secret optional (C6). Basic or form body: UNKNOWN | `none`, `client_secret_post` or `client_secret_basic` (O6) | ID and secret as request parameters (G7) | `client_secret_post` or `client_secret_basic`. A secret is mandatory. |
 | `resource` parameter | Sent at authorization and token (C7) | Sent at authorization and token (O7) | **UNKNOWN**: no page mentions it | Read only at `/token`, and must be in the user's grant |
+| Scopes it asks for | `offline_access` (C11) | `openid email profile`, and `offline_access` for refresh (O12, O8) | **UNKNOWN**: the operator's configuration (G15) | Knows these four. Without a `scope` it grants `openid`. |
 | Refresh | On `401` and before expiry. Expects `invalid_grant` on failure (C8) | Needs refresh tokens. Look for `offline_access` (O8). Rotation is allowed (O9) | Optional but advised (G8). **UNKNOWN** on rotation: G9 forbids it, G10 allows it | Always issued, 30 days, **rotates on every use** |
+
+### Scopes
+
+Our connector names no scope in its 401 or its metadata, so each app decides:
+
+- **Claude** then adds only `offline_access`, which tsidp lists (C11). Its token
+  has no `openid`.
+- **ChatGPT** asks for the OpenID scopes that tsidp lists (O12).
+- **Gemini** asks for default scopes from a configuration (G15). Whether the custom
+  app dialog has such a field is UNKNOWN. If it sends none, tsidp grants `openid`.
+
+So no scope is sure to be in all three tokens. The client ID tells the apps apart,
+not the scope. What the apps really send is still to be seen in a live session.
 
 ### Who has to reach what
 
@@ -165,6 +179,7 @@ Pages: [authentication][c-auth], [troubleshooting][c-trouble],
 | C8 | authentication | "Claude refreshes tokens reactively on a `401` response, and proactively up to five minutes before the stored expiry." and "Return RFC 6749-compliant error codes when a refresh token is no longer valid: `invalid_grant`, not `invalid_request` or a custom code" |
 | C9 | authentication | "Discovery requests to the authorization server come from the same IP range as requests to your MCP server" |
 | C10 | authentication | "Rotate refresh tokens for public-client connections." |
+| C11 | authentication | "To control which scopes Claude requests, include a `scope` parameter in the `WWW-Authenticate` header on your `401` response. If you don't, Claude requests the scopes your protected resource metadata advertises in `scopes_supported`. Claude also appends `offline_access` when your authorization server metadata lists it in `scopes_supported`, to obtain a refresh token." |
 
 ### ChatGPT
 
@@ -184,6 +199,7 @@ Pages: [authentication][o-auth], [connect and test][o-connect],
 | O9 | authentication | "Access and refresh tokens can still expire or rotate normally." |
 | O10 | connect and test; tunnel | "The MCP server is reachable through a public HTTPS endpoint or Secure MCP Tunnel." and, on the authorization server, "If it is unreachable from the public internet and from the `tunnel-client` host, the OAuth flow can still fail even when the MCP server is reachable." |
 | O11 | authentication | "ChatGPT and Codex record the selected metadata `issuer` before redirecting the user and check the returned `iss` before exchanging the authorization code." |
+| O12 | authentication | "If your provider advertises OIDC scopes (for example, `openid`, `email`, `profile`) in `scopes_supported` of its `.well-known/oauth-authorization-server` or `.well-known/openid-configuration` document, ChatGPT requests those scopes by default during the OAuth flow." |
 
 ### Gemini
 
@@ -209,6 +225,7 @@ guide links the two account-linking pages as configuration requirements.
 | G12 | OAuth guide | "Please ensure the discovery URL is publicly accessible." |
 | G13 | OAuth guide | "The chatbot initiates the flow by redirecting the user's browser (or displaying a link) to your authorization endpoint." |
 | G14 | OAuth guide | "The backend behind Gemini sends a `POST` request to your token endpoint, exchanging the authorization code for an access token." |
+| G15 | OAuth guide | "You will need to provide a list of default scopes (for example, openid, profile, email) that the Connected apps platform should request when initiating the flow." |
 
 ### User reports on Gemini
 

@@ -193,6 +193,13 @@ class Client:
                         f"{path} failed: HTTP 429 {str(parsed.get('error', detail))[:300]}", delay) from None
             if exc.code == 400 and path == "/knot" and "unknown rdf:type" in str(parsed.get("error", "")):
                 raise Refused([f"Not recorded: this store has no agent-memory shapes loaded ({parsed['error'][:160]})."]) from None
+            if exc.code == 400 and path == "/update":
+                # /update answers a shape refusal as one text; the shapes' own messages are in it.
+                _, found, text = str(parsed.get("error", "")).partition("Violation: ")
+                parts = text.removesuffix(". No facts were written").split("; Violation: ")
+                if found:  # drop the trailing " [blank node] (subject)" of each
+                    raise Refused(list(dict.fromkeys(
+                        re.sub(r"( \[[^\]]*\])?( \([^()\s]*\))?$", "", part) for part in parts))) from None
             if "unknown graph" in str(parsed.get("error", "")):
                 raise QuipuError("the camayoc plane graphs are not registered on this store; register and label "
                                  "them with `python3 scripts/planes.py ensure` (camayoc repo) first") from None
@@ -235,6 +242,27 @@ class Client:
             issues = out.get("issues") or []
             raise Refused(refusal_lines(issues) or ["Not recorded: the store refused the write."], issues)
         return out
+
+    def write_if(self, turtle: dict[str, str], guard: str, actor: str, source: str) -> bool:
+        """Write one Turtle block of full IRIs per graph, only if `guard` holds. False: nothing was written.
+
+        Quipu checks the guard and writes in one transaction, so of two calls that
+        rest on the same state only the first one writes. That needs one store:
+        graphs routed to different stores are refused before anything is sent.
+        """
+        try:
+            stores = {routing.destination(self.base, "/knot", {"graph": graph}) for graph in turtle}
+        except routing.RoutingError as exc:
+            raise Refused([f"Not recorded. Nothing was written: {exc}."]) from None
+        if len(stores) != 1:
+            raise Refused(["Not recorded. Nothing was written. The memory planes are routed to different stores, "
+                           "which cannot check and write in one step."])
+        blocks = " ".join(f"GRAPH {_iri(graph)} {{ {text} }}" for graph, text in turtle.items())
+        out = self._request("/update", {"graph": next(iter(turtle)), "actor": actor, "source": source,
+                                        "update": f"INSERT {{ {blocks} }} WHERE {{ {guard} }}"})
+        if not isinstance(out.get("asserted"), int):
+            raise QuipuError("/update did not say whether it wrote")
+        return out["asserted"] > 0
 
     def delete_subjects(self, subjects: list[str], graph: str, actor: str, source: str) -> dict:
         """Retract every fact of `subjects` in one named graph; /retract only knows ROOT."""

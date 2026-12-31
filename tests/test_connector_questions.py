@@ -14,7 +14,7 @@ class Questions(unittest.TestCase):
     def ask(self, questions, name, answer=None, **arguments):
         env = {"CONNECTOR_RESOURCE": core.RESOURCE, "CONNECTOR_ISSUER": core.ISSUER,
                "CONNECTOR_INTROSPECTION_URL": "http://127.0.0.1/i", "CONNECTOR_SUBJECTS": "op-1=Operator",
-               "CONNECTOR_READ_GRAPHS": core.ALLOWED[0]}
+               "CONNECTOR_CLIENTS": "chat-app", "CONNECTOR_READ_GRAPHS": core.ALLOWED[0]}
         if questions is not None:
             env["CONNECTOR_QUESTIONS"] = questions
         self.client = Mock()
