@@ -778,6 +778,10 @@ CREATE TABLE IF NOT EXISTS pr_observations (repo TEXT NOT NULL, node_id TEXT NOT
 CREATE TABLE IF NOT EXISTS repo_assertions (node TEXT PRIMARY KEY, digest TEXT NOT NULL);
 """
 
+RUN_WINNER = ("SELECT id,stamp FROM run_index WHERE identity=? AND next_at<=? "
+              "ORDER BY stamp DESC,id DESC LIMIT 1")
+MERGED_AT_RECEIVE = "superseded at receive by delivery "
+
 # Range-bounded by deliveries_received: a pass reads only expired rows.
 PURGE_BATCH = 50
 PURGE_PASS_SECONDS = 3.0
@@ -948,8 +952,11 @@ def _validate_requeue_ids(ids):
 class _Row:
     """One delivery that waits to be stored, and what became of it."""
 
-    def __init__(self, delivery: str, values: tuple, verified_webhook: bool):
+    def __init__(self, delivery: str, values: tuple, verified_webhook: bool,
+                 candidate: tuple[str, str] | None = None):
         self.delivery, self.values, self.verified_webhook = delivery, values, verified_webhook
+        self.candidate = candidate  # (identity, instant) when the receiver may merge it
+        self.merged: list[str] = []
         self.outcome: str | None = None
         self.error: BaseException | None = None
         self.done = False
@@ -999,8 +1006,12 @@ class Spool:
 
     def add(self, delivery: str, event: str, payload: object, *, occurred_at: str | None = None,
             now: float | None = None, state: str = "pending", reason: str | None = None,
-            verified_webhook: bool = False) -> str:
+            verified_webhook: bool = False, merge: dict | None = None,
+            merged: list[str] | None = None) -> str:
         """Spool one delivery, REDACTED first: raw bodies never touch disk.
+
+        `merge` holds the run_candidate arguments of a receiver that supersedes
+        waiting run states itself; `merged` receives the IDs it superseded.
 
         Deliveries that wait for the lock are stored together: whoever gets it
         writes all of them in one commit, so a slow disk costs one commit and not
@@ -1010,13 +1021,18 @@ class Spool:
         delivery is provably absent. Without it, COMMIT included, the outcome is open."""
         now = time.time() if now is None else now
         body = json.dumps(redact(payload), sort_keys=True).encode()
-        row = _Row(delivery, (delivery, event, body, occurred_at, now, state, reason), verified_webhook)
+        candidate = None
+        if merge is not None and state == "pending" and event in ("workflow_run", "check_run"):
+            candidate = run_candidate(event, body, occurred_at, **merge)
+        row = _Row(delivery, (delivery, event, body, occurred_at, now, state, reason), verified_webhook, candidate)
         self.waiting.append(row)
         with self.lock:
             if not row.done:  # only the holder of the lock takes rows, so ours is still waiting
                 self._store([self.waiting.popleft() for _ in range(len(self.waiting))])
         if row.error is not None:
             raise row.error
+        if merged is not None and row.outcome == "accepted":
+            merged.extend(row.merged)
         return row.outcome
 
     def _store(self, rows: list[_Row]) -> None:
@@ -1073,7 +1089,31 @@ class Spool:
             self.conn.execute(
                 "INSERT INTO recruitment_events (delivery,event,body,received_at) VALUES (?,?,?,?)",
                 (delivery, event, body, now))
+        if row.candidate is not None:
+            self._merge(row)
         return "accepted"
+
+    def _merge(self, row: _Row) -> None:
+        """Supersede waiting states of this row's run, as _reduce_runs would before a write.
+
+        Only unattempted pending rows are in run_index. The row stays dirty, so the
+        drain still maps it and decides for itself."""
+        identity, stamp = row.candidate
+        now = row.values[4]
+        self.conn.execute("UPDATE run_index SET identity=?,stamp=? WHERE id=?", (identity, stamp, row.delivery))
+        winner, newest = self.conn.execute(RUN_WINNER, (identity, now)).fetchone()
+        reason = MERGED_AT_RECEIVE + winner
+        for delivery, event, raw, received_at in self.conn.execute(
+                "SELECT id,event,body,received_at FROM deliveries WHERE id IN (SELECT id FROM run_index "
+                "WHERE identity=? AND stamp<? AND next_at<=? LIMIT ?)",
+                (identity, newest, now, RUN_SCAN_LIMIT)).fetchall():
+            # The drain will not index this row, and its run may have an earlier creation time.
+            self._index_history(self.conn, event, raw, received_at)
+            self.conn.execute(
+                "UPDATE deliveries SET state='superseded', "
+                "reason=CASE WHEN reason IS NULL THEN ? ELSE reason || char(10) || ? END WHERE id=?",
+                (reason, reason, delivery))
+            row.merged.append(delivery)
 
     def pending(self) -> int:
         with self.lock:
@@ -1208,9 +1248,7 @@ class Spool:
         changed = 0
         groups = db.execute("SELECT identity FROM run_groups LIMIT ?", (RUN_SCAN_LIMIT,)).fetchall()
         for (identity,) in groups:
-            winner = db.execute(
-                "SELECT id,stamp FROM run_index WHERE identity=? AND next_at<=? "
-                "ORDER BY stamp DESC,id DESC LIMIT 1", (identity, now)).fetchone()
+            winner = db.execute(RUN_WINNER, (identity, now)).fetchone()
             if winner:
                 reason = f"superseded pending state by delivery {winner[0]}"
                 changed += db.execute(
@@ -1428,7 +1466,10 @@ class Spool:
         if attempts and self.needs_repository(delivery) and not reason.startswith(REPO_REFUSAL):
             reason = REPO_REFUSAL + reason
         with self.lock:
-            self.conn.execute("UPDATE deliveries SET attempts=?, next_at=?, reason=? WHERE id=?",
+            # The receiver can supersede a row while its write is under way. That
+            # write now decides: a row that was sent once is retried until settled.
+            self.conn.execute("UPDATE deliveries SET attempts=?, next_at=?, reason=?, "
+                              "state=CASE state WHEN 'superseded' THEN 'pending' ELSE state END WHERE id=?",
                               (attempts + 1, next_at, reason[:500], delivery))
 
     def requeue(self, reason_like: str, limit: int | None = None, *,
@@ -2232,6 +2273,7 @@ class Metrics:
         self.path, self.clock = path, clock
         self.counts: dict[str, int] = {}
         self.ignored: dict[tuple[str, str], int] = {}
+        self.merged: dict[str, int] = {}
         # Starts at the start time, so "no accepted delivery for N hours" counts
         # from whichever is later: the last delivery or the restart.
         self.last_accepted = clock()
@@ -2243,6 +2285,11 @@ class Metrics:
         Never waits for the disk, not even while a record() does."""
         with self.lock:
             self.counts[verdict] = self.counts.get(verdict, 0) + 1
+
+    def count_merged(self, event: str, number: int) -> None:
+        """Rows superseded at receive. Like count(), published by the next record()."""
+        with self.lock:
+            self.merged[event] = self.merged.get(event, 0) + number
 
     def record(self, verdict: str, ignored: tuple[str, str] | None = None) -> None:
         with self.lock:
@@ -2260,6 +2307,7 @@ class Metrics:
         with self.publishing:
             with self.lock:
                 counts, ignored = sorted(self.counts.items()), sorted(self.ignored.items())
+                merged = sorted(self.merged.items())
                 last_accepted = self.last_accepted
             lines = ["# HELP camayoc_github_ingress_requests_total Webhook requests by verdict since start.",
                      "# TYPE camayoc_github_ingress_requests_total counter"]
@@ -2269,6 +2317,10 @@ class Metrics:
             lines += [f'camayoc_github_ingress_events_total{{event="{event}",action="{action}",'
                       f'outcome="ignored_at_receive"}} {n}'
                       for (event, action), n in ignored]
+            if merged:
+                lines += ["# HELP camayoc_github_ingress_merged_total Waiting run states superseded at receive.",
+                          "# TYPE camayoc_github_ingress_merged_total counter"]
+                lines += [f'camayoc_github_ingress_merged_total{{event="{event}"}} {n}' for event, n in merged]
             lines += ["# HELP camayoc_github_ingress_last_accepted_timestamp_seconds Last accepted delivery, or process start if none since.",
                       "# TYPE camayoc_github_ingress_last_accepted_timestamp_seconds gauge",
                       f"camayoc_github_ingress_last_accepted_timestamp_seconds {last_accepted:.0f}"]
@@ -2534,14 +2586,19 @@ def make_handler(spool: Spool, secret: bytes, repos: set[str], path: str, wake: 
                  limiter: RejectLimiter | None = None, metrics: Metrics | None = None,
                  deadline: float | None = None, bodies: SeenBodies | None = None,
                  sources: SourceAllowlist | None = None, recruitment_inbox: bool = False,
-                 max_pending: int | None = None):
+                 max_pending: int | None = None, merge_superseded: bool = False):
     """The webhook handler. `events` is an optional explicit allowlist.
+
+    `merge_superseded` lets the receiver supersede a waiting run state that a
+    newer delivery of the same run replaces, by the drain's own rule.
 
     `deadline` bounds one whole connection (headers, body, answer) in wall-clock
     seconds. The socket timeout alone bounds each read, so a client trickling one
     byte per read could hold a slot forever. When the deadline passes, the socket
     is shut down, the request is counted as rejected and nothing is spooled."""
-    mapping, _ = load_mapping()
+    mapping, mapping_sha = load_mapping()
+    merge = (dict(actor=CLIENT, repos=repos, mapping=mapping, mapping_sha=mapping_sha)
+             if merge_superseded else None)
     cap = MAX_BODY if max_body is None else max_body
     # A deployment may raise the pending cap (disk, not correctness): at the cap
     # GitHub gets 503 and the delivery is lost, below it the drain only lags.
@@ -2718,8 +2775,10 @@ def make_handler(spool: Spool, secret: bytes, repos: set[str], path: str, wake: 
                 return self._verdict("ignored", 202, event, delivery,
                                      {"outcome": "ignored", "reason": skip, "delivery": delivery},
                                      ignored_action=payload["action"])
+            merged: list[str] = []
             try:
-                outcome = spool.add(delivery, event, payload, verified_webhook=recruitment_inbox)
+                outcome = spool.add(delivery, event, payload, verified_webhook=recruitment_inbox,
+                                    **({"merge": merge, "merged": merged} if merge else {}))
             except sqlite3.Error as exc:
                 if not getattr(exc, "not_stored", False):
                     # The row may be stored. Keep the replay protection.
@@ -2730,6 +2789,11 @@ def make_handler(spool: Spool, secret: bytes, repos: set[str], path: str, wake: 
             if outcome != "accepted":
                 # Stored before under this ID, so its body stays a known one.
                 return self._verdict("replay", 409, event, delivery)
+            if merged:
+                metrics.count_merged(event, len(merged))
+                for old in merged:
+                    sys.stderr.write("github-ingress merged rule=superseded_run_state "
+                                     f"event={event} delivery={old if _DELIVERY.fullmatch(old) else '-'}\n")
             wake.set()
             self._verdict("accepted", 202, event, delivery, {"outcome": outcome, "delivery": delivery})
 
@@ -3139,6 +3203,9 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--max-concurrent", type=int, default=MAX_CONCURRENT)
     s.add_argument("--max-pending", type=int, default=MAX_PENDING,
                    help=f"pending deliveries before the receiver answers 503 (1..{MAX_PENDING_CEILING})")
+    s.add_argument("--merge-superseded", action="store_true",
+                   help="supersede a waiting run state at receive when a newer one of the same run arrives "
+                        "(default: off; receiver and drain must run the same release)")
     s.add_argument("--request-deadline", type=float, default=REQUEST_DEADLINE,
                    help="seconds for one whole request (headers, body, answer)")
     s.add_argument("--metrics-file", type=Path, help="node_exporter textfile for verdict counters")
@@ -3309,6 +3376,7 @@ def main(argv: list[str] | None = None) -> int:
                                             metrics=metrics, deadline=args.request_deadline,
                                             recruitment_inbox=args.recruitment_inbox,
                                             max_pending=args.max_pending,
+                                            merge_superseded=args.merge_superseded,
                                             sources=(SourceAllowlist(args.source_allowlist, args.source_max_age)
                                                      if args.source_allowlist else None)),
                                max_concurrent=args.max_concurrent, metrics=metrics)
