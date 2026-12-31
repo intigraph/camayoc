@@ -1,0 +1,87 @@
+@prefix q: <https://w3id.org/intigraph/quechua/ns#> .
+@prefix schema: <https://schema.org/> .
+@prefix prov:  <http://www.w3.org/ns/prov#> .
+@prefix qp:    <https://w3id.org/intigraph/quipu/ns#> .
+@prefix rdfs:  <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix sh:    <http://www.w3.org/ns/shacl#> .
+@prefix xsd:   <http://www.w3.org/2001/XMLSchema#> .
+
+q:StackMemberShape a sh:NodeShape ;
+    sh:targetClass q:StackMember ;
+    sh:nodeKind sh:IRI ;
+    sh:property [ sh:path rdfs:label ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ; sh:minLength 1 ] ;
+    sh:property [ sh:path q:executableName ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ;
+                  sh:pattern "^[A-Za-z0-9][A-Za-z0-9._-]*$" ] .
+
+q:SoftwareRequirementShape a sh:NodeShape ;
+    sh:targetClass q:SoftwareRequirement ;
+    sh:nodeKind sh:IRI ;
+    sh:property [ sh:path rdfs:label ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ; sh:minLength 1 ] ;
+    sh:property [ sh:path q:sourceKind ; sh:minCount 1 ; sh:maxCount 1 ; sh:in ( "observed" ) ] ;
+    sh:property [ sh:path q:requirementFor ; sh:minCount 1 ; sh:maxCount 1 ; sh:nodeKind sh:IRI ;
+                  sh:class q:StackMember ] ;
+    sh:property [ sh:path q:releasedVersion ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ;
+                  sh:pattern "^[0-9]+[.][0-9]+[.][0-9]+$" ] ;
+    sh:property [ sh:path q:reviewedPin ; sh:maxCount 1 ; sh:datatype xsd:string ;
+                  sh:pattern "^[0-9]+[.][0-9]+[.][0-9]+$" ] ;
+    sh:property [ sh:path q:requiredFrom ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:dateTime ;
+                  sh:pattern "(Z|[+-][0-9]{2}:[0-9]{2})$" ] ;
+    sh:property [ sh:path q:sourcedAt ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:dateTime ;
+                  sh:pattern "(Z|[+-][0-9]{2}:[0-9]{2})$" ] ;
+    sh:property [ sh:path q:requiredOnRole ; sh:minCount 1 ; sh:datatype xsd:string ;
+                  sh:pattern "^[a-z][a-z0-9-]*$" ] ;
+    sh:property [ sh:path prov:wasDerivedFrom ; sh:minCount 1 ; sh:nodeKind sh:IRI ] .
+
+q:StackRoleShape a sh:NodeShape ;
+    sh:targetSubjectsOf q:stackRole ;
+    sh:nodeKind sh:IRI ;
+    sh:property [ sh:path q:stackRole ; sh:datatype xsd:string ; sh:pattern "^[a-z][a-z0-9-]*$" ] .
+
+q:HostProgramPairShape a sh:NodeShape ;
+    sh:targetClass q:HostProgramPair ;
+    sh:nodeKind sh:IRI ;
+    sh:property [ sh:path rdfs:label ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ; sh:minLength 1 ] ;
+    sh:property [ sh:path q:installHost ; sh:minCount 1 ; sh:maxCount 1 ; sh:nodeKind sh:IRI ] ;
+    sh:property [ sh:path q:installMember ; sh:minCount 1 ; sh:maxCount 1 ; sh:nodeKind sh:IRI ] .
+
+q:InstallStateShape a sh:NodeShape ;
+    sh:targetClass q:InstallState ;
+    sh:nodeKind sh:IRI ;
+    sh:property [ sh:path rdfs:label ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ; sh:minLength 1 ] ;
+    sh:property [ sh:path q:copiesFound ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:integer ;
+                  sh:minInclusive 0 ] ;
+    sh:property [ sh:path q:searchedPath ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ;
+                  sh:minLength 1 ] ;
+    sh:property [ sh:path q:installedCopy ; sh:nodeKind sh:IRI ; sh:class q:InstalledCopy ] ;
+    # Zero found <=> no copy listed.
+    sh:or (
+        [ sh:property [ sh:path q:copiesFound ; sh:maxInclusive 0 ] ;
+          sh:property [ sh:path q:installedCopy ; sh:maxCount 0 ] ]
+        [ sh:property [ sh:path q:copiesFound ; sh:minInclusive 1 ] ;
+          sh:property [ sh:path q:installedCopy ; sh:minCount 1 ] ]
+    ) .
+
+q:InstalledCopyShape a sh:NodeShape ;
+    sh:targetClass q:InstalledCopy ;
+    sh:nodeKind sh:IRI ;
+    sh:property [ sh:path schema:softwareVersion ; sh:maxCount 1 ; sh:datatype xsd:string ; sh:minLength 1 ] ;
+    sh:property [ sh:path q:installedPath ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ;
+                  sh:minLength 1 ] ;
+    sh:property [ sh:path q:onSearchedPath ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:boolean ] ;
+    sh:property [ sh:path q:pathOrder ; sh:maxCount 1 ; sh:datatype xsd:integer ; sh:minInclusive 1 ] ;
+    # On the searched PATH <=> has a position on it.
+    sh:or (
+        [ sh:property [ sh:path q:onSearchedPath ; sh:hasValue true ] ;
+          sh:property [ sh:path q:pathOrder ; sh:minCount 1 ] ]
+        [ sh:property [ sh:path q:onSearchedPath ; sh:hasValue false ] ;
+          sh:property [ sh:path q:pathOrder ; sh:maxCount 0 ] ]
+    ) .
+
+# The fluent declaration Quipu's native writer resolves (property_shape in
+# POST /fluent/observations). It selects HostProgramPair, so the pair must be
+# typed in the inventory graph before its first observation. The
+# current-value policy is the only thing it adds.
+q:InstallStateFluent
+    sh:path q:installState ;
+    sh:targetClass q:HostProgramPair ;
+    qp:currentValuePolicy "latest" .
