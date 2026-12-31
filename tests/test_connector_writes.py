@@ -27,7 +27,7 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import test_connector_core as core
 from camayoc_cli import memory, planes, quipu
@@ -94,6 +94,62 @@ class RikuyFormat(unittest.TestCase):
             changed = {**RIKUY["fields"], name: ["https://example.test/changed"]}
             self.assertNotEqual(before, card.request_id(RIKUY["iri"], changed), name)
         self.assertNotEqual(before, card.request_id(RIKUY["iri"] + "x", RIKUY["fields"]))
+
+
+class DecisionStatus(unittest.TestCase):
+    def setUp(self):
+        self.iri = RIKUY["iri"]
+        self.request = RIKUY["request"]
+        self.now = self.request["expiresAt"]
+        config = Mock(cards=Mock(boundary=B, operators={RIKUY["fields"]["by"][0]: WHO}))
+        self.connector = front.Connector(config, introspector=Mock(), client_factory=Mock())
+        self.desk = self.connector.desk
+        self.desk.clock = lambda: self.now
+        self.desk.decision = Mock(return_value=(RIKUY["fields"], False))
+        self.desk._head = Mock(return_value=self.request)
+        self.desk._rows = Mock(return_value=[])
+
+    def status(self):
+        result = self.connector._decision_status({"iri": self.iri})
+        self.assertEqual(0, result.code, result.lines)
+        self.assertEqual([], self.desk.curator.mock_calls)
+        self.connector.client_factory.assert_not_called()
+        return result.data
+
+    def test_status_matches_retry_at_the_deadline(self):
+        for offset, expected in ((-1, "proposed"), (0, "expired"), (1, "expired")):
+            with self.subTest(offset=offset):
+                self.now = self.request["expiresAt"] + offset
+                self.assertEqual({"iri": self.iri, "card": self.request["id"], "superseded": False,
+                                  "status": expected, "signed": False}, self.status())
+                retry = self.desk.hand_over(self.iri, self.request["seed"], self.request["itemRevision"])
+                self.assertEqual((expected, False), (retry["status"], retry["published"]))
+                self.desk.curator.send.assert_not_called()
+                self.desk.curator.reset_mock()
+
+    def test_expiry_preserves_verified_answers_and_replacement(self):
+        self.now += 1
+        self.desk.decision.return_value = (RIKUY["fields"], True)
+        self.desk._rows.return_value = [{}]
+        for action, option, expected in (("choose", card.APPROVE, "approved"), ("choose", card.REJECT, "rejected"),
+                                         ("later", None, "deferred"), ("comment", None, "expired")):
+            with self.subTest(action=action, option=option):
+                self.desk._answer = Mock(return_value={"action": action, "option": option, "receipt": "receipt",
+                                                       "actor": WHO["actor"], "tx": 1, "recorded_at": self.now - 2})
+                state = self.status()
+                self.assertEqual((expected, expected == "approved", True),
+                                 (state["status"], state["signed"], state["superseded"]))
+
+    def test_no_card_has_no_deadline(self):
+        self.desk._head.return_value = None
+        state = self.status()
+        self.assertEqual(("proposed", False, None), (state["status"], state["signed"], state["card"]))
+
+    def test_expiry_does_not_hide_an_unverifiable_answer(self):
+        self.desk._rows.return_value = [{"receipt": "invalid"}]
+        result = self.connector._decision_status({"iri": self.iri})
+        self.assertEqual(3, result.code)
+        self.assertIn("UNKNOWN", result.lines[0])
 
 
 class Configuration(unittest.TestCase):
