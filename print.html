@@ -378,6 +378,9 @@ from <code>QUIPU_AUTH_TOKEN</code>, then <code>QUIPU_AUTH_TOKEN_FILE</code>, the
 the agent-memory shapes and the registered planes (<code>scripts/planes.py ensure</code>).
 When Quipu is unreachable, a record is queued under
 <code>$XDG_STATE_HOME/camayoc/</code> and <code>cy flush</code> replays it.</p>
+<p><code>cy</code> uses a proxy when <code>HTTP_PROXY</code> or <code>HTTPS_PROXY</code> names one. A proxy sees the
+bearer if the Quipu address is plain <code>http</code>. Set <code>NO_PROXY=&lt;quipu host&gt;</code> to reach
+Quipu directly. A redirect never carries the bearer on.</p>
 <h4 id="memory-file-redirect-hook-off-by-default"><a class="header" href="#memory-file-redirect-hook-off-by-default">Memory-file redirect hook (off by default)</a></h4>
 <p><code>cy hook memory-redirect</code> is a <code>PreToolUse</code> hook for writes to
 <code>~/.claude/projects/*/memory/*</code> (or <code>$CLAUDE_CONFIG_DIR/projects/*/memory/*</code>),
