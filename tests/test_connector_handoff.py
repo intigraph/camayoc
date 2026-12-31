@@ -181,6 +181,48 @@ class OneAttempt(unittest.TestCase):
         self.assertEqual(0, transport.posts)
 
 
+class TwoProposals(unittest.TestCase):
+    """One handoff has no known end. Another one, for another proposal, does not depend on it."""
+
+    LOST = TUPLE
+    # The same item revision on purpose: only the request tells the two journal entries apart.
+    OTHER = {**TUPLE, "decision": "https://example.test/d/2", "seed": B["itemPrefix"] + "demo-2",
+             "request": "urn:camayoc:decision-request:" + "cd" * 32}
+    RECEIPT = {"outcome": "created", **OTHER, "requestRevision": 1, "expiresAt": 1900000000}
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.directory, self.posts, self.transport = Path(temp.name), [], Transport(None)
+        self.transport.post = self.answer
+
+    def answer(self, body):
+        """The mock curator: no answer for the one proposal, a receipt for the other."""
+        self.posts.append(handoff.decode(body))
+        if self.posts[-1] == self.LOST:
+            raise TimeoutError()
+        return 201, raw(self.RECEIPT)
+
+    def restarted(self):
+        """A connector that knows only what is on disk."""
+        return handoff.Curator(self.transport, handoff.Journal(self.directory))
+
+    def pending(self):
+        return {path.name: handoff.decode(path.read_bytes()) for path in self.directory.iterdir()}
+
+    def test_a_lost_answer_does_not_hold_up_another_proposal_after_a_restart(self):
+        with self.assertRaises(handoff.Unresolved):
+            self.restarted().send(self.LOST)
+        self.assertEqual([self.LOST], list(self.pending().values()))
+        curator = self.restarted()
+        self.assertEqual(self.RECEIPT, curator.send(self.OTHER))
+        for sender in (curator, self.restarted()):
+            with self.assertRaisesRegex(handoff.Unresolved, "was not sent again"):
+                sender.send(self.LOST)
+        self.assertEqual([self.LOST, self.OTHER], self.posts)
+        self.assertIn(self.LOST, self.pending().values())
+
+
 class Listener(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         self.server.seen.append((self.path, self.rfile.read(int(self.headers["Content-Length"]))))
