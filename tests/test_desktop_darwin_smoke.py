@@ -89,6 +89,24 @@ class DarwinSmoke(unittest.TestCase):
         self.run.assert_called_once_with(self.ditto, check=True)
         self.popen.assert_not_called()
 
+    def test_truncated_archive_fails_before_extraction(self):
+        for framework in (True, False):
+            self.write_bundle(framework=framework)
+            whole = self.artifact.read_bytes()
+            with zipfile.ZipFile(self.artifact) as archive:
+                directory = archive.start_dir
+            cuts = {'first entry': 40, 'before directory': directory,
+                    'inside directory': directory + 10, 'last byte': len(whole) - 1}
+            for name, size in cuts.items():
+                with self.subTest(framework=framework, cut=name):
+                    self.artifact.write_bytes(whole[:size])
+                    with self.assertRaises(zipfile.BadZipFile):
+                        launcher.smoke(self.artifact)
+                    self.run.assert_not_called()
+                    self.popen.assert_not_called()
+                    # Neither a partial bundle nor a profile folder may remain.
+                    self.assertEqual(list(self.artifact.parent.iterdir()), [self.artifact])
+
     def test_plain_zip_uses_python_extraction(self):
         self.write_bundle(framework=False)
         self.assert_manifest_launch()
