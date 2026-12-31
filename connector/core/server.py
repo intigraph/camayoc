@@ -378,6 +378,79 @@ def _same_identity(value, operator: str) -> bool:
         return False
 
 
+MAX_READ_CHARS = 100_000
+
+
+def _shorten(value, width):
+    """Mark shortened strings in place in the JSON shape, including nested literals."""
+    if isinstance(value, str) and len(value) > width:
+        return value[:width] + "… [shortened]"
+    if isinstance(value, list):
+        return [_shorten(v, width) for v in value]
+    if isinstance(value, dict):
+        return {k: _shorten(v, width) for k, v in value.items()}
+    return value
+
+
+def _cut_read(data, received):
+    """Fit a prefix of whole rows, counting JSON punctuation and the notice."""
+    def size(value):
+        return len(json.dumps(value, ensure_ascii=False))
+
+    if isinstance(data, list):
+        data = {"rows": data}
+    elif not isinstance(data, dict):
+        data = {"answer": data}
+    key = next((k for k in ("rows", "results", "queries", "facts", "nodes", "context_results")
+                if isinstance(data.get(k), list)), None)
+    rows = data.get(key, [])
+    notice = {"truncated": True, "rows_received": len(rows) if received is None else received,
+              "rows_returned": 0, "hint": "Narrow the question to a more specific topic or graph."}
+    result = {**data, **notice}
+    if key:
+        result[key] = []
+        # The empty brackets are already counted. Only separators and the
+        # extra digits in rows_returned change outside each serialized row.
+        used = size(result)
+        for count, row in enumerate(rows, 1):
+            used += size(row) + (2 if count > 1 else 0)
+            if used + len(str(count)) - 1 > MAX_READ_CHARS:
+                break
+            result[key].append(row)
+            result["rows_returned"] = count
+        if result[key] or (not rows and used <= MAX_READ_CHARS):
+            return result
+        if rows:
+            result[key] = rows[:1]
+            result["rows_returned"] = 1
+
+    # Even the first row or the metadata alone exceeds the budget. Search
+    # string lengths, never slice an encoded escape sequence or JSON object.
+    low, high = 0, MAX_READ_CHARS
+    best = None
+    while low <= high:
+        width = (low + high) // 2
+        candidate = {**_shorten(result, width), "hint": notice["hint"]}
+        if size(candidate) <= MAX_READ_CHARS:
+            best = candidate
+            low = width + 1
+        else:
+            high = width - 1
+    if best is not None:
+        return best
+
+    # Keys or non-text values alone can exceed the budget.
+    fallback = {**notice, "omitted": "Answer structure exceeds the character limit."}
+    if key:
+        fallback[key] = []
+    for field in ("coverage", "scope"):
+        if field in data:
+            fallback[field] = data[field]
+            if size(fallback) > MAX_READ_CHARS:
+                fallback[field] = "[shortened]"
+    return fallback
+
+
 class Connector:
     def __init__(self, config: Config, introspector=None, client_factory=None):
         self.config = config
@@ -549,6 +622,12 @@ class Connector:
     def _json(data) -> memory.Outcome:
         return memory.Outcome(0, [json.dumps(data, ensure_ascii=False)], data if isinstance(data, dict) else None)
 
+    def _read_json(self, data, *, received=None) -> memory.Outcome:
+        out = self._json(data)
+        if len(out.lines[0]) <= MAX_READ_CHARS:
+            return out
+        return self._json(_cut_read(data, received))
+
     def _search(self, arguments: dict) -> memory.Outcome:
         query = arguments.get("query")
         if not isinstance(query, str) or not query.strip():
@@ -558,7 +637,7 @@ class Connector:
             return scope
         limit = arguments.get("limit", 10)
         limit = max(1, min(MAX_SEARCH, limit if isinstance(limit, int) and not isinstance(limit, bool) else 10))
-        return self._json(self.client_factory().search(query, graphs=scope, limit=limit))
+        return self._read_json(self.client_factory().search(query, graphs=scope, limit=limit))
 
     def _ask(self, arguments: dict) -> memory.Outcome:
         name = arguments.get("name")
@@ -571,7 +650,7 @@ class Connector:
         if isinstance(scope, memory.Outcome):
             return scope
         body = {"name": name, "params": params, "graph": scope[0]}
-        return self._json(self.client_factory()._request("/ask", body))
+        return self._read_json(self.client_factory()._request("/ask", body))
 
     def _entity(self, arguments: dict) -> memory.Outcome:
         iri = arguments.get("iri")
@@ -580,10 +659,15 @@ class Connector:
         froms = " ".join(f"FROM <{g}>" for g in self.config.read_graphs)
         sparql = (f"SELECT ?p ?o {froms} WHERE {{ <{iri.strip()}> ?p ?o }} "
                   f"ORDER BY ?p ?o LIMIT {MAX_ENTITY_ROWS + 1}")
-        rows = self.client_factory().query(sparql)
+        # Client.query returns only rows, dropping upstream completeness marks.
+        answer = self.client_factory()._request("/query", {"query": sparql, "verbose": True})
+        rows = answer.get("rows", [])
         data = {"iri": iri.strip(), "graphs": list(self.config.read_graphs),
-                "facts": rows[:MAX_ENTITY_ROWS], "truncated": len(rows) > MAX_ENTITY_ROWS}
-        return self._json(data)
+                "facts": rows[:MAX_ENTITY_ROWS], "truncated": len(rows) > MAX_ENTITY_ROWS or bool(answer.get("truncated"))}
+        for field in ("coverage", "scope"):
+            if field in answer:
+                data[field] = answer[field]
+        return self._read_json(data, received=len(rows))
 
     # -- dispatch -------------------------------------------------------------------
 
