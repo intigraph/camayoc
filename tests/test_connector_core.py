@@ -71,7 +71,7 @@ class Quipu(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])) or b"{}")
         Quipu.calls.append((self.path, body))
-        out = {"/search": {"results": []}, "/ask": {"columns": [], "rows": []},
+        out = {"/search": {"results": []}, "/ask": {"columns": [], "rows": [], "queries": []},
                "/query": {"rows": []}}.get(self.path, {"error": "unexpected"})
         data = json.dumps(out).encode()
         self.send_response(200)
@@ -113,7 +113,8 @@ class ConnectorCase(unittest.TestCase):
         self.config = front.Config(
             resource=RESOURCE, issuer=ISSUER,
             introspection_url=f"http://127.0.0.1:{self.issuer.server_address[1]}/introspect",
-            subjects={"op-1": "Stiwi"}, clients=["chat-app"], read_graphs=list(ALLOWED), port=0)
+            subjects={"op-1": "Stiwi"}, clients=["chat-app"], read_graphs=list(ALLOWED), port=0,
+            questions=["entity_facts"])
         self.server = front.build(self.config)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"

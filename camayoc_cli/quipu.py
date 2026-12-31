@@ -3,7 +3,11 @@
 Credentials resolve exactly as scripts/quipu_auth.py does:
 QUIPU_AUTH_TOKEN > QUIPU_AUTH_TOKEN_FILE > ~/.config/quipu/token. The bearer is
 sent only in the Authorization header and never printed, logged or echoed in
-an error. Writes carry the stack's X-Quipu-* provenance headers.
+an error. A redirect never carries it on. Writes carry the stack's X-Quipu-*
+provenance headers.
+
+A proxy is used when the standard variables name one (HTTP_PROXY, HTTPS_PROXY).
+NO_PROXY=<quipu host> leaves it out for Quipu.
 """
 from __future__ import annotations
 
@@ -120,6 +124,9 @@ class Client:
         self.provenance_env = provenance_env
         self.written = written
 
+    def _open(self, req, timeout):
+        return urllib.request.urlopen(req, timeout=timeout)
+
     def _request(self, path: str, body: dict | None = None, timeout: float | None = None) -> dict:
         if path not in READ_PATHS:
             return self._request_once(path, body, timeout)
@@ -149,14 +156,14 @@ class Client:
             bearer = routing.credential(reference) if reference else token()
         except routing.RoutingError as exc:
             raise QuipuError(str(exc)) from None
-        if bearer:
-            headers["Authorization"] = f"Bearer {bearer}"
         data = None if body is None else json.dumps(body).encode()
         if path == "/update" and body is not None:  # the SPARQL protocol has no JSON body; `graph` only routes it
             headers["Content-Type"] = "application/x-www-form-urlencoded"
             data = urllib.parse.urlencode({k: v for k, v in body.items() if k != "graph"}).encode()
         req = urllib.request.Request(endpoint + path, data=data, headers=headers,
                                      method="GET" if body is None else "POST")
+        if bearer:
+            req.add_unredirected_header("Authorization", f"Bearer {bearer}")
         request_timeout = timeout or self.timeout
         if self.deadline is not None:
             remaining = self.deadline - time.monotonic()
@@ -164,7 +171,7 @@ class Client:
                 raise TimedOut('Quipu replay deadline reached')
             request_timeout = min(request_timeout, remaining)
         try:
-            with urllib.request.urlopen(req, timeout=request_timeout) as resp:
+            with self._open(req, request_timeout) as resp:
                 return json.loads(resp.read() or b"{}")
         except urllib.error.HTTPError as exc:
             detail = exc.read()[:4000].decode(errors="replace")
