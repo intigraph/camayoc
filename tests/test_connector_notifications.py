@@ -56,3 +56,12 @@ class ToolNotifications(core.ConnectorCase):
                     dispatch.assert_not_called()
                     self.assertEqual({CURRENT: "Print daily."}, records)
                     self.assertEqual([], core.Quipu.calls)
+
+            status, _, body = self.post({**request, "id": "replace-1"})
+            dispatch.assert_called_once_with("record_directive", arguments, ANY)
+            self.assertEqual(CURRENT, dispatch.call_args.args[1]["supersede"])
+            self.assertEqual(200, status)
+            self.assertEqual("replace-1", body["id"])
+            self.assertFalse(body["result"]["isError"])
+            self.assertEqual({"urn:example:replacement": "Print weekly."}, records)
+            self.assertEqual([], core.Quipu.calls)
