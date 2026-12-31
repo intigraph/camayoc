@@ -196,6 +196,7 @@ class ConfirmWithoutAStore(core.ConnectorCase):
         self.assertEqual("/update", path)
         insert, guard = body["update"].split(" WHERE { FILTER ")
         self.assertNotRegex(body["update"], r"GRAPH\s*[?$]", "a store with graph sets refuses this")
+        self.assertNotIn(f"GRAPH <{quipu.ROOT_GRAPH}>", body["update"], "this matches nothing")
         self.assertEqual({planes.plane_for("declared")}, set(re.findall(r"GRAPH <([^>]+)>", insert)))
         self.assertIn("supersededBy", guard)
         self.assertEqual("camayoc-connector", body["actor"])
@@ -762,6 +763,35 @@ class LiveStore(ScratchStore):
                 self.assertEqual([data["iri"]], self.current("record_directive"))
                 written = self.rows(f"GRAPH <{planes.plane_for('declared')}> {{ ?s <{A}appliesTo> <{A}{self.about}> }}")
                 self.assertEqual({first, data["iri"]}, {row["s"] for row in written})
+
+    def move_to_root(self, iri):
+        plane = planes.plane_for("declared")
+        self.update(f"INSERT {{ <{iri}> ?p ?o }} WHERE {{ GRAPH <{plane}> {{ <{iri}> ?p ?o }} }}")
+        self.update(f"DELETE {{ GRAPH <{plane}> {{ <{iri}> ?p ?o }} }} WHERE {{ GRAPH <{plane}> {{ <{iri}> ?p ?o }} }}")
+        self.assertEqual({}, self.facts(iri, "declared"))
+        self.assertEqual([iri], self.current("record_directive"))
+
+    def test_a_record_in_root_counts_too(self):
+        first = self.write("record_directive")[2]["iri"]
+        self.move_to_root(first)
+        error, text, data = self.write("record_directive", self.LATER, rule="Second", supersede=first)
+        self.assertEqual((False, "superseded"), (error, data.get("status")), text)
+        self.assertEqual([data["iri"]], self.current("record_directive"))
+
+    def test_a_record_that_lands_in_root_at_the_same_moment_is_not_passed_over(self):
+        real, landed = quipu.Client.write_if, []
+
+        def later(client, *args):
+            if not landed:
+                landed.append(None)
+                landed[0] = self.write("record_directive", "2026-01-01T00:00:00Z", rule="Landed first")[2]["iri"]
+                self.move_to_root(landed[0])
+            return real(client, *args)
+
+        with patch.object(quipu.Client, "write_if", later):
+            error, text, data = self.write("record_directive", self.LATER)
+        self.assertEqual((True, "exists", landed[0]), (error, data.get("status"), data.get("iri")), text)
+        self.assertEqual(landed, self.current("record_directive"))
 
     def test_a_record_that_changed_in_place_is_not_replaced(self):
         """The call names the record, but its content is no longer what the connector read."""

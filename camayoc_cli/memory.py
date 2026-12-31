@@ -550,14 +550,17 @@ def _write_confirmed(client: quipu.Client, entity: dict, version: str, turtle: s
     """Write the record and the back-link in one step, and only if the current record is still ``old``.
 
     The condition names each graph. A store with graph sets refuses an update that has ``GRAPH ?g``,
-    even next to a list of values for it.
+    even next to a list of values for it. ROOT has no name there: ``GRAPH`` with its IRI matches nothing.
     """
     a = ns()
     blocks = {graph: turtle}
-    graphs = [iri_ref(g) for g in dict.fromkeys((quipu.ROOT_GRAPH, *planes.iris().values()))]
+    graphs = dict.fromkeys((quipu.ROOT_GRAPH, *planes.iris().values()))
+
+    def in_each(pattern: str) -> list[str]:
+        return [pattern if g == quipu.ROOT_GRAPH else f"GRAPH {iri_ref(g)} {{ {pattern} }}" for g in graphs]
 
     def current_only(iri: str) -> str:
-        return " ".join(f"FILTER NOT EXISTS {{ GRAPH {g} {{ {iri} <{a}supersededBy> ?newer }} }}" for g in graphs)
+        return " ".join(f"FILTER NOT EXISTS {{ {found} }}" for found in in_each(f"{iri} <{a}supersededBy> ?newer"))
 
     others = ""
     guard = ""
@@ -565,11 +568,11 @@ def _write_confirmed(client: quipu.Client, entity: dict, version: str, turtle: s
         back = planes.plane_for(old["sourceKind"])
         blocks[back] = blocks.get(back, "") + supersession_turtle(old["iri"], version)
         others = f"FILTER(?other != {iri_ref(old['iri'])}) "
-        same_text = " || ".join(f"EXISTS {{ GRAPH {g} {{ {iri_ref(old['iri'])} <{a}contentHash> {lit(old['hash'])} "
-                                "} }" for g in graphs)
+        same_text = " || ".join(f"EXISTS {{ {found} }}" for found in in_each(
+            f"{iri_ref(old['iri'])} <{a}contentHash> {lit(old['hash'])}"))
         guard = f"FILTER ({same_text}) {current_only(iri_ref(old['iri']))} "
-    guard += " ".join(f"FILTER NOT EXISTS {{ GRAPH {g} {{ ?other <{a}naturalKey> {iri_ref(key)} }} "
-                      f"{others}{current_only('?other')} }}" for key in keys for g in graphs)
+    guard += " ".join(f"FILTER NOT EXISTS {{ {found} {others}{current_only('?other')} }}"
+                      for key in keys for found in in_each(f"?other <{a}naturalKey> {iri_ref(key)}"))
     wrote, failure = False, None
     try:
         wrote = client.write_if(blocks, guard, actor, source)
