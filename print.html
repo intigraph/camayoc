@@ -844,8 +844,8 @@ queue files are flushed with <code>fsync</code>; directory <code>fsync</code> is
 the Windows CRT, so directory-entry crash durability follows the OS guarantees.</p>
 <div style="break-before: page; page-break-before: always;"></div><h1 id="camayoc-memory-on-windows-install-guide"><a class="header" href="#camayoc-memory-on-windows-install-guide">Camayoc Memory on Windows: install guide</a></h1>
 <p>This page is for someone using Claude Desktop on Windows who wants Claude to
-remember decisions between conversations. You do not need Python, a terminal
-or any other software besides Claude Desktop.</p>
+remember decisions between conversations. You will use Windows PowerShell,
+which comes with Windows, to check the download. You do not need Python.</p>
 <p><strong>Status:</strong> the Windows extension is built and tested automatically on every
 release. Hands-on testing on a fresh Windows PC through Claude Desktop is not
 finished yet. Screens may differ slightly from what is described here. If they
@@ -858,35 +858,54 @@ do, please report what you saw (see the last section).</p>
 <li>About 200 MB of free disk space.</li>
 </ul>
 <h2 id="install-1"><a class="header" href="#install-1">Install</a></h2>
+<p><strong>If SmartScreen or your antivirus warns you at any point, stop.</strong> Close
+the installer and leave any quarantined files in quarantine. Do not bypass
+the warning, restore files or disable protection. Ask your IT team or the
+<a href="https://github.com/intigraph/camayoc/issues">Camayoc maintainers</a> to review
+the warning before you continue. Include the release tag, file name and
+warning text, with personal details removed.</p>
+<h3 id="download-and-check-the-windows-file"><a class="header" href="#download-and-check-the-windows-file">Download and check the Windows file</a></h3>
 <ol>
-<li>Open the latest Camayoc release page:
-<a href="https://github.com/intigraph/camayoc/releases/latest">https://github.com/intigraph/camayoc/releases/latest</a></li>
-<li>Under <strong>Assets</strong>, click the file whose name ends in <code>windows-x64.mcpb</code>, for
-example <code>camayoc-0.1.13-windows-x64.mcpb</code>. Your browser saves it to your
-Downloads folder. Do not pick a file containing <code>macos</code>.</li>
-<li>Open Claude Desktop. Open the Downloads folder and double-click the
-<code>.mcpb</code> file. If Windows asks which app should open it, choose Claude.
-You can also drag the file onto the Claude Desktop window, or use
-<strong>Settings → Extensions</strong> and install it from there.</li>
+<li>
+<p>Open the <a href="https://github.com/intigraph/camayoc/releases/latest">latest Camayoc release</a>.
+If you already have a download, find its version in
+<a href="https://github.com/intigraph/camayoc/releases">all releases</a>.
+For example, <code>camayoc-0.1.13-windows-x64.mcpb</code> goes with tag <code>v0.1.13</code>.</p>
+</li>
+<li>
+<p>Under <strong>Assets</strong> on that release, save the file ending in
+<code>-windows-x64.mcpb</code> and the checksum receipt <code>desktop-windows-x64.sha256</code>
+in the same folder. Leave the bundle unopened.</p>
+</li>
+<li>
+<p>Open the receipt in Notepad. It should contain a 64-character code
+(the SHA-256 checksum) followed by the exact Windows bundle file name.</p>
+</li>
+<li>
+<p>In File Explorer, open the folder containing the download. Click the
+address bar, type <code>powershell</code> and press Enter. Run this command,
+replacing the example file name with yours:</p>
+<pre><code class="language-powershell">(Get-FileHash -LiteralPath '.\camayoc-0.1.13-windows-x64.mcpb' -Algorithm SHA256).Hash
+</code></pre>
+</li>
+<li>
+<p>Compare all 64 characters with the code in Notepad. Uppercase and
+lowercase letters count as the same.</p>
+</li>
+</ol>
+<p><strong>Stop and ask IT or the maintainers for help</strong> if the release or receipt
+is missing, the name or checksum differs, or you cannot complete the check.
+A match only confirms that the file agrees with the receipt. It does not
+authenticate the publisher, rule out malware or override a security warning.</p>
+<h3 id="install-the-checked-bundle"><a class="header" href="#install-the-checked-bundle">Install the checked bundle</a></h3>
+<ol>
+<li>If the check passed and there were no warnings, open Claude Desktop
+and double-click the checked <code>.mcpb</code> file. If Windows asks which app
+should open it, choose Claude. You can also drag the file onto the
+Claude Desktop window, or use <strong>Settings → Extensions</strong>.</li>
 <li>Claude Desktop shows an install screen for <strong>Camayoc Memory</strong>. Click
 <strong>Install</strong>, then make sure the extension is switched on.</li>
 </ol>
-<h3 id="if-windows-or-your-antivirus-objects"><a class="header" href="#if-windows-or-your-antivirus-objects">If Windows or your antivirus objects</a></h3>
-<p>The extension is not yet signed with a Microsoft-recognized certificate, so
-Windows may be cautious about it.</p>
-<ul>
-<li><strong>"Windows protected your PC"</strong> (a blue SmartScreen window): click
-<strong>More info</strong>, check that the file name is the Camayoc file you just
-downloaded, then click <strong>Run anyway</strong>.</li>
-<li><strong>Antivirus removed or quarantined a file</strong> (for example Microsoft Defender
-reports a threat in <code>cy.exe</code> or <code>quipu-server.exe</code>): the extension will fail
-to start. Only restore the file if you downloaded it from the release page
-above. In Defender: <strong>Windows Security → Virus &amp; threat protection →
-Protection history</strong>, choose the item, then <strong>Actions → Restore</strong>. Then turn
-the extension off and on again in Claude Desktop.</li>
-</ul>
-<p>If you are unsure, stop and ask whoever sent you this guide. Do not turn
-off your antivirus.</p>
 <h2 id="first-use"><a class="header" href="#first-use">First use</a></h2>
 <p>Start a new conversation in Claude Desktop and type:</p>
 <blockquote>
