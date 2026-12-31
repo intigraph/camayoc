@@ -173,3 +173,33 @@ class GeminiScratchSession(writes.ScratchStore):
 
         self.assertEqual(watermark, self.api("/watermark"), "the store has a new transaction")
         self.assertEqual(before, self.recalled("document"))
+
+    def test_the_named_preference_is_replaced_for_the_same_client_without_a_card(self):
+        wish, original = self.record_original("email")
+        _, _, listed = self.post({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, token="bound")
+        [tool] = [t for t in listed["result"]["tools"] if t["name"] == "record_preference"]
+        self.assertIn("supersede", tool["inputSchema"]["properties"])
+        self.assertNotIn("supersede", tool["inputSchema"]["required"])
+
+        def card_graphs():
+            return [self.rows(f"GRAPH <{writes.B[name]}> {{ ?s ?p ?o }}") for name in ("requestGraph", "answerGraph")]
+
+        cards = card_graphs()
+        change = {**wish, "prefers": "Blue ink"}
+        with patch.dict(os.environ, {"CAMAYOC_NOW": self.LATER}):
+            refused = self.gemini("record_preference", change)
+            self.assertTrue(refused["isError"], refused)
+            named = refused["structuredContent"]["iri"]
+            self.assertEqual(original, named)
+            replaced = self.gemini("record_preference", {**change, "supersede": named})
+        self.assertFalse(replaced["isError"], replaced)
+        outcome = replaced["structuredContent"]
+        self.assertEqual(("superseded", original), (outcome["status"], outcome["supersedes"]))
+        self.assertNotEqual(original, outcome["iri"])
+
+        self.assertEqual([(outcome["iri"], "Blue ink")],
+                         [(row["iri"], row["body"]) for row in self.recalled("email")])
+        self.assertEqual(outcome["iri"], self.facts(original, "declared")[writes.A + "supersededBy"])
+        self.assertEqual("declared", self.facts(outcome["iri"], "declared")[writes.A + "sourceKind"])
+        self.assertEqual([], self.cards())
+        self.assertEqual(cards, card_graphs())
