@@ -30,6 +30,11 @@ The connector is only a resource server (RFC 9728). It never issues tokens.
   signed receipt again, then writes the approved content as one declared decision
   linked to the proposal and the receipt. The proposal stays. Anything but a
   verified approval writes nothing, and no other record is ever superseded.
+- **A declared record is never replaced by surprise.** A call that would replace
+  one writes nothing and names it. Only a second call with ``supersede`` set to
+  exactly that IRI replaces it, and Quipu checks and writes in one step.
+- **Handoffs only for listed agents.** Without ``CONNECTOR_HANDOFF_AGENTS`` the
+  tool ``record_handoff`` is not offered.
 - **Refuse, don't queue.** Writes call ``memory.record`` directly, never
   ``memory.record_or_queue``. When Quipu is unreachable the write fails with a
   plain error and nothing enters the offline queue.
@@ -39,6 +44,7 @@ The connector is only a resource server (RFC 9728). It never issues tokens.
   configuration that allowlists a denied graph does not start.
   ``recall_*`` reads only camayoc's own memory planes.
 - **Annotations.** Every tool carries a title and read-only or write hints.
+  Every tool that can replace a record says it is destructive.
 
 Configuration (environment):
   CONNECTOR_RESOURCE           public resource URL, e.g. https://<host>/mcp        required
@@ -52,6 +58,8 @@ Configuration (environment):
   CONNECTOR_READ_GRAPHS        comma list of named graphs the read tools may scope to  required
   CONNECTOR_DENY_GRAPHS        graphs never allowed in the read scope
                                default urn:stiwi:graph:job-search
+  CONNECTOR_HANDOFF_AGENTS     comma list of agents record_handoff may write for;
+                               none listed: the tool is not offered                  optional
   CONNECTOR_ALLOWED_ORIGINS    comma list of browser Origins to accept
                                default https://claude.ai,https://claude.com
   CONNECTOR_HOST / CONNECTOR_PORT   listen address                       default 127.0.0.1:3070
@@ -130,6 +138,7 @@ class Config:
     port: int = 3070
     cards: card.CardConfig | None = None
     curator: handoff.Curator | None = None
+    handoff_agents: list[str] = field(default_factory=list)
 
     def __post_init__(self):
         for name in ("resource", "issuer", "introspection_url"):
@@ -148,6 +157,11 @@ class Config:
             raise ConfigError("at least one OAuth client ID must be allowed to call")
         if self.introspection_secret is not None and not self.introspection_client_id:
             raise ConfigError("the introspection secret needs the introspection client ID")
+        for agent in self.handoff_agents:
+            try:
+                memory.to_iri(agent)
+            except memory.BadInput:
+                raise ConfigError(f"handoff agent {agent!r} is not an entity IRI or local name") from None
         if not self.read_graphs:
             raise ConfigError("the read-graph allowlist is empty")
         for graph in self.read_graphs + self.deny_graphs:
@@ -202,6 +216,7 @@ class Config:
             port=int(env.get("CONNECTOR_PORT", "3070")),
             cards=cards,
             curator=curator,
+            handoff_agents=_csv(env.get("CONNECTOR_HANDOFF_AGENTS")),
         )
 
     @property
@@ -379,7 +394,8 @@ def _title(name: str) -> str:
 
 READ_ANNOTATIONS = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True,
                     "openWorldHint": False}
-WRITE_ANNOTATIONS = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False,
+# A record_ tool can replace a current record; declare_decision never does.
+WRITE_ANNOTATIONS = {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False,
                      "openWorldHint": False}
 
 QUIPU_TOOLS = [
@@ -440,13 +456,17 @@ def _write_semantics(tool: dict) -> None:
         schema["required"] = [*schema.get("required", []), "decidedIn"]
         schema["properties"]["decidedIn"]["description"] = "The open board item this decides. The card hangs on it."
         schema["properties"].pop("supersede", None)
+    if "supersede" in schema["properties"]:
+        schema["properties"]["supersede"]["description"] = (
+            "Leave this out at first. If a declared record already answers this, nothing is written and the reply "
+            "names it. Show it to the operator, and only if they want it replaced, send its exact IRI here.")
 
 
 def _routes() -> dict[str, tuple[str, str, dict | None]]:
     return mcp._routes()
 
 
-def tool_list() -> list[dict]:
+def tool_list(handoff_agents=()) -> list[dict]:
     """cy's memory tools (no interface tools) plus the scoped Quipu reads, all annotated."""
     entities = definitions.load()["entities"]
     issuers = {e["verb"]: e.get("issuer") for e in entities.values() if e.get("issuer")}
@@ -454,9 +474,11 @@ def tool_list() -> list[dict]:
     memory_tools = json.loads(mcp.TOOLS.read_text(encoding="utf-8"))["tools"]
     out = []
     for tool in memory_tools:
-        if tool["name"] not in routes:
+        if tool["name"] not in routes or tool["name"] == "record_handoff" and not handoff_agents:
             continue
         tool = copy.deepcopy(tool)
+        if tool["name"] == "record_handoff":
+            tool["inputSchema"]["properties"]["agent"]["enum"] = list(handoff_agents)
         write = routes[tool["name"]][0] == "record"
         issuer = issuers.get(tool["name"])
         if issuer:
@@ -472,7 +494,8 @@ def tool_list() -> list[dict]:
     for tool in [*QUIPU_TOOLS, DECISION_STATUS]:
         out.append({**copy.deepcopy(tool), "annotations": {"title": _title(tool["name"]), **READ_ANNOTATIONS}})
     out.append({**copy.deepcopy(DECLARE_DECISION), "annotations": {
-        "title": _title(DECLARE_DECISION["name"]), **WRITE_ANNOTATIONS, "idempotentHint": True}})
+        "title": _title(DECLARE_DECISION["name"]), **WRITE_ANNOTATIONS, "destructiveHint": False,
+        "idempotentHint": True}})
     return out
 
 
@@ -586,6 +609,12 @@ class Connector:
             arguments[issuer] = principal.identity
         if entity_name == "decision":
             return self._propose(entity, tool, arguments, principal)
+        if entity_name == "handoff":
+            allowed, agent = self.config.handoff_agents, arguments.get("agent")
+            if not allowed:
+                return _refuse("Not recorded: this connector does not offer record_handoff.")
+            if not isinstance(agent, str) or not any(_same_identity(agent, name) for name in allowed):
+                return _refuse(f"Not recorded: agent must be one of {', '.join(allowed)}.")
         verbatim = arguments.get("verbatim")
         if entity_name == "directive" and not (isinstance(verbatim, str) and verbatim.strip()):
             return _refuse("Not recorded: a directive needs verbatim, the operator's own words, as one text. "
@@ -595,7 +624,7 @@ class Connector:
         try:
             return memory.record(entity_name, values, supersede=arguments.get("supersede"), flags=flags,
                                  dry_run=bool(arguments.get("dry_run")), client=self.client_factory(),
-                                 env=self.provenance_env, source=f"camayoc:connector {tool}")
+                                 env=self.provenance_env, source=f"camayoc:connector {tool}", confirm=True)
         except quipu.Unreachable as exc:
             return memory.Outcome(3, [f"Not recorded: Quipu is unreachable ({exc}). Nothing was queued; "
                                       "try again when it is back."])
@@ -812,7 +841,7 @@ class Connector:
         if mid is None:
             return None
         if method == "tools/list":
-            return {"jsonrpc": "2.0", "id": mid, "result": {"tools": tool_list()}}
+            return {"jsonrpc": "2.0", "id": mid, "result": {"tools": tool_list(self.config.handoff_agents)}}
         if method == "tools/call":
             params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
             arguments = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
@@ -828,6 +857,7 @@ class Connector:
                 reply["result"]["instructions"] = (
                     "Agent memory for the signed-in operator. record_<entity> writes one typed record; "
                     "the operator identity is taken from the sign-in, never from arguments. "
+                    "A declared record is replaced only when supersede names it; ask the operator first. "
                     "record_directive needs the operator's own words. record_decision only proposes: "
                     "check decision_status before treating it as approved, and once it is, call "
                     "declare_decision so recall shows it as a ruling. "
@@ -949,7 +979,7 @@ def make_handler(connector: Connector):
     resource_path = urllib.parse.urlsplit(config.resource).path or "/"
     metadata_paths = {METADATA_PATH, METADATA_PATH + resource_path.rstrip("/")}
 
-    known_tools = {tool["name"] for tool in tool_list()}
+    known_tools = {tool["name"] for tool in tool_list(config.handoff_agents)}
     seconds, send_seconds = REQUEST_SECONDS, SEND_SECONDS
     slow_headers = threading.BoundedSemaphore(MAX_SLOW_HEADERS)
 
