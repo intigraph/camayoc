@@ -212,7 +212,8 @@ class AuthenticationA1(ConnectorCase):
         for name, tool in tools.items():
             notes = tool["annotations"]
             self.assertTrue(notes["title"], name)
-            self.assertFalse(notes["destructiveHint"], name)
+            # Every record_ tool can take a current record out of recall. declare_decision never does.
+            self.assertEqual(name.startswith("record_"), notes["destructiveHint"], name)
             self.assertEqual(not name.startswith(("record_", "declare_")), notes["readOnlyHint"], name)
         self.assertNotIn("person", tools["record_preference"]["inputSchema"]["required"])
         self.assertNotIn("by", tools["record_decision"]["inputSchema"]["required"])
@@ -338,6 +339,52 @@ class IdentityA9(ConnectorCase):
         for _, _, kwargs in seen:
             self.assertEqual("camayoc-connector", memory.agent_name(kwargs["env"]))
             self.assertTrue(kwargs["source"].startswith("camayoc:connector "))
+
+
+class HandoffAgents(ConnectorCase):
+    HANDOFF = {"agent": "press-bot", "next": ["demo-1"]}
+
+    def tools(self):
+        _, _, body = self.post({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        return {t["name"]: t for t in body["result"]["tools"]}
+
+    def test_without_a_list_the_tool_is_not_offered(self):
+        self.assertNotIn("record_handoff", self.tools())
+        self.assertIn("recall_handoff", self.tools())
+        with patch.object(memory, "record") as record:
+            result = self.call("record_handoff", self.HANDOFF)
+        self.assertTrue(result["isError"])
+        self.assertIn("Not recorded", result["content"][0]["text"])
+        record.assert_not_called()
+        self.assertEqual([], Quipu.calls)
+
+    def test_only_a_listed_agent_reaches_the_store(self):
+        self.config.handoff_agents = ["press-bot", "https://example.test/agent/ink"]
+        self.assertEqual(self.config.handoff_agents,
+                         self.tools()["record_handoff"]["inputSchema"]["properties"]["agent"]["enum"])
+        with patch.object(memory, "record", return_value=memory.Outcome(0, ["recorded"])) as record:
+            for agent in ("someone-else", "Press-bot", "press-bot2", "https://example.test/press-bot", "ink", "",
+                          None, 7, ["press-bot"], ["press-bot", "someone-else"], "press-bot> } #"):
+                with self.subTest(agent=agent):
+                    result = self.call("record_handoff", {**self.HANDOFF, "agent": agent})
+                    self.assertTrue(result["isError"])
+                    self.assertIn("press-bot, https://example.test/agent/ink", result["content"][0]["text"])
+            record.assert_not_called()
+            self.assertEqual([], Quipu.calls)
+            for agent in ("press-bot", memory.ns() + "press-bot", "https://example.test/agent/ink"):
+                self.assertFalse(self.call("record_handoff", {**self.HANDOFF, "agent": agent})["isError"], agent)
+        self.assertEqual(3, record.call_count)
+
+    def test_the_list_comes_from_the_environment_and_a_bad_name_does_not_start(self):
+        env = {"CONNECTOR_RESOURCE": RESOURCE, "CONNECTOR_ISSUER": ISSUER,
+               "CONNECTOR_INTROSPECTION_URL": "http://x/i", "CONNECTOR_SUBJECTS": "op-1=Stiwi",
+               "CONNECTOR_READ_GRAPHS": ALLOWED[0]}
+        self.assertEqual([], front.Config.from_env(env).handoff_agents)
+        env["CONNECTOR_HANDOFF_AGENTS"] = "press-bot, ink-bot"
+        self.assertEqual(["press-bot", "ink-bot"], front.Config.from_env(env).handoff_agents)
+        env["CONNECTOR_HANDOFF_AGENTS"] = "press bot"
+        with self.assertRaisesRegex(front.ConfigError, "handoff agent"):
+            front.Config.from_env(env)
 
 
 if __name__ == "__main__":
