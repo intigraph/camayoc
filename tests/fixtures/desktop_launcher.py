@@ -20,7 +20,8 @@ def load():
 def record(entity, values, **kwargs):
     trace('record')
     rows = load()
-    assert values['topic'] not in rows
+    if values['topic'] in rows:
+        raise AssertionError('Duplicate topic')
     row = {'iri': f"urn:test:{entity}:{values['topic']}", 'entity': entity, 'topic': values['topic'],
            'body': values.get('chose') or values.get('prefers'), 'person': values.get('person')}
     database.write_text(json.dumps({**rows, row['topic']: row}))

@@ -76,9 +76,11 @@ def session(bundle, root, env, state):
             line = replies.get(timeout=45)
         except queue.Empty:
             raise AssertionError('Manifest launch timed out') from None
-        assert line, 'Manifest process exited before replying'
+        if not line:
+            raise AssertionError('Manifest process exited before replying')
         reply = json.loads(line)
-        assert reply['id'] == mid and 'error' not in reply, reply
+        if reply.get('id') != mid or 'error' in reply or 'result' not in reply:
+            raise AssertionError(f'Invalid manifest reply for {method}')
         return reply['result']
 
     def call(name, **arguments):
@@ -88,14 +90,20 @@ def session(bundle, root, env, state):
                                'clientInfo': {'name': 'bundle-proof', 'version': '1'}})
         tools = request('tools/list')['tools']
         expected = {t['name'] for t in manifest['tools']}
-        assert {t['name'] for t in tools} == expected
-        assert all(t['name'].startswith(('record_', 'recall_')) for t in tools)
+        if {t['name'] for t in tools} != expected:
+            raise AssertionError('Tool list differs from manifest')
+        if not all(name.startswith(('record_', 'recall_')) for name in expected):
+            raise AssertionError('Manifest exposes non-memory tools')
         yield call
         refused = call('job_run')
-        assert refused['isError'], refused
-        assert (state / 'store.db').is_file()
+        if refused.get('isError') is not True:
+            raise AssertionError('Expected job_run refusal')
+        if not (state / 'store.db').is_file():
+            raise AssertionError('Desktop store missing')
         proc.stdin.close()
-        assert proc.wait(timeout=10) == 0, proc.stderr.read().decode(errors='replace')
+        exit_code = proc.wait(timeout=10)
+        if exit_code != 0:
+            raise AssertionError(f'Manifest process exited with status {exit_code}')
     finally:
         if proc.poll() is None:
             proc.kill()
@@ -118,33 +126,42 @@ def smoke(artifact):
         bundle = root / BUNDLE_FOLDER
         unpack(artifact, bundle)
         env, state = profile(root)
+        decision = 'Keep desktop decisions locally.'
         for attempt in range(2):  # same persisted store survives a full restart
             with session(bundle, root, env, state) as call:
                 if attempt == 0:
                     result = call('record_decision', by='owner', about='owner', topic='first-desktop-topic',
-                                  door='two-way', chose='Keep desktop decisions locally.')
-                    assert not result.get('isError'), result
-                    assert 'queued' not in json.dumps(result).lower(), result
+                                  door='two-way', chose=decision)
+                    if result.get('isError'):
+                        raise AssertionError('Decision record failed')
+                    if 'queued' in json.dumps(result).lower():
+                        raise AssertionError('Decision was queued')
                 result = call('recall_decision', topic='first-desktop-topic')
-                assert not result.get('isError'), result
-                assert 'Keep desktop decisions locally.' in json.dumps(result), result
+                if result.get('isError'):
+                    raise AssertionError('Decision recall failed')
+                if decision not in json.dumps(result):
+                    raise AssertionError(f'Missing decision in session {attempt + 1}')
         print('Manifest proof passed: first-use store, new topic, record/recall, memory-only, restart.')
 
 
 def record(call, kind, body, **arguments):
     """Record one entry. Return what a later recall must find."""
     result = call(f'record_{kind}', **arguments)
-    assert not result.get('isError'), result
+    if result.get('isError'):
+        raise AssertionError(f'{kind} record failed: {result}')
     saved = result['structuredContent']
-    assert saved['status'] == 'recorded', result
+    if saved.get('status') != 'recorded':
+        raise AssertionError(f'{kind} was not recorded: {result}')
     return saved['iri'], body
 
 
 def check_recall(call, kind, saved, when, **filters):
     result = call(f'recall_{kind}', **filters)
-    assert not result.get('isError'), result
+    if result.get('isError'):
+        raise AssertionError(f'{kind} recall failed {when}: {result}')
     rows = result.get('structuredContent', {}).get('rows', [])
-    assert [(row['iri'], row['body']) for row in rows] == [saved], f'{kind} lost {when}: {result}'
+    if [(row['iri'], row['body']) for row in rows] != [saved]:
+        raise AssertionError(f'{kind} lost {when}: {result}')
 
 
 def smoke_upgrade(artifact, previous):

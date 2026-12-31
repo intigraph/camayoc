@@ -47,24 +47,58 @@ Quipu fluent with policy `latest`. The report's fields are held in two places:
 | Field | Where |
 | --- | --- |
 | host, member | the `StackInstallation` |
-| version, path, order on PATH | the `InstalledCopy` nodes of the `InstallState` |
+| the PATH that was searched | `searchedPath` on the `InstallState` |
+| version, path, on that PATH or not, order on it | the `InstalledCopy` nodes of the `InstallState` |
 | observed at | `qp:asOf` on the fluent observation, from the host's clock |
 | received at | `qp:recordedOn` on the fluent observation, set by Quipu from its own clock |
 | reporter | `qp:writer` on the fluent observation, set by Quipu from the credential |
 
 The fluent's value is the `InstallState` node, not a bare version. One value has
-to carry every copy on PATH, or a duplicate and its path would be lost. Name the
-node by a digest of the host, member and copies. An unchanged host then reports
-the same value again, and a subscriber to the fluent hears only real changes.
+to carry every copy, or a duplicate and its path would be lost. Name the node by
+a digest of the host, member, searched PATH and copies. An unchanged host then
+reports the same value again, and a subscriber to the fluent hears only real
+changes.
+
+A program can be installed and still not run, because the job that calls it has a
+PATH without the program's folder. A login shell on the same host finds it, so
+nobody notices. Three rules keep that case apart from a missing program:
+
+- `searchedPath` is required, also when nothing was found. It is the exact value
+  of the PATH variable of the job, as one string: not shortened, expanded,
+  sorted or cleaned. The same folders in another order are another value, because
+  another copy can run.
+- `onSearchedPath` is required on each copy.
+- `pathOrder` is required on a copy that is on the PATH, and refused on a copy
+  outside it. Outside copies do not count in the order.
+
+The terms are new. Quechua has none for this: its `onPath` relates a record to an
+`ExecutionPath`, which is something else.
 
 A reporter does this for each member its host needs:
 
-1. Find every copy of `memberProgram` along PATH, in order, and ask each for its
-   version. Leave `installedVersion` out when a copy does not answer.
+1. Find every copy of `memberProgram` along its own PATH, in order, and then in
+   the usual install folders that are not on it. Run it from the scheduler, not
+   from a login shell. Ask each copy for its version, and leave
+   `installedVersion` out when a copy does not answer.
 2. Write the `StackInstallation` and `InstallState` to the inventory graph as an
-   ordinary governed write. When nothing is installed, write `copiesFound 0`.
+   ordinary governed write. `copiesFound` counts all copies. When nothing is
+   installed, write `copiesFound 0` and the `searchedPath`.
 3. Append the observation with `POST /fluent/observations`, using property shape
    `aegis:StackInstallStateFluent`.
+
+A copy outside the PATH looks like this:
+
+```turtle
+<https://example.org/stack/state/4f1c> a aegis:InstallState ;
+    rdfs:label "tool on box: 1 copy, none on PATH" ;
+    aegis:searchedPath "/usr/local/bin:/usr/bin:/bin" ;
+    aegis:copiesFound 1 ;
+    aegis:installedCopy <https://example.org/stack/state/4f1c/1> .
+<https://example.org/stack/state/4f1c/1> a aegis:InstalledCopy ;
+    aegis:installedPath "/home/ci/.local/bin/tool" ;
+    aegis:installedVersion "1.9.0" ;
+    aegis:onSearchedPath false .
+```
 
 The inventory graph must be a named graph of its own, because Quipu grants no
 fluent writer access to ROOT. The store must have the `quipu-fluents-v1` shapes
@@ -83,10 +117,21 @@ stale.
 | --- | --- | --- |
 | gap | `behind`, `ahead` | the copy that runs is older or newer than required |
 | gap | `missing` | the host reported that no copy is installed |
-| gap | `duplicate` | an extra copy on PATH; one row for each |
+| gap | `off_path` | copies are installed, but none is on the searched PATH; one row for each |
+| gap | `duplicate` | an extra copy on the searched PATH; one row for each |
 | unknown | `not_reported` | no report both observed and received since `reported_since`; the last known state is shown |
 | unknown | `version_unknown` | the version was not read, or is not three dotted numbers |
 | unknown | `nothing_to_compare` | no requirement in force matches the role of any host |
+
+Every row of a reported pair shows `searchedPath`. A row about a copy also shows
+its `path`, its version when that was read, and `onPath`. A copy outside the PATH
+beside one on it gives no row: it cannot run by name, so it is no duplicate and
+does not change which copy is compared.
+
+A missing or old report proves nothing about the host. After the interval every
+result reads as `not_reported`, also `missing` and `off_path`. The row still
+shows the last known state: `onPath` true or false for a copy, no `path` when none
+was found, and no `reportedAt` when the host never reported.
 
 No rows means that every required pair reported in time and is current. A bad
 `reported_since` makes every pair `not_reported`, so it cannot pass as current.
@@ -101,12 +146,15 @@ its observation and its receipt, so a clock that is ahead cannot move the start
 into the future, and a repeated report does not reset it. A lagging clock is not
 corrected. The gap's age is now minus `since`. If a host returns to an earlier
 state, `since` counts from the first time it was in that state, so the age can
-be too long but not too short.
+be too long. A changed PATH, or any other copy added or removed, is a new state,
+so the age can also be too short.
 
 ## Limits
 
 - Versions compare as three numbers. A source build that reports a commit is
   `version_unknown`.
+- `missing` means that the reporter found no copy on the searched PATH or in the
+  other folders it looks in. The record does not name those other folders.
 - Quipu keeps every fluent observation and has no roll-up. Choose the reporting
   interval with that in mind. With 104 pairs and 7,488 observations, the query
   took about 1 to 2 seconds on Quipu 0.19.28.

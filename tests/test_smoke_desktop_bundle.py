@@ -1,6 +1,7 @@
 """Exercise the desktop manifest with an isolated temporary home."""
 import os
 import shutil
+import subprocess
 import sys
 import json
 from pathlib import Path
@@ -12,7 +13,7 @@ import zipfile
 from scripts import build_desktop_bundle, smoke_desktop_bundle
 
 
-def synthetic_bundle(root, name='bundle', at_launch=''):
+def synthetic_bundle(root, name='bundle', at_launch='', *, events=None):
     """Pack the distribution manifest and layout, replacing external packaging only.
 
     `at_launch` is one statement that this bundle runs before it serves.
@@ -26,7 +27,11 @@ def synthetic_bundle(root, name='bundle', at_launch=''):
     launcher = dist / 'cy'
     fixture = (tests / 'fixtures/desktop_launcher.py').read_text(encoding='utf-8')
     ready = '    memory.recall = recall\n'
-    assert ready in fixture
+    if ready not in fixture:
+        raise AssertionError('Missing launcher setup')
+    if events is not None:
+        fixture = fixture.replace("Path('events')", f"Path({str(events)!r})").replace(
+            "print(event, file=stream)", "print(os.getpid(), event, file=stream)")
     fixture = fixture.replace(ready, f'{ready}    {at_launch}\n')
     launcher.write_text(f'#!{sys.executable}\n' + fixture, encoding='utf-8')
     launcher.chmod(0o755)
@@ -89,6 +94,38 @@ class SmokeTemporaryHome(unittest.TestCase):
             self.assertEqual((root / 'events').read_text().splitlines(),
                              ['first launch', 'record', 'recall', 'restart', 'recall'])
 
+    @unittest.skipUnless(os.name == 'posix', 'synthetic bundle uses POSIX executables')
+    def test_smoke_requires_decision_after_restart(self):
+        for lose_decision in (False, True):
+            with tempfile.TemporaryDirectory(prefix='desktop test ') as tmp:
+                root = Path(tmp).resolve()
+                events = root / 'events'
+                at_launch = "database.exists() and database.write_text('{}')" if lose_decision else ""
+                artifact = synthetic_bundle(root, at_launch=at_launch, events=events)
+                for flags in ([], ['-O']):
+                    with self.subTest(flags=flags, lose_decision=lose_decision):
+                        events.touch()
+                        run = subprocess.run(
+                            [sys.executable, *flags, smoke_desktop_bundle.__file__, artifact],
+                            capture_output=True, text=True, timeout=120)
+                        trace = [line.split(' ', 1) for line in events.read_text().splitlines()]
+                        events.unlink()
+                        self.assertEqual([event for _, event in trace],
+                                         ['first launch', 'record', 'recall', 'restart', 'recall'],
+                                         run.stderr)
+                        pids = {int(pid) for pid, _ in trace}
+                        self.assertEqual(len(pids), 2)
+                        for pid in pids:
+                            with self.assertRaises(ProcessLookupError):
+                                os.kill(pid, 0)
+                        if lose_decision:
+                            self.assertNotEqual(run.returncode, 0)
+                            self.assertIn('Missing decision in session 2', run.stderr)
+                            self.assertNotIn('Manifest proof passed', run.stdout)
+                        else:
+                            self.assertEqual(run.returncode, 0, run.stderr)
+                            self.assertIn('Manifest proof passed', run.stdout)
+
 
 @unittest.skipUnless(os.name == 'posix', 'synthetic bundle uses POSIX executables')
 class SmokeUpgrade(unittest.TestCase):
@@ -114,6 +151,15 @@ class SmokeUpgrade(unittest.TestCase):
             'first launch', 'old bundle', 'record', 'record',
             'restart', 'new bundle', 'recall', 'recall', 'record',
             'restart', 'new bundle', 'recall', 'recall', 'recall'])
+
+    def test_optimized_upgrade_rejects_empty_store(self):
+        artifact = synthetic_bundle(self.root, 'empty', "database.write_text('{}')")
+        run = subprocess.run(
+            [sys.executable, '-O', smoke_desktop_bundle.__file__, artifact, '--previous', self.previous],
+            capture_output=True, text=True, timeout=120)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn('decision lost after upgrade', run.stderr)
+        self.assertNotIn('Upgrade proof passed', run.stdout)
 
     def test_new_bundle_that_loses_memory_fails(self):
         for name, at_launch, failure in (
