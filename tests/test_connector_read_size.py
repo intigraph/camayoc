@@ -42,7 +42,8 @@ class ReadSize(unittest.TestCase):
 
     def test_boundary(self):
         for size in (LIMIT - 1, LIMIT, LIMIT + 1):
-            answer = {"rows": [{"label": ""}]}
+            answer = {"query": "example", "columns": ["label"], "rows": [{"label": ""}], "count": 1,
+                      "truncated": False}
             answer["rows"][0]["label"] = "界" * (size - len(encode(answer)))
             data = self.read(answer)
             if size <= LIMIT:
@@ -54,14 +55,14 @@ class ReadSize(unittest.TestCase):
     def test_whole_rows_and_upstream_marks(self):
         rows = [{"index": i, "body": "x" * 1000} for i in range(5000)]
         marks = {"truncated": True, "coverage": {"partial": True}, "scope": ["example"]}
-        data = self.read({"rows": rows, **marks})
+        data = self.read({"columns": ["index", "body"], "rows": rows, **marks})
         count = len(data["rows"])
         self.cut(data, count, len(rows))
         self.assertGreater(count, 1)
         self.assertEqual(data["rows"], rows[:count])
         self.assertGreater(len(encode(dict(data, rows=rows[:count + 1], rows_returned=count + 1))), LIMIT)
-        for key, value in marks.items():
-            self.assertEqual(data[key], value)
+        self.assertEqual(server.INCOMPLETE, data["incomplete_note"])
+        self.assertFalse({"coverage", "scope"} & set(data))
         self.client._request.assert_called_once_with(
             "/ask", {"name": "example", "params": {}, "graph": "urn:example:graph"})
 
@@ -97,10 +98,11 @@ class ReadSize(unittest.TestCase):
         self.assertEqual(data["queries"], questions[:count])
 
     def test_no_rows(self):
-        self.assertEqual(self.read({"answer": True}), {"answer": True})
-        data = self.read({"answer": "abc" * LIMIT})
+        self.assertEqual(self.read({"columns": ["a"], "rows": []}),
+                         {"query": "example", "columns": ["a"], "rows": [], "count": 0, "truncated": False})
+        data = self.read({"columns": ["abc" * LIMIT], "rows": []})
         self.cut(data, 0, 0)
-        self.assertTrue(data["answer"].endswith("[shortened]"))
+        self.assertTrue(data["columns"][0].endswith("[shortened]"))
 
     def test_entity_huge_literal(self):
         row = {"p": "urn:example:text", "o": {"value": '"\n' * LIMIT}}
@@ -112,5 +114,5 @@ class ReadSize(unittest.TestCase):
     def test_entity_incomplete_before_local_limit(self):
         marks = {"truncated": True, "coverage": "partial", "scope": "example"}
         data = self.read({"rows": [], **marks}, "entity", iri="urn:example:item")
-        for key, value in marks.items():
-            self.assertEqual(data[key], value)
+        self.assertEqual({"iri": "urn:example:item", "graphs": ["urn:example:graph"], "facts": [], "truncated": True,
+                          "incomplete_note": server.INCOMPLETE}, data)

@@ -45,6 +45,8 @@ The connector is only a resource server (RFC 9728). It never issues tokens.
   ``recall_*`` reads only camayoc's own memory planes. ``quipu_ask`` runs only
   the questions the configuration names, because a stored question can name
   graphs of its own. A search hit shows only its text from the allowlisted graphs.
+  Each answer of these three tools has a fixed list of fields, so what Quipu says
+  about other graphs or about the whole store stays out.
 - **Stored text is data.** The instructions and every read tool say so, and a
   recalled record is always one line. A cut answer says that it is cut.
 - **Quipu is reached directly.** No redirect, no proxy from the environment, and
@@ -549,6 +551,37 @@ def _same_identity(value, operator: str) -> bool:
 
 
 MAX_READ_CHARS = 100_000
+INCOMPLETE = ("Not complete: Quipu did not search or return everything that was asked for. A record that is missing "
+              "here can still exist.")
+# Any absolute IRI in an error text. The end can take a mark of the sentence with it.
+_ANY_IRI = re.compile(r'(?:[a-z][a-z0-9+.-]*://|urn:)[^\s<>"{}|\\^`\x00-\x1f\x7f]+', re.I)
+
+
+def _pick(row: dict, fields) -> dict:
+    return {field: row[field] for field in fields if field in row}
+
+
+def _incomplete(answer: dict) -> dict:
+    """The connector's own mark if Quipu says that its answer is cut or not complete, else nothing.
+
+    Quipu says it in several places, next to names of graphs and counts of the whole store. Only the yes or no is
+    read here. A mark in a form that is not known counts as not complete.
+    """
+    parts = [answer, *(answer[key] for key in ("search_scope", "retrieval", "coverage", "scope")
+                       if isinstance(answer.get(key), dict))]
+    if any(part.get("truncated") or part.get("has_more") or part.get("partial")
+           or part.get("complete") not in (None, True) or part.get("status") not in (None, "ok", "complete")
+           for part in parts):
+        return {"truncated": True, "incomplete_note": INCOMPLETE}
+    return {}
+
+
+def _known_names_only(text: str, known) -> str:
+    """An error text of Quipu without each IRI that the reader has not named and that is not on the list."""
+    def name(found):
+        iri = found[0].rstrip(".,:;!?)]'")
+        return found[0] if iri in known else "[name left out]" + found[0][len(iri):]
+    return _ANY_IRI.sub(name, text)
 
 
 def _shorten(value, width):
@@ -567,12 +600,7 @@ def _cut_read(data, received):
     def size(value):
         return len(json.dumps(value, ensure_ascii=False))
 
-    if isinstance(data, list):
-        data = {"rows": data}
-    elif not isinstance(data, dict):
-        data = {"answer": data}
-    key = next((k for k in ("rows", "results", "queries", "facts", "nodes", "context_results")
-                if isinstance(data.get(k), list)), None)
+    key = next((k for k in ("rows", "results", "queries", "facts") if isinstance(data.get(k), list)), None)
     rows = data.get(key, [])
     notice = {"truncated": True, "rows_received": len(rows) if received is None else received,
               "rows_returned": 0, "hint": "Narrow the question to a more specific topic or graph."}
@@ -613,7 +641,7 @@ def _cut_read(data, received):
     fallback = {**notice, "omitted": "Answer structure exceeds the character limit."}
     if key:
         fallback[key] = []
-    for field in ("limit_note", "coverage", "scope"):
+    for field in ("limit_note", "text_note", "incomplete_note"):  # written by this connector
         if field in data:
             fallback[field] = data[field]
             if size(fallback) > MAX_READ_CHARS:
@@ -857,22 +885,30 @@ class Connector:
         limit = max(1, min(MAX_SEARCH, asked if isinstance(asked, int) and not isinstance(asked, bool) else 10))
         client = self.client_factory()
         answer = client.search(query, graphs=scope, limit=limit, verbose=True)
-        if isinstance(answer, dict) and answer.get("results"):
-            answer = self._only_from(scope, client, answer)
-        if asked is not None and asked != limit and isinstance(answer, dict):
-            answer = {**answer, "limit_note": f"The requested limit was changed to {limit}. "
-                                              f"This connector accepts 1 to {MAX_SEARCH}."}
-        return self._read_json(answer)
+        if not isinstance(answer, dict) or not isinstance(answer.get("results"), list):
+            return memory.Outcome(3, ["Quipu gave no readable answer to this search."])
+        kept = {**self._only_from(scope, client, answer["results"]), **_incomplete(answer)}
+        searched = answer.get("search_scope")
+        searched = searched.get("graphs") if isinstance(searched, dict) else None
+        if isinstance(searched, list) and any(graph not in searched for graph in scope):
+            kept.update(truncated=True, incomplete_note=INCOMPLETE)
+        if asked is not None and asked != limit:
+            kept["limit_note"] = (f"The requested limit was changed to {limit}. "
+                                  f"This connector accepts 1 to {MAX_SEARCH}.")
+        return self._read_json(kept)
 
     @staticmethod
-    def _only_from(scope: list[str], client, answer: dict) -> dict:
-        """The hits with a text from these graphs only.
+    def _only_from(scope: list[str], client, found_hits: list) -> dict:
+        """The hits from these graphs only, each with its text from them.
 
         Quipu keeps one text for meaning per entity, made from every graph that has facts about it. A hit in
-        an allowed graph can carry the text of another graph, and the context block is computed from it.
+        an allowed graph can carry the text of another graph, and the context block is computed from it. The
+        numbers ``similarity`` and ``bm25`` change too when another graph is written. ``score`` follows only
+        the place in the list.
         """
-        hits = [hit for hit in answer["results"] if isinstance(hit, dict)]
-        iris = {hit["entity"] for hit in hits if isinstance(hit.get("entity"), str) and _GRAPH_IRI.match(hit["entity"])}
+        hits = [hit for hit in found_hits if isinstance(hit, dict) and isinstance(hit.get("entity"), str)
+                and hit.get("graph") in (None, *scope)]
+        iris = {hit["entity"] for hit in hits if _GRAPH_IRI.match(hit["entity"])}
         limit, found = MAX_SEARCH * MAX_ENTITY_ROWS, {"rows": []}
         if iris:
             found = client._request("/query", {"verbose": True, "query": (
@@ -885,10 +921,10 @@ class Connector:
             facts.setdefault(s, set()).add((p != label, p, o))
         texts = {iri: _shorten(". ".join(dict.fromkeys(o for _, _, o in sorted(rows))), MAX_HIT_TEXT)
                  for iri, rows in facts.items()}
-        kept = {k: v for k, v in answer.items() if k not in ("context", "context_results", "insufficient_context")}
-        kept["results"] = [{**{k: hit[k] for k in ("entity", "graph", "score") if k in hit},
-                            "text": texts.get(hit.get("entity"), "")} for hit in hits]
-        if found.get("truncated") or len(found.get("rows", [])) >= limit:
+        kept = {"results": [{**_pick(hit, ("entity", "graph")),
+                             **({"score": hit["score"]} if isinstance(hit.get("score"), (int, float)) else {}),
+                             "text": texts.get(hit["entity"], "")} for hit in hits]}
+        if _incomplete(found) or len(found.get("rows", [])) >= limit:
             kept["text_note"] = "Some texts are not complete. Read an entity with quipu_entity."
         return kept
 
@@ -910,13 +946,30 @@ class Connector:
             return self._json({"queries": [], "note": QUESTIONS_OFF})
         body = {"name": name, "params": params, "graph": scope[0]}
         answer = self.client_factory()._request("/ask", body)
+        answer = answer if isinstance(answer, dict) else {}
         if name == "list":
-            listed = answer.get("queries") if isinstance(answer, dict) else None
+            listed = answer.get("queries")
             if not isinstance(listed, list):
                 return memory.Outcome(3, ["Quipu gave no readable list of questions."])
-            answer = {**{key: answer[key] for key in ("truncated", "coverage") if key in answer},
-                      "queries": [q for q in listed if isinstance(q, dict) and q.get("name") in questions]}
-        return self._read_json(answer)
+            listed = [self._question(q) for q in listed if isinstance(q, dict) and q.get("name") in questions]
+            return self._read_json({"queries": listed, **_incomplete(answer)})
+        columns, rows = answer.get("columns"), answer.get("rows")
+        if not isinstance(columns, list) or not isinstance(rows, list):
+            return memory.Outcome(3, ["Quipu gave no readable answer to this question."])
+        # Not the SPARQL text: a stored question can name graphs of its own there.
+        columns = [column for column in columns if isinstance(column, str)]
+        rows = [_pick(row, columns) for row in rows if isinstance(row, dict)]
+        return self._read_json({"query": name, "columns": columns, "rows": rows, "count": len(rows),
+                                "truncated": False, **_incomplete(answer)})
+
+    @staticmethod
+    def _question(entry: dict) -> dict:
+        """What a caller needs to run a listed question."""
+        kept = _pick(entry, ("name", "description", "params"))
+        if isinstance(kept.get("params"), list):
+            kept["params"] = [_pick(p, ("name", "type", "required", "default", "description"))
+                              if isinstance(p, dict) else p for p in kept["params"]]
+        return kept
 
     def _entity(self, arguments: dict) -> memory.Outcome:
         iri = arguments.get("iri")
@@ -927,12 +980,12 @@ class Connector:
                   f"ORDER BY ?p ?o LIMIT {MAX_ENTITY_ROWS + 1}")
         # Client.query returns only rows, dropping upstream completeness marks.
         answer = self.client_factory()._request("/query", {"query": sparql, "verbose": True})
-        rows = answer.get("rows", [])
-        data = {"iri": iri.strip(), "graphs": list(self.config.read_graphs),
-                "facts": rows[:MAX_ENTITY_ROWS], "truncated": len(rows) > MAX_ENTITY_ROWS or bool(answer.get("truncated"))}
-        for field in ("coverage", "scope"):
-            if field in answer:
-                data[field] = answer[field]
+        rows = answer.get("rows") if isinstance(answer, dict) else None
+        if not isinstance(rows, list):
+            return memory.Outcome(3, ["Quipu gave no readable answer about this entity."])
+        rows = [_pick(row, ("p", "o")) for row in rows if isinstance(row, dict)]
+        data = {"iri": iri.strip(), "graphs": list(self.config.read_graphs), "facts": rows[:MAX_ENTITY_ROWS],
+                "truncated": len(rows) > MAX_ENTITY_ROWS, **_incomplete(answer)}
         return self._read_json(data, received=len(rows))
 
     def _recall(self, entity_name: str, recall_def: dict, arguments: dict) -> memory.Outcome:
@@ -989,7 +1042,13 @@ class Connector:
             # recall_* reads only camayoc's own memory planes.
             return self._recall(entity_name, recall_def, arguments)
         except quipu.QuipuError as exc:
-            return memory.Outcome(3, [f"camayoc: {exc}"])
+            text = str(exc)
+            if name.startswith("quipu_"):
+                params = arguments.get("params")
+                asked = [*arguments.values(), *(params.values() if isinstance(params, dict) else ())]
+                text = _known_names_only(text, {*self.config.read_graphs,
+                                                *(value.strip() for value in asked if isinstance(value, str))})
+            return memory.Outcome(3, [f"camayoc: {text}"])
         except Exception as exc:  # noqa: BLE001 - one bad call must never take the server down
             return memory.Outcome(3, [f"camayoc: could not run {name} ({type(exc).__name__})"])
 

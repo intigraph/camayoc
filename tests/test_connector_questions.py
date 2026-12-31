@@ -18,7 +18,7 @@ class Questions(unittest.TestCase):
         if questions is not None:
             env["CONNECTOR_QUESTIONS"] = questions
         self.client = Mock()
-        self.client._request.return_value = answer or {"rows": []}
+        self.client._request.return_value = answer or {"columns": [], "rows": []}
         connector = front.Connector(front.Config.from_env(env), client_factory=lambda: self.client)
         reply = connector.handle({"id": 1, "method": "tools/call", "params": {
             "name": "quipu_ask", "arguments": {"name": name, **arguments}}}, None)["result"]
