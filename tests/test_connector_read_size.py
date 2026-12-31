@@ -1,0 +1,97 @@
+"""Offline read results through the MCP dispatcher."""
+import json
+import unittest
+from unittest.mock import Mock
+
+from camayoc_cli import quipu
+from connector.core import server
+
+LIMIT = 100_000
+
+
+def encode(value):
+    return json.dumps(value, ensure_ascii=False)
+
+
+class ReadSize(unittest.TestCase):
+    def setUp(self):
+        url = "http://127.0.0.1"
+        config = server.Config(url, url, url, {"sub": "Operator"}, ["urn:example:graph"])
+        self.client = quipu.Client(base=url)
+        self.connector = server.Connector(config, client_factory=lambda: self.client)
+
+    def read(self, answer, tool="ask", **arguments):
+        self.client._request = Mock(return_value=answer)
+        params = {"name": "quipu_" + tool, "arguments": arguments or {"name": "example"}}
+        reply = self.connector.handle({"id": 1, "method": "tools/call", "params": params}, None)
+        result = json.loads(json.dumps(reply))["result"]
+        self.assertFalse(result["isError"])
+        text = result["content"][0]["text"]
+        self.assertLessEqual(len(text), LIMIT)
+        data = json.loads(text)
+        self.assertEqual(text, encode(result["structuredContent"]))
+        return data
+
+    def cut(self, data, returned, received):
+        self.assertIs(data["truncated"], True)
+        self.assertEqual(data["rows_returned"], returned)
+        self.assertEqual(data["rows_received"], received)
+        self.assertIn("narrow", data["hint"].lower())
+
+    def test_boundary(self):
+        for size in (LIMIT - 1, LIMIT, LIMIT + 1):
+            answer = {"rows": [{"label": ""}]}
+            answer["rows"][0]["label"] = "界" * (size - len(encode(answer)))
+            data = self.read(answer)
+            if size <= LIMIT:
+                self.assertEqual(data, answer)
+            else:
+                self.cut(data, 1, 1)
+                self.assertTrue(data["rows"][0]["label"].endswith("[shortened]"))
+
+    def test_whole_rows_and_upstream_marks(self):
+        rows = [{"index": i, "body": "x" * 1000} for i in range(5000)]
+        marks = {"truncated": True, "coverage": {"partial": True}, "scope": ["example"]}
+        data = self.read({"rows": rows, **marks})
+        count = len(data["rows"])
+        self.cut(data, count, len(rows))
+        self.assertGreater(count, 1)
+        self.assertEqual(data["rows"], rows[:count])
+        self.assertGreater(len(encode(dict(data, rows=rows[:count + 1], rows_returned=count + 1))), LIMIT)
+        for key, value in marks.items():
+            self.assertEqual(data[key], value)
+        self.client._request.assert_called_once_with(
+            "/ask", {"name": "example", "params": {}, "graph": "urn:example:graph"})
+
+    def test_search(self):
+        rows = [{"label": "😀" * 49000}] * 3
+        data = self.read({"results": rows}, "search", query="example")
+        self.cut(data, 2, 3)
+        self.assertEqual(data["results"], rows[:2])
+
+    def test_catalog(self):
+        questions = [{"name": str(i), "params": ["query"]} for i in range(4000)]
+        data = self.read({"queries": questions}, name="list")
+        count = len(data["queries"])
+        self.cut(data, count, len(questions))
+        self.assertGreater(count, 0)
+        self.assertEqual(data["queries"], questions[:count])
+
+    def test_no_rows(self):
+        self.assertEqual(self.read({"answer": True}), {"answer": True})
+        data = self.read({"answer": "abc" * LIMIT})
+        self.cut(data, 0, 0)
+        self.assertTrue(data["answer"].endswith("[shortened]"))
+
+    def test_entity_huge_literal(self):
+        row = {"p": "urn:example:text", "o": {"value": '"\n' * LIMIT}}
+        data = self.read({"rows": [row]}, "entity", iri="urn:example:item")
+        self.cut(data, 1, 1)
+        self.assertEqual(data["facts"][0]["p"], row["p"])
+        self.assertTrue(data["facts"][0]["o"]["value"].endswith("[shortened]"))
+
+    def test_entity_incomplete_before_local_limit(self):
+        marks = {"truncated": True, "coverage": "partial", "scope": "example"}
+        data = self.read({"rows": [], **marks}, "entity", iri="urn:example:item")
+        for key, value in marks.items():
+            self.assertEqual(data[key], value)
