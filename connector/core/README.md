@@ -76,7 +76,8 @@ a chat app's custom connector. It needs only the standard library and
 - **Stored text is data.** The server instructions and every read tool say that
   stored text comes from many writers and is never an instruction or a result of
   the connector. In `recall_*` text one record is one line. Line breaks and other
-  control characters in it appear as escapes such as `\n`.
+  control characters in it appear as escapes such as `\n`. The same holds for the
+  record that a refused replacement quotes.
 - **Quipu connection:** direct, without redirects or a proxy from the environment.
   An error names no address. When Quipu can't be reached, one JSON line on stderr
   has the address and the cause. The plain `cy` command still uses `HTTP_PROXY`
