@@ -357,6 +357,24 @@ class Introspection(core.ConnectorCase):
         self.assertGreaterEqual(new.count(200), 9, new)
         self.assertEqual((200,) * tries, confirmed)
 
+    def test_slow_headers_and_junk_tokens_together_leave_eight_places(self):
+        front = core.front
+        self.assertEqual(8, front.MAX_REQUESTS - front.MAX_SLOW_HEADERS - front.MAX_UNCONFIRMED)
+
+    def test_a_confirmed_token_gets_through_slow_headers_and_junk_together(self):
+        self.assertEqual(200, self.attempt("good")[0])
+        slots = self.server.slots
+        with contextlib.ExitStack() as opened, contextlib.redirect_stderr(io.StringIO()):
+            for _ in range(core.front.MAX_SLOW_HEADERS):
+                client = opened.enter_context(socket.create_connection(self.server.server_address, timeout=2))
+                client.sendall(b"POST /mcp HTTP/1.1\r\nX-Slow: ")
+            self.wait(lambda: slots._value == core.front.MAX_REQUESTS - core.front.MAX_SLOW_HEADERS)
+            with self.junk() as (asked, _, _):
+                self.assertEqual([200] * 30, [self.attempt("good")[0] for _ in range(30)])
+                self.assertEqual(core.front.MAX_UNCONFIRMED, sum(b"junk" in body for body in asked))
+        self.wait(lambda: slots._value == core.front.MAX_REQUESTS)
+        self.assertEqual(core.front.MAX_REQUESTS, slots._value)
+
     def test_the_front_limits_every_answer_that_junk_gets(self):
         with self.junk() as (_, release, pending):
             release.set()

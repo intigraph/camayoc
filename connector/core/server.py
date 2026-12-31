@@ -888,8 +888,8 @@ class Connector:
 
 REQUEST_SECONDS = 15.0
 SEND_SECONDS = 15.0
-MAX_REQUESTS = 32
-MAX_SLOW_HEADERS = 16  # together with MAX_UNCONFIRMED this can fill every place, see the README
+MAX_REQUESTS = 44  # 16 with slow headers + 20 with an unconfirmed token + 8 that stay free of both
+MAX_SLOW_HEADERS = 16
 HEADER_GRACE_SECONDS = 0.15
 MAX_NESTING = 64
 
