@@ -6493,16 +6493,24 @@ Ranges come from separate runs.</p>
 <p>The probe reproduces the CPython and Pyodide results. The Monty and RustPython
 comparisons used throwaway scripts that are not in the repository.</p>
 <div style="break-before: page; page-break-before: always;"></div><h1 id="stack-inventory"><a class="header" href="#stack-inventory">Stack inventory</a></h1>
-<p>Implementation status: source only. The vocabulary, shapes, requirement
-producer and stored query are here and tested. No host reporter exists yet, and
-nothing here loads the shapes, the requirements or a report into a Quipu store.</p>
+<p>Implementation status: source only. Camayoc tests its requirement producer and
+stored query against the installed-software profile from Quechua v0.20.0.
+This repository does not deploy the profile or report host data.</p>
+<p>Use <code>vendor/quechua/installed-software/shapes.ttl</code> with the profile's
+<code>vocabulary.ttl</code>. The adjacent <code>pin.json</code> records the upstream commit and
+checksum of each file. The migration table <code>iri-map.json</code> is for verification
+only. The wheel carries the shapes and the vocabulary beside the stored query,
+but <code>cy init</code> does not load them.
+Host identities, host types and host role predicates stay in their existing
+namespace. The stack role predicate is <code>q:stackRole</code>. Member, requirement
+and state identifiers keep their existing instance namespace.</p>
 <p>A host can run an old release of a stack member for weeks without anyone being
 told. This slice records what the stack requires and what each host has, so the
 difference is one read: <code>stack_install_gap</code>. The questions it answers are in
 <code>competency/stack-inventory.md</code>.</p>
 <h2 id="required-state"><a class="header" href="#required-state">Required state</a></h2>
 <p><code>scripts/stack_requirements.py</code> prints one <code>StackMember</code> and one
-<code>StackRequirement</code> per member. It types no version. It reads:</p>
+<code>SoftwareRequirement</code> per member. It types no version. It reads:</p>
 <ul>
 <li>the reviewed map <code>mappings/stack-members.json</code>: the program to look for, the
 repository, the tag format, where the pin is, and the host roles that need the
@@ -6520,15 +6528,15 @@ exits 1.</p>
 <p>Records are never edited. A new release, pin or role list gives a new record,
 and the one with the latest <code>sourcedAt</code> is in force. The same sources always
 give the same bytes, so repeating a load adds nothing.</p>
-<p>A host needs a member when one of its <code>aegis:stackRole</code> values matches the
+<p>A host needs a member when one of its <code>q:stackRole</code> values matches the
 requirement's <code>requiredOnRole</code>. Which host has which role is deployment data and
 does not belong in this repository. The map uses three roles:
 <code>agent-workstation</code>, <code>graph-server</code> and <code>brief-server</code>.</p>
 <h2 id="installed-state"><a class="header" href="#installed-state">Installed state</a></h2>
-<p>Each (host, member) pair is a <code>StackInstallation</code>, and its <code>installState</code> is a
+<p>Each (host, member) pair is a <code>HostProgramPair</code>, and its <code>installState</code> is a
 Quipu fluent with policy <code>latest</code>. The report's fields are held in two places:</p>
 <div class="table-wrapper"><table><thead><tr><th>Field</th><th>Where</th></tr></thead><tbody>
-<tr><td>host, member</td><td>the <code>StackInstallation</code></td></tr>
+<tr><td>host, member</td><td>the <code>HostProgramPair</code></td></tr>
 <tr><td>the PATH that was searched</td><td><code>searchedPath</code> on the <code>InstallState</code></td></tr>
 <tr><td>version, path, on that PATH or not, order on it</td><td>the <code>InstalledCopy</code> nodes of the <code>InstallState</code></td></tr>
 <tr><td>observed at</td><td><code>qp:asOf</code> on the fluent observation, from the host's clock</td></tr>
@@ -6557,26 +6565,30 @@ outside it. Outside copies do not count in the order.</li>
 <code>ExecutionPath</code>, which is something else.</p>
 <p>A reporter does this for each member its host needs:</p>
 <ol>
-<li>Find every copy of <code>memberProgram</code> along its own PATH, in order, and then in
+<li>Find every copy of <code>executableName</code> along its own PATH, in order, and then in
 the usual install folders that are not on it. Run it from the scheduler, not
 from a login shell. Ask each copy for its version, and leave
-<code>installedVersion</code> out when a copy does not answer.</li>
-<li>Write the <code>StackInstallation</code> and <code>InstallState</code> to the inventory graph as an
+<code>schema:softwareVersion</code> out when a copy does not answer.</li>
+<li>Write the <code>HostProgramPair</code> and <code>InstallState</code> to the inventory graph as an
 ordinary governed write. <code>copiesFound</code> counts all copies. When nothing is
 installed, write <code>copiesFound 0</code> and the <code>searchedPath</code>.</li>
 <li>Append the observation with <code>POST /fluent/observations</code>, using property shape
-<code>aegis:StackInstallStateFluent</code>.</li>
+<code>q:InstallStateFluent</code>.</li>
 </ol>
 <p>A copy outside the PATH looks like this:</p>
-<pre><code class="language-turtle">&lt;https://example.org/stack/state/4f1c&gt; a aegis:InstallState ;
+<pre><code class="language-turtle">@prefix q: &lt;https://w3id.org/intigraph/quechua/ns#&gt; .
+@prefix schema: &lt;https://schema.org/&gt; .
+@prefix rdfs: &lt;http://www.w3.org/2000/01/rdf-schema#&gt; .
+
+&lt;https://example.org/stack/state/4f1c&gt; a q:InstallState ;
     rdfs:label "tool on box: 1 copy, none on PATH" ;
-    aegis:searchedPath "/usr/local/bin:/usr/bin:/bin" ;
-    aegis:copiesFound 1 ;
-    aegis:installedCopy &lt;https://example.org/stack/state/4f1c/1&gt; .
-&lt;https://example.org/stack/state/4f1c/1&gt; a aegis:InstalledCopy ;
-    aegis:installedPath "/home/ci/.local/bin/tool" ;
-    aegis:installedVersion "1.9.0" ;
-    aegis:onSearchedPath false .
+    q:searchedPath "/usr/local/bin:/usr/bin:/bin" ;
+    q:copiesFound 1 ;
+    q:installedCopy &lt;https://example.org/stack/state/4f1c/1&gt; .
+&lt;https://example.org/stack/state/4f1c/1&gt; a q:InstalledCopy ;
+    q:installedPath "/home/ci/.local/bin/tool" ;
+    schema:softwareVersion "1.9.0" ;
+    q:onSearchedPath false .
 </code></pre>
 <p>The inventory graph must be a named graph of its own, because Quipu grants no
 fluent writer access to ROOT. The store must have the <code>quipu-fluents-v1</code> shapes
