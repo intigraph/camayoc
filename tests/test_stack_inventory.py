@@ -39,12 +39,14 @@ try:
 except ImportError:  # pragma: no cover
     pyshacl = None
 
-SHAPES = ROOT / "shapes/stack-inventory.shapes.ttl"
+PROFILE = ROOT / "vendor/quechua/installed-software"
+SHAPES = PROFILE / "shapes.ttl"
 QUERY = ROOT / "queries/stack_install_gap.json"
 INVENTORY = "urn:example:graph:stack"
 NS = "https://example.org/stack/"
-AEGIS = "http://aegis.gastown.local/ontology/"
-HEADER = """@prefix aegis: <http://aegis.gastown.local/ontology/> .
+QUECHUA = "https://w3id.org/intigraph/quechua/ns#"
+HEADER = """@prefix q: <https://w3id.org/intigraph/quechua/ns#> .
+@prefix schema: <https://schema.org/> .
 @prefix prov: <http://www.w3.org/ns/prov#> .
 @prefix qp: <https://w3id.org/intigraph/quipu/ns#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
@@ -68,7 +70,7 @@ def requirements(*records):
 
 
 def roles(**hosts):
-    return "".join(f'<{NS}host/{h}> aegis:stackRole "{r}" .\n' for h, r in hosts.items())
+    return "".join(f'<{NS}host/{h}> q:stackRole "{r}" .\n' for h, r in hosts.items())
 
 
 def reports(host, *seen, member="tool", search=PATH):
@@ -80,25 +82,25 @@ def reports(host, *seen, member="tool", search=PATH):
     the time Quipu received it: as_of when left out, no recordedOn when None.
     """
     pair = f"{NS}installation/{host}/{member}"
-    out = [f"""<{pair}> a aegis:StackInstallation ; rdfs:label "{member} on {host}" ;
-    aegis:installHost <{NS}host/{host}> ; aegis:installMember <{NS}member/{member}> .
-<{pair}/fluent> a qp:Fluent ; qp:slotSubject <{pair}> ; qp:slotPredicate aegis:installState ;
-    qp:inGraph <{INVENTORY}> ; qp:propertyShape aegis:StackInstallStateFluent ; qp:currentValuePolicy "latest" .
+    out = [f"""<{pair}> a q:HostProgramPair ; rdfs:label "{member} on {host}" ;
+    q:installHost <{NS}host/{host}> ; q:installMember <{NS}member/{member}> .
+<{pair}/fluent> a qp:Fluent ; qp:slotSubject <{pair}> ; qp:slotPredicate q:installState ;
+    qp:inGraph <{INVENTORY}> ; qp:propertyShape q:InstallStateFluent ; qp:currentValuePolicy "latest" .
 """]
     for tx, as_of, copies, *received in seen:
         received = received[0] if received else as_of
         state = f"{NS}state/{hashlib.sha256(repr((host, member, search, copies)).encode()).hexdigest()[:16]}"
-        out.append(f'<{state}> a aegis:InstallState ; rdfs:label "state" ; aegis:searchedPath "{search}" ; '
-                   f'aegis:copiesFound {len(copies)} .\n')
+        out.append(f'<{state}> a q:InstallState ; rdfs:label "state" ; q:searchedPath "{search}" ; '
+                   f'q:copiesFound {len(copies)} .\n')
         order = 0
         for n, (version, path) in enumerate(copies, 1):
             on_path = path.rsplit("/", 1)[0] in search.split(":")
             order += on_path
-            position = f"true ; aegis:pathOrder {order}" if on_path else "false"
-            out.append(f'<{state}> aegis:installedCopy <{state}/{n}> .\n<{state}/{n}> a aegis:InstalledCopy ; '
-                       f'aegis:installedPath "{path}" ; aegis:onSearchedPath {position} .\n')
+            position = f"true ; q:pathOrder {order}" if on_path else "false"
+            out.append(f'<{state}> q:installedCopy <{state}/{n}> .\n<{state}/{n}> a q:InstalledCopy ; '
+                       f'q:installedPath "{path}" ; q:onSearchedPath {position} .\n')
             if version is not None:
-                out.append(f'<{state}/{n}> aegis:installedVersion "{version}" .\n')
+                out.append(f'<{state}/{n}> schema:softwareVersion "{version}" .\n')
         out.append(f"""<{pair}/seen/{tx}> a qp:FluentObservation ; qp:forFluent <{pair}/fluent> ; qp:originTx {tx} ;
     qp:writer <urn:example:reporter> ; qp:asOf "{as_of}"^^xsd:dateTime ;
     qp:observationValue <{state}> .
@@ -260,7 +262,7 @@ class Gap(unittest.TestCase):
         # The same member no longer needs this role: by a later record, and by the
         # record that wins the tie at the same instant.
         ties = [record(released="1.9.0", at=later), record(released="1.9.0", at=later, roles=("server",))]
-        names = {r["roles"][0]: re.search(r"<(\S+)> a aegis:StackRequirement", requirements(r))[1] for r in ties}
+        names = {r["roles"][0]: re.search(r"<(\S+)> a q:SoftwareRequirement", requirements(r))[1] for r in ties}
         self.assertEqual({"workstation", "server"}, set(names))
         cases = {"later": requirements(old, record(released="1.10.0", at=later, roles=("server",))) + box,
                  "tie": requirements(*ties) + roles(box=min(names, key=names.get))}
@@ -455,12 +457,12 @@ class NativeFluent(unittest.TestCase):
         pair = f"{NS}installation/box/tool"
         facts = HEADER + requirements(record(pin="1.9.0")) + roles(box="workstation") + f"""
 <{NS}host/box> rdfs:label "box" .
-<{pair}> a aegis:StackInstallation ; rdfs:label "tool on box" ;
-    aegis:installHost <{NS}host/box> ; aegis:installMember <{NS}member/tool> .
-""" + "".join(f"""<{NS}state/{v}> a aegis:InstallState ; rdfs:label "tool {v}" ; aegis:copiesFound 1 ;
-    aegis:searchedPath "{PATH}" ; aegis:installedCopy <{NS}state/{v}/1> .
-<{NS}state/{v}/1> a aegis:InstalledCopy ; aegis:installedVersion "{v}" ;
-    aegis:installedPath "{BIN}" ; aegis:onSearchedPath true ; aegis:pathOrder 1 .
+<{pair}> a q:HostProgramPair ; rdfs:label "tool on box" ;
+    q:installHost <{NS}host/box> ; q:installMember <{NS}member/tool> .
+""" + "".join(f"""<{NS}state/{v}> a q:InstallState ; rdfs:label "tool {v}" ; q:copiesFound 1 ;
+    q:searchedPath "{PATH}" ; q:installedCopy <{NS}state/{v}/1> .
+<{NS}state/{v}/1> a q:InstalledCopy ; schema:softwareVersion "{v}" ;
+    q:installedPath "{BIN}" ; q:onSearchedPath true ; q:pathOrder 1 .
 """ for v in versions) + extra
         self.post("/knot", {"turtle": facts, "graph": INVENTORY, "actor": "test", "source": "test"})
         self.post("/queries", json.loads(QUERY.read_text()))
@@ -475,7 +477,7 @@ class NativeFluent(unittest.TestCase):
     def report(self, n, version, **fields):
         pair = f"{NS}installation/box/tool"
         body = {"graph": INVENTORY, "fluent": f"{pair}/fluent", "event": f"{pair}/seen/{n}", "subject": pair,
-                "predicate": AEGIS + "installState", "property_shape": AEGIS + "StackInstallStateFluent",
+                "predicate": QUECHUA + "installState", "property_shape": QUECHUA + "InstallStateFluent",
                 "as_of": FRESH, "value": {"Term": f"<{NS}state/{version}>"}} | fields
         return self.post("/fluent/observations", {k: v for k, v in body.items() if v is not None})
 
@@ -488,11 +490,11 @@ class NativeFluent(unittest.TestCase):
         self.assertEqual(self.gap(), [])
 
     def test_a_copy_outside_the_searched_path_is_accepted_and_shown(self):
-        copy = f"<{NS}state/off/1> a aegis:InstalledCopy ; aegis:installedVersion \"1.9.0\" ; aegis:installedPath \"{OFF}\""
-        state = f"""<{NS}state/off> a aegis:InstallState ; rdfs:label "tool off PATH" ; aegis:copiesFound 1 ;
-    aegis:searchedPath "{PATH}" ; aegis:installedCopy <{NS}state/off/1> .
+        copy = f"<{NS}state/off/1> a q:InstalledCopy ; schema:softwareVersion \"1.9.0\" ; q:installedPath \"{OFF}\""
+        state = f"""<{NS}state/off> a q:InstallState ; rdfs:label "tool off PATH" ; q:copiesFound 1 ;
+    q:searchedPath "{PATH}" ; q:installedCopy <{NS}state/off/1> .
 """
-        self.load(extra=f"{state}{copy} ; aegis:onSearchedPath false .\n")
+        self.load(extra=f"{state}{copy} ; q:onSearchedPath false .\n")
         self.report(1, "off")
         [row] = self.rows()
         self.assertEqual([row[n] for n in ("status", "reason", "installed", "path", "searchedPath")],
@@ -500,11 +502,11 @@ class NativeFluent(unittest.TestCase):
         self.assertIn(row["onPath"], (False, "false"))
         # Quipu's own shapes gate refuses what the declaration forbids.
         good = (state + copy).replace("state/off", "state/bad")
-        broken = {"no word on the PATH": " .", "outside, with a position": " ; aegis:onSearchedPath false ; aegis:pathOrder 1 .",
-                  "on it, without a position": " ; aegis:onSearchedPath true .",
-                  "no searched PATH": " ; aegis:onSearchedPath false ."}
+        broken = {"no word on the PATH": " .", "outside, with a position": " ; q:onSearchedPath false ; q:pathOrder 1 .",
+                  "on it, without a position": " ; q:onSearchedPath true .",
+                  "no searched PATH": " ; q:onSearchedPath false ."}
         for name, end in broken.items():
-            facts = good.replace(f'aegis:searchedPath "{PATH}" ; ', "") if name == "no searched PATH" else good
+            facts = good.replace(f'q:searchedPath "{PATH}" ; ', "") if name == "no searched PATH" else good
             with self.subTest(name):
                 answer = self.post("/knot", {"turtle": HEADER + facts + end, "graph": INVENTORY,
                                              "actor": "test", "source": "test"})
@@ -565,32 +567,32 @@ class Shapes(unittest.TestCase):
         reported = HEADER + requirements(record()) + reports("box", (1, FRESH, [("1.9.0", BIN)]))
         empty = HEADER + requirements(record()) + reports("box", (1, FRESH, []))
         outside = HEADER + requirements(record()) + reports("box", (1, FRESH, [("1.9.0", OFF)]))
-        searched = f'aegis:searchedPath "{PATH}" ; '
+        searched = f'q:searchedPath "{PATH}" ; '
         cases = {
             "tag instead of version": (required, 'releasedVersion "1.10.0"', 'releasedVersion "v1.10.0"'),
             "loose pin": (required, 'reviewedPin "1.9.0"', 'reviewedPin "latest"'),
-            "no role": (required, 'aegis:requiredOnRole "workstation" ;', ""),
+            "no role": (required, 'q:requiredOnRole "workstation" ;', ""),
             "naive instant": (required, f'requiredFrom "{REQUIRED}"', 'requiredFrom "2026-12-10T00:00:00"'),
             "inferred": (required, 'sourceKind "observed"', 'sourceKind "inferred"'),
             "no source": (required, "prov:wasDerivedFrom", "rdfs:seeAlso"),
-            "copy without a path": (reported, f'aegis:installedPath "{BIN}" ;', ""),
+            "copy without a path": (reported, f'q:installedPath "{BIN}" ;', ""),
             "copies found but none listed": (empty, "copiesFound 0", "copiesFound 2"),
             "copy listed but none found": (reported, "copiesFound 1", "copiesFound 0"),
-            "no count": (empty, "; aegis:copiesFound 0", ""),
+            "no count": (empty, "; q:copiesFound 0", ""),
             "copy found, PATH not said": (reported, searched, ""),
             "nothing found, PATH not said": (empty, searched, ""),
-            "empty PATH": (empty, searched, 'aegis:searchedPath "" ; '),
-            "two orders in one state": (empty, searched, searched + 'aegis:searchedPath "/bin:/usr/bin" ; '),
-            "PATH as a list of IRIs": (empty, searched, "aegis:searchedPath <file:///usr/bin> ; "),
-            "on the PATH without a position": (reported, "true ; aegis:pathOrder 1", "true"),
+            "empty PATH": (empty, searched, 'q:searchedPath "" ; '),
+            "two orders in one state": (empty, searched, searched + 'q:searchedPath "/bin:/usr/bin" ; '),
+            "PATH as a list of IRIs": (empty, searched, "q:searchedPath <file:///usr/bin> ; "),
+            "on the PATH without a position": (reported, "true ; q:pathOrder 1", "true"),
             "on the PATH at position zero": (reported, "pathOrder 1", "pathOrder 0"),
-            "outside the PATH with a position": (outside, "aegis:onSearchedPath false", "aegis:onSearchedPath false ; aegis:pathOrder 1"),
-            "position, but PATH not said": (reported, "aegis:onSearchedPath true ; ", ""),
-            "neither on nor outside": (outside, "; aegis:onSearchedPath false", ""),
+            "outside the PATH with a position": (outside, "q:onSearchedPath false", "q:onSearchedPath false ; q:pathOrder 1"),
+            "position, but PATH not said": (reported, "q:onSearchedPath true ; ", ""),
+            "neither on nor outside": (outside, "; q:onSearchedPath false", ""),
             "both on and outside": (reported, "onSearchedPath true", "onSearchedPath true, false"),
             "on the PATH as text": (outside, "onSearchedPath false", 'onSearchedPath "no"'),
-            "pair without a member": (reported, f"aegis:installMember <{NS}member/tool> .", "aegis:x 1 ."),
-            "pair without a host": (reported, f"aegis:installHost <{NS}host/box> ;", ""),
+            "pair without a member": (reported, f"q:installMember <{NS}member/tool> .", "rdfs:seeAlso <urn:example:other> ."),
+            "pair without a host": (reported, f"q:installHost <{NS}host/box> ;", ""),
         }
         for name, (good, old, new) in cases.items():
             with self.subTest(name):
@@ -600,6 +602,43 @@ class Shapes(unittest.TestCase):
 
     def test_no_rdfs_domain(self):
         self.assertFalse(list(self.shapes.triples((None, rdflib.RDFS.domain, None))))
+
+
+class InstalledSoftwareProfile(unittest.TestCase):
+    def test_release_files_match_pin(self):
+        pin = json.loads((PROFILE / "pin.json").read_text())
+        self.assertEqual([f["file"] for f in pin["files"]], ["iri-map.json", "shapes.ttl", "vocabulary.ttl"])
+        for entry in pin["files"]:
+            with self.subTest(name=entry["file"]):
+                self.assertEqual(hashlib.sha256((PROFILE / entry["file"]).read_bytes()).hexdigest(), entry["sha256"])
+
+    def test_stack_resources_use_release_names(self):
+        mapping = json.loads((PROFILE / "iri-map.json").read_text())
+        self.assertEqual(len(mapping), 31)
+        resources = json.loads((ROOT / "camayoc_cli/data/init-resources.json").read_text())
+        self.assertFalse((ROOT / "shapes/stack-inventory.shapes.ttl").exists())
+        self.assertEqual(resources["queries/stack_install_gap.json"], QUERY.read_text())
+        for name in ("shapes.ttl", "vocabulary.ttl"):
+            self.assertEqual((ROOT / "camayoc_cli/data" / f"installed-software.{name}").read_bytes(),
+                             (PROFILE / name).read_bytes())
+        texts = [SHAPES.read_text(), (PROFILE / "vocabulary.ttl").read_text(),
+                 QUERY.read_text(), FIXTURE, results(), sr.MEMBERS.read_text(),
+                 (ROOT / "scripts/stack_requirements.py").read_text(),
+                 (ROOT / "scripts/coverage_tables.py").read_text(),
+                 (ROOT / "docs/design/stack-inventory.md").read_text(),
+                 (ROOT / "competency/stack-inventory.md").read_text()]
+        text = "\n".join(texts)
+        self.assertNotIn("https://scbrown.github.io/quechua/ns#", text)
+        for old, new in mapping.items():
+            with self.subTest(term=new):
+                self.assertNotIn(old, text)
+                local = old.rsplit("/", 1)[1]
+                if local != "sourceKind":  # other slices in coverage_tables.py keep their own
+                    self.assertNotIn("aegis:" + local, text)
+                if not new.endswith("#" + local):  # the name itself changed, not only its namespace
+                    self.assertNotRegex(text, rf"\b{local}\b")
+                name = new.replace(QUECHUA, "q:").replace("https://schema.org/", "schema:")
+                self.assertRegex(text, re.escape(name) + r"\b")
 
 
 class FakeForge(forge_provider.Forge):
