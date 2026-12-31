@@ -63,10 +63,12 @@ from __future__ import annotations
 
 import base64
 import copy
+import io
 import json
 import os
 import re
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -646,14 +648,119 @@ class Connector:
 
 # ---- HTTP -------------------------------------------------------------------------
 
+REQUEST_SECONDS = 15.0
+MAX_REQUESTS = 32
+MAX_SLOW_HEADERS = 24
+HEADER_GRACE_SECONDS = 0.15
+
+
+def _access(start, status, method="other", tool="-", identity="-"):
+    record = {"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+              "status": status, "ms": round((time.monotonic() - start) * 1000),
+              "method": method, "tool": tool, "identity": identity}
+    sys.stderr.write(json.dumps(record) + "\n")
+
+
+class _Server(ThreadingHTTPServer):
+    def __init__(self, address, handler):
+        self.slots = threading.BoundedSemaphore(MAX_REQUESTS)
+        super().__init__(address, handler)
+
+    def process_request(self, request, client_address):
+        if not self.slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            _access(time.monotonic(), 503)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
+
+
+class _Expired(Exception):
+    pass
+
+
+class _Input(io.RawIOBase):
+    """Recompute the remaining budget beneath every buffered readline/read."""
+
+    def __init__(self, connection, deadline):
+        self.connection = connection
+        self.deadline = deadline
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise _Expired
+        self.connection.settimeout(remaining)
+        try:
+            return self.connection.recv_into(buffer)
+        except TimeoutError:
+            # BaseHTTPRequestHandler swallows TimeoutError.
+            raise _Expired from None
+        finally:
+            self.connection.settimeout(None)
+
+
 def make_handler(connector: Connector):
     config = connector.config
     resource_path = urllib.parse.urlsplit(config.resource).path or "/"
     metadata_paths = {METADATA_PATH, METADATA_PATH + resource_path.rstrip("/")}
 
+    known_tools = {tool["name"] for tool in tool_list()}
+    seconds = REQUEST_SECONDS
+    slow_headers = threading.BoundedSemaphore(MAX_SLOW_HEADERS)
+
     class Handler(BaseHTTPRequestHandler):
         server_version = "camayoc-connector"
         sys_version = ""
+
+        status = 499
+        method = "other"
+        tool = identity = "-"
+
+        def handle(self):
+            start = time.monotonic()
+            self.deadline = start + seconds
+            self.slow = slow_headers.acquire(blocking=False)
+            try:
+                # Keep some workers available to clients that send headers promptly.
+                end = self.deadline if self.slow else min(self.deadline, start + HEADER_GRACE_SECONDS)
+                self.rfile.close()
+                self.rfile = io.BufferedReader(_Input(self.connection, end))
+                super().handle()
+            except _Expired:
+                self.status = 408
+            except ConnectionError:
+                self.status = 499
+            except Exception:
+                # The default server traceback can include untrusted values.
+                self.status = 500
+            finally:
+                if self.slow:
+                    slow_headers.release()
+                _access(start, self.status, self.method, self.tool, self.identity)
+
+        def parse_request(self):
+            parsed = super().parse_request()
+            if self.slow:
+                slow_headers.release()
+                self.slow = False
+            self.rfile.raw.deadline = self.deadline
+            return parsed
+
+        def log_request(self, code="-", size="-"):
+            self.status = code
 
         def log_message(self, *args):  # tokens appear in no log line
             pass
@@ -711,19 +818,33 @@ def make_handler(connector: Connector):
             except Forbidden as exc:
                 return self._challenge(403, "insufficient_scope", str(exc))
             try:
+                self.identity = principal.identity
                 length = int(self.headers.get("Content-Length", ""))
             except ValueError:
                 return self._json(411, {"error": "Content-Length required"})
             if length < 0 or length > MAX_BODY:
                 return self._json(413, {"error": "request too large"})
+            body = self.rfile.read(length)
+            if time.monotonic() >= self.deadline:
+                raise _Expired
+            if len(body) != length:
+                return self._json(400, {"error": "incomplete request"})
             try:
-                msg = json.loads(self.rfile.read(length) or b"null")
+                msg = json.loads(body or b"null")
             except ValueError:
                 return self._json(400, {"jsonrpc": "2.0", "id": None,
                                         "error": {"code": -32700, "message": "parse error"}})
             if isinstance(msg, list):
                 return self._json(400, {"jsonrpc": "2.0", "id": None,
                                         "error": {"code": -32600, "message": "batches are not supported"}})
+            if isinstance(msg, dict):
+                method = msg.get("method")
+                if method in ("initialize", "ping", "tools/list", "tools/call", "notifications/initialized"):
+                    self.method = method
+                if method == "tools/call":
+                    params = msg.get("params")
+                    name = params.get("name") if isinstance(params, dict) else None
+                    self.tool = name if isinstance(name, str) and name in known_tools else "other"
             reply = connector.handle(msg, principal)
             if reply is None:
                 return self._send(202, None)
@@ -735,7 +856,7 @@ def make_handler(connector: Connector):
 def build(config: Config | None = None, **kwargs) -> ThreadingHTTPServer:
     config = config or Config.from_env()
     connector = Connector(config, **kwargs)
-    server = ThreadingHTTPServer((config.host, config.port), make_handler(connector))
+    server = _Server((config.host, config.port), make_handler(connector))
     server.connector = connector
     return server
 
