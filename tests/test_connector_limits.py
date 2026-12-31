@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 from connector.core import server
 
 TIMEOUT = 0.6
+SENDING = 0.8
 HEAD = b"POST /mcp HTTP/1.1\r\nAuthorization: Bearer private-token\r\n"
 CALL = {"id": 1, "method": "tools/call",
         "params": {"name": "quipu_search", "arguments": {"query": "private-query"}}}
@@ -29,10 +30,10 @@ class RequestLimits(unittest.TestCase):
         capture.__enter__()
         self.addCleanup(capture.__exit__, None, None, None)
         config = server.Config("https://example.test/mcp", "issuer", "unused",
-                               {"private-subject": "Operator"}, ["urn:test"], port=0)
+                               {"private-subject": "Operator"}, ["urn:test"], clients=["app"], port=0)
         auth = Mock()
         auth.principal.return_value = server.Principal("private-subject", "Operator")
-        with patch.multiple(server, create=True, REQUEST_SECONDS=TIMEOUT,
+        with patch.multiple(server, create=True, REQUEST_SECONDS=TIMEOUT, SEND_SECONDS=SENDING,
                             MAX_REQUESTS=3, MAX_SLOW_HEADERS=1):
             self.http = server.build(config, introspector=auth)
         self.call = Mock(return_value=server.memory.Outcome(0, ["private-result"]))
@@ -132,6 +133,65 @@ class RequestLimits(unittest.TestCase):
         client = self.connect(b"POST ")
         client.shutdown(socket.SHUT_WR)
         return client
+
+    def places(self):
+        """How many places are free now."""
+        taken = 0
+        while self.http.slots.acquire(blocking=False):
+            taken += 1
+        for _ in range(taken):
+            self.http.slots.release()
+        return taken
+
+    def test_an_answer_nobody_reads_gives_its_place_back(self):
+        self.call.return_value = server.memory.Outcome(0, ["x" * 5_000_000])
+        unread = [self.connect(post(CALL)) for _ in range(3)]
+        end = time.monotonic() + SENDING * 4
+        while (self.call.call_count < 3 or self.places() < 3) and time.monotonic() < end:
+            time.sleep(0.02)
+        self.assertEqual((3, 3), (self.call.call_count, self.places()))
+        self.call.return_value = server.memory.Outcome(0, ["private-result"])
+        self.assertIn(b"private-result", self.read(self.connect(post(CALL))))
+        rows = [json.loads(line) for line in self.log.getvalue().splitlines()]
+        self.assertEqual([(408, "quipu_search")] * 3 + [(200, "quipu_search")],
+                         [(row["status"], row["tool"]) for row in rows])
+        del unread
+
+    def test_a_dripping_reader_has_one_limit_in_total(self):
+        self.call.return_value = server.memory.Outcome(0, ["x" * 20_000_000])
+        client = self.connect(post(CALL))
+        end = time.monotonic() + SENDING * 3
+        while time.monotonic() < end and not self.log.getvalue():
+            client.recv(4096)
+            time.sleep(0.02)
+        self.assertEqual(408, json.loads(self.log.getvalue())["status"])
+
+    def test_the_tool_does_not_use_up_the_time_for_sending(self):
+        def slow(*args):
+            time.sleep(SENDING + 0.2)
+            return server.memory.Outcome(0, ["x" * 5_000_000])
+
+        self.call.side_effect = slow
+        self.assertGreater(len(self.read(self.connect(post(CALL)))), 5_000_000)
+
+    def test_deeply_nested_json_is_a_bad_request(self):
+        def nested(depth):
+            return b"[" * depth + b"]" * depth
+
+        for depth in (70, 900, 980, 100_000):
+            for body in (nested(depth), b'{"id": %s, "method": "x"}' % nested(depth),
+                         b'{"id": 1, "method": %s}' % nested(depth),
+                         b'{"id": 1, "method": "initialize", "params": {"protocolVersion": %s}}' % nested(depth),
+                         b'{"id": 1, "method": "tools/call", "params": {"name": "quipu_search", "arguments": '
+                         b'{"query": %s}}}' % nested(depth).replace(b"[", b'{"a":').replace(b":]", b":1]").replace(b"]", b"}")):
+                with self.subTest(depth=depth, start=body[:40]):
+                    answer = self.read(self.connect(HEAD + b"Content-Length: %d\r\n\r\n" % len(body) + body))
+                    self.assertIn(b" 400 ", answer[:20])
+                    self.assertEqual("2.0", json.loads(answer.partition(b"\r\n\r\n")[2])["jsonrpc"])
+        self.call.assert_not_called()
+        deep = json.loads(nested(40))
+        self.assertIn(b" 200 ", self.read(self.connect(post({**CALL, "params": {
+            "name": "quipu_ask", "arguments": {"params": {"a": deep}}}}))))
 
     def test_safe_log(self):
         for request in (post(CALL), post({"id": 2, "method": "private\nmethod"}),

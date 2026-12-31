@@ -369,6 +369,7 @@ class MutualTls(unittest.TestCase):
         cards.write_text(json.dumps({"boundary": B, "operators": {"Operator": {**writes.WHO, "audience": "x"}}}))
         env = {"CONNECTOR_RESOURCE": core.RESOURCE, "CONNECTOR_ISSUER": core.ISSUER,
                "CONNECTOR_INTROSPECTION_URL": "http://x/i", "CONNECTOR_SUBJECTS": "op-1=Operator",
+               "CONNECTOR_CLIENTS": "chat-app",
                "CONNECTOR_READ_GRAPHS": core.ALLOWED[0], "CONNECTOR_CARD_FILE": str(cards)}
         on = {**env, "CONNECTOR_CURATOR_HANDOFF": "on", "CONNECTOR_CURATOR_FILE": str(path)}
         path.write_text(json.dumps(good))

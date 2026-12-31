@@ -12,23 +12,47 @@ a chat app's custom connector. It needs only the standard library and
   A notification gets 202, a batch gets 400, and an unknown method gets
   JSON-RPC method-not-found.
 - **Request limits** allow 32 concurrent connections. Excess connections close
-  immediately. Headers and body share 15 seconds, including sign-in. While 24
-  clients are reading headers, new clients have 150 ms to finish headers.
-  This leaves room for prompt requests but cannot reserve places by identity
-  before the issuer verifies a token. Running tools have no request deadline.
-  Interrupting a write could leave its outcome unknown. Each request logs one
+  immediately. Headers, sign-in and body share 15 seconds. While 16 clients are
+  sending headers, new clients have 150 ms to finish theirs. Running tools have no
+  deadline, because interrupting a write could leave its outcome unknown. Sending
+  the answer has 15 seconds of its own. JSON nested more than about 60 levels deep
+  gets 400.
+- **Places for the operator.** At most 8 requests wait for the issuer with a token
+  that it has not confirmed before. More get 503 with `Retry-After`. A token that it
+  has confirmed does not count, so junk tokens can't take every place. The issuer
+  is still asked each time: the connector keeps a hash of the last 64 confirmed
+  tokens, never an answer, and forgets one when it is refused. This has two limits.
+  A new token, also after a refresh, waits with the strangers. And nobody can be
+  recognized before the headers are read, so a flood of connections can still crowd
+  the operator out. The [front](#before-it-is-exposed) must stop that.
+- **Log.** Each request logs one
   JSON line to stderr with UTC time, status, elapsed milliseconds, recognized
   method and tool, and mapped identity. Local close codes include 408 for a
-  deadline, 499 for disconnect and 503 for capacity.
+  deadline (with a tool name: the tool had ended and its answer was not read), 499
+  for disconnect and 503 for capacity.
 - **Authentication:** RFC 9728 metadata is served at
   `/.well-known/oauth-protected-resource`. A request without a bearer token gets
   401 with `WWW-Authenticate: Bearer resource_metadata="…"`. Tokens are checked
-  by RFC 7662 introspection. The token must be active and unexpired, issued by
-  the configured issuer, and have this resource in its audience. Introspection
-  uses HTTPS (HTTP only for loopback IPs), without proxies or redirects.
+  by RFC 7662 introspection. The token must be an active access token within its
+  validity time, issued by the configured issuer, and have this resource in its
+  audience. A start time may be up to 60 seconds ahead, for clock differences.
+  A `token_type`, if given, must be `Bearer`. Introspection
+  uses HTTPS (HTTP only for loopback IPs), without proxies or redirects. It has 10
+  seconds in total. Only the name lookup and trying a second address of the issuer
+  can add to that.
   An unreachable issuer, endpoint error or unusable reply (including replies
   over 64 KiB) returns 503 with `Retry-After` and no challenge. Retry with the
-  same credentials. Invalid tokens get 401 and unmapped operators get 403.
+  same credentials. Invalid tokens get 401. Unlisted clients, unmapped operators
+  and tokens without the required scope get 403.
+- **Clients:** `CONNECTOR_CLIENTS` lists the OAuth client IDs that may call, one
+  for each chat app. The connector does not start without it. Otherwise any other
+  app of the same issuer that gets a token for this resource would act as the
+  operator. Leave out the connector's own introspection client. The connector
+  also does not start with an introspection secret but no introspection client ID.
+- **Scope:** leave `CONNECTOR_SCOPE` unset for the three chat apps. It names
+  scopes that every token must have, and by their documentation
+  [no scope is common to all three](../../docs/probes/issuer/clients.md#scopes).
+  Requiring `openid`, for example, refuses Claude.
 - **Identity:** the operator identity comes from the token subject
   (`CONNECTOR_SUBJECTS`). It is stamped into the field that names who ruled:
   decision `by`, directive `issuedBy` or preference `person`. A call that
@@ -261,6 +285,21 @@ hash of `clientDataJSON`, with the decision inside as the WebAuthn challenge.
 Conformance is a separate requirement that this connector does not claim. The
 receipt from Quipu's attest routes is the only proof of approval here.
 
+## Before it is exposed
+
+The connector does not protect itself from a flood. Nothing here sets up the front.
+Expose the connector only when all of this is true:
+
+- The connector listens on loopback only, and the front is the only way to it.
+- The front reads the complete headers before it opens a connection to the
+  connector.
+- It limits connections and requests for each source address.
+- It limits 401 answers for each source address.
+- It limits the size of the headers.
+- It has its own time limits for headers, body and answer.
+- It allows only the source ranges of the three vendors, as far as they publish
+  them. The per-address limits must then leave room for a vendor's shared addresses.
+
 ## Not in this slice
 
 - Deploying the listener with private certificates, a desk and a conditional
@@ -285,6 +324,7 @@ receipt from Quipu's attest routes is the only proof of approval here.
 ```sh
 CONNECTOR_RESOURCE=https://<host>/mcp CONNECTOR_ISSUER=<issuer> \
 CONNECTOR_INTROSPECTION_URL=<issuer introspection endpoint> \
+CONNECTOR_CLIENTS=<Claude client ID>,<ChatGPT client ID>,<Gemini client ID> \
 CONNECTOR_SUBJECTS='<subject>=Stiwi' CONNECTOR_READ_GRAPHS=<graph>[,<graph>…] \
 QUIPU_SERVER=<quipu> python3 connector/core/server.py
 ```
