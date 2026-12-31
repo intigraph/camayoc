@@ -744,6 +744,17 @@ first-use store creation, a new-topic decision and recall, memory-only discovery
 refusal of an external interface command, and recall after a complete restart.
 Release publication depends on both native proofs and attaches both bundles and
 their checksums alongside the existing source and wheel artifacts.</p>
+<p>On macOS arm64, macOS Intel and Windows x64 the workflow also proves an upgrade.
+It downloads the released v0.1.21 bundle, checks it against a pinned SHA256, and
+runs <code>smoke_desktop_bundle.py &lt;new bundle&gt; --previous &lt;old bundle&gt;</code>. The old
+bundle records a decision and a preference and stops. The proof then deletes the
+bundle folder, unpacks the new bundle in its place, recalls both records, adds a
+decision, and recalls all three after a restart. This shows that the packed
+programs keep memory when the extension folder is replaced. It does not show how
+Claude Desktop itself installs an update, or an upgrade on a real user's machine
+with an existing store. It covers v0.1.21 as the only old version, and a change
+of the bundled store version only when the two bundles contain different ones.
+The manual acceptance steps below stay open.</p>
 <h3 id="developer-id-signing-and-notarization"><a class="header" href="#developer-id-signing-and-notarization">Developer ID signing and notarization</a></h3>
 <p>With Developer ID credentials configured, the macOS job signs every Mach-O file
 in the frozen <code>cy</code>, its embedded Python framework and <code>quipu-server</code> with the
