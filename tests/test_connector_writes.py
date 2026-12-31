@@ -321,6 +321,11 @@ class NoSecondSigningPath(unittest.TestCase):
 
 class ScratchStore(unittest.TestCase):
     """A real quipu-server on a throwaway store, with a connector and a curator. No tests of its own."""
+    SERVER = QUIPU_MEMORY_SERVER
+
+    @classmethod
+    def before_start(cls, home):
+        """Change the closed store or its configuration. The server starts after this."""
 
     @classmethod
     def setUpClass(cls):
@@ -342,11 +347,12 @@ class ScratchStore(unittest.TestCase):
                   "--expires-at", str(int(time.time()) + 86400))
         cls.quipu("signer", "protect-graph", B["answerGraph"])
         cls.quipu("signer", "enable")
+        cls.before_start(home)
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             bind = f"127.0.0.1:{s.getsockname()[1]}"
         cls.base = "http://" + bind
-        cls.server = subprocess.Popen([QUIPU_MEMORY_SERVER, "--db", "store.db", "--bind", bind], cwd=home,
+        cls.server = subprocess.Popen([cls.SERVER, "--db", "store.db", "--bind", bind], cwd=home,
                                       env=cls.server_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         cls.addClassCleanup(cls.server.wait, 10)
         cls.addClassCleanup(cls.server.terminate)
@@ -377,9 +383,9 @@ class ScratchStore(unittest.TestCase):
         cls.who = {**WHO, "audience": probe["challenge"]["audience"]}
 
     @classmethod
-    def quipu(cls, *args):
-        binary = Path(QUIPU_MEMORY_SERVER).with_name("quipu")
-        done = subprocess.run([str(binary), *args, "--db", "store.db"], cwd=cls.temp.name, env=cls.server_env,
+    def quipu(cls, *args, db="store.db"):
+        binary = Path(cls.SERVER).with_name("quipu")
+        done = subprocess.run([str(binary), *args, "--db", db], cwd=cls.temp.name, env=cls.server_env,
                               capture_output=True, text=True, timeout=60)
         if done.returncode:
             raise AssertionError(f"quipu {args[:2]}: {done.stderr}")

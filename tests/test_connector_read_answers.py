@@ -155,7 +155,7 @@ class LoweredLimit(Answers):
             self.assertEqual('{"results": []}', text)
 
     def test_the_note_survives_a_size_cut(self):
-        _, data = self.read({"results": [{"text": "x" * LIMIT}] * 3}, "quipu_search", query="x", limit=100)
+        _, data = self.read({"results": [], "search_scope": "x" * LIMIT}, "quipu_search", query="x", limit=100)
         self.assertIn("changed to 25", data["limit_note"])
         self.assertIs(data["truncated"], True)
 
