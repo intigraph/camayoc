@@ -1,0 +1,92 @@
+@prefix q: <https://w3id.org/intigraph/quechua/ns#> .
+@prefix rdf:   <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs:  <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd:   <http://www.w3.org/2001/XMLSchema#> .
+
+q:StackMember a rdfs:Class ;
+    rdfs:label "StackMember" ;
+    rdfs:comment "One separately released program of the stack that a host can have installed." .
+
+q:executableName a rdf:Property ;
+    rdfs:label "executableName" ; rdfs:range xsd:string ;
+    rdfs:comment "The executable name a reporter looks for on PATH to find this StackMember." .
+
+q:SoftwareRequirement a rdfs:Class ;
+    rdfs:label "SoftwareRequirement" ;
+    rdfs:comment "What the stack requires of one member, as read from its latest release, its reviewed pin and the reviewed role map. Immutable: a change is a new record, and the one with the latest sourcedAt is in force." .
+
+q:requirementFor a rdf:Property ;
+    rdfs:label "requirementFor" ; rdfs:range q:StackMember ;
+    rdfs:comment "The StackMember a SoftwareRequirement is about." .
+
+q:releasedVersion a rdf:Property ;
+    rdfs:label "releasedVersion" ; rdfs:range xsd:string ;
+    rdfs:comment "The member's latest published release, as three dotted numbers without a tag prefix." .
+
+q:reviewedPin a rdf:Property ;
+    rdfs:label "reviewedPin" ; rdfs:range xsd:string ;
+    rdfs:comment "The version the installer's reviewed pin names. When present it is the required version; when absent the released version is." .
+
+q:requiredFrom a rdf:Property ;
+    rdfs:label "requiredFrom" ; rdfs:range xsd:dateTime ;
+    rdfs:comment "When the required version began to apply: the commit that set the reviewed pin to it, or the release's publication where there is no pin." .
+
+q:sourcedAt a rdf:Property ;
+    rdfs:label "sourcedAt" ; rdfs:range xsd:dateTime ;
+    rdfs:comment "The latest instant among the sources a SoftwareRequirement was read from (release, pin, role map). Orders the records of one member." .
+
+q:requiredOnRole a rdf:Property ;
+    rdfs:label "requiredOnRole" ; rdfs:range xsd:string ;
+    rdfs:comment "A host role that needs the member. Matches stackRole on a host." .
+
+q:stackRole a rdf:Property ;
+    rdfs:label "stackRole" ; rdfs:range xsd:string ;
+    rdfs:comment "A role a host plays for the stack, which decides the members it needs. The assignment is deployment data. Not a role held by a person or agent." .
+
+q:HostProgramPair a rdfs:Class ;
+    rdfs:label "HostProgramPair" ;
+    rdfs:comment "The pairing of one host with one StackMember. The subject of the install-state fluent; it exists whether or not the member is installed." .
+
+q:installHost a rdf:Property ;
+    rdfs:label "installHost" ;
+    rdfs:comment "The host of a HostProgramPair. It keeps the type it already has; this property states no range." .
+
+q:installMember a rdf:Property ;
+    rdfs:label "installMember" ; rdfs:range q:StackMember ;
+    rdfs:comment "The StackMember of a HostProgramPair." .
+
+q:installState a rdf:Property ;
+    rdfs:label "installState" ; rdfs:range q:InstallState ;
+    rdfs:comment "The fluent slot of a HostProgramPair: the InstallState its host last reported. Written only as a Quipu fluent observation, so every earlier report is kept." .
+
+q:InstallState a rdfs:Class ;
+    rdfs:label "InstallState" ;
+    rdfs:comment "Every copy of one member that one look found on one host, on the searched PATH or outside it. An immutable value named by a digest of its content, so an unchanged host reports the same InstallState again. It carries no time and no reporter: the fluent observation does." .
+
+q:copiesFound a rdf:Property ;
+    rdfs:label "copiesFound" ; rdfs:range xsd:integer ;
+    rdfs:comment "How many copies the reporter found, on the searched PATH and outside it. Zero states that the member is not installed, which an absent installedCopy alone does not." .
+
+q:searchedPath a rdf:Property ;
+    rdfs:label "searchedPath" ; rdfs:range xsd:string ;
+    rdfs:comment "The exact value of the PATH variable the reporter's job searched, in its order: not shortened, expanded, sorted or cleaned. Present also when nothing was found, because a copy is missing only from the PATH that was searched. Two orders are two values." .
+
+q:installedCopy a rdf:Property ;
+    rdfs:label "installedCopy" ; rdfs:range q:InstalledCopy ;
+    rdfs:comment "One copy found by an InstallState." .
+
+q:InstalledCopy a rdfs:Class ;
+    rdfs:label "InstalledCopy" ;
+    rdfs:comment "One executable of a member at one path, part of one InstallState." .
+
+q:installedPath a rdf:Property ;
+    rdfs:label "installedPath" ; rdfs:range xsd:string ;
+    rdfs:comment "Absolute path of the copy on its host." .
+
+q:onSearchedPath a rdf:Property ;
+    rdfs:label "onSearchedPath" ; rdfs:range xsd:boolean ;
+    rdfs:comment "Whether the copy is in a folder of its InstallState's searchedPath. False means installed, but not found when that job calls the program by name." .
+
+q:pathOrder a rdf:Property ;
+    rdfs:label "pathOrder" ; rdfs:range xsd:integer ;
+    rdfs:comment "Position among the copies on the searched PATH: 1 is the copy that runs when the program is called by name. A copy outside that PATH has none." .
