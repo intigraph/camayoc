@@ -555,13 +555,13 @@ class LiveStore(ScratchStore):
         stale = {**env, "CONNECTOR_CARD_FILE": str(settings), "CONNECTOR_CARD_TOKEN_FILE": str(credential)}
         off = {**stale, "CONNECTOR_CURATOR_FILE": str(Path(self.temp.name, "curator.json"))}
         unconfigured = {**stale, "CONNECTOR_CURATOR_HANDOFF": "on"}
-        sent, real = [], urllib.request.urlopen
+        sent, real = [], urllib.request.OpenerDirector.open
 
-        def record(request, *args, **kwargs):
+        def record(opener, request, *args, **kwargs):
             url = request if isinstance(request, str) else request.full_url
             if url.startswith(self.base):
                 sent.append(url)
-            return real(request, *args, **kwargs)
+            return real(opener, request, *args, **kwargs)
 
         for name, environment in (
                 ("no card settings", env), ("stale card settings", stale), ("handoff not switched on", off),
@@ -570,7 +570,7 @@ class LiveStore(ScratchStore):
                 with self.subTest(name, dry_run=dry_run):
                     self.serve(front.Config.from_env(environment))
                     before = self.api("/watermark")
-                    with patch.object(urllib.request, "urlopen", record):
+                    with patch.object(urllib.request.OpenerDirector, "open", record):
                         result = self.call("record_decision", {
                             **DECISION, "chose": "Something new", "about": self.about, "decidedIn": self.item,
                             "dry_run": dry_run})
@@ -580,7 +580,7 @@ class LiveStore(ScratchStore):
                     self.assertEqual(before, self.api("/watermark"))
         self.assertEqual(1, len(self.cards()))
         # The settings are still good for reading, which also shows that `record` sees requests.
-        with patch.object(urllib.request, "urlopen", record):
+        with patch.object(urllib.request.OpenerDirector, "open", record):
             self.assertEqual("proposed", self.status(iri)["status"])
         self.assertTrue(sent)
 

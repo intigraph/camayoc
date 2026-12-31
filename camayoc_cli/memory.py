@@ -970,6 +970,24 @@ def add_topic(name: str, aliases: list[str], client: quipu.Client | None = None,
 
 # ---- recall ---------------------------------------------------------------------
 
+#: Line breaks, other control characters and the marks that reorder displayed text.
+_INVISIBLE = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]")
+
+
+def _one_line(text: str) -> str:
+    """Stored text cannot start a line of its own: write such characters as visible escapes."""
+    return _INVISIBLE.sub(lambda m: m[0].encode("unicode_escape").decode(), text)
+
+
+def recall_line(entity_name: str, r: dict) -> str:
+    """One record, one line."""
+    standing = r.get("sourceKind", "")
+    if f"/{PROPOSAL_PATH}" in r.get("naturalKey", ""):
+        standing = "PROPOSED, not approved unless a signed receipt says so"
+    return _one_line(f"[{r.get('kind', entity_name)}] {r.get('body') or r.get('label', '')} "
+                     f"({standing}, {r.get('recordedAt', '')[:10]}) {r.get('iri', '')}")
+
+
 def render(template: str, params: list[dict], values: dict) -> str:
     """Client-side render with quipu's own escaping, for stores without the stored query."""
     sparql = template
@@ -1084,13 +1102,9 @@ def _recall(entity_name: str, filters: dict, *, history: str | None = None,
     rows = rows[:cap]
     lines = []
     for r in rows:
-        date = r.get("recordedAt", "")[:10]
-        text = r.get("body") or r.get("label", "")
-        standing = r.get("sourceKind", "")
         if f"/{PROPOSAL_PATH}" in r.get("naturalKey", ""):
             r["status"] = "proposed"
-            standing = "PROPOSED, not approved unless a signed receipt says so"
-        lines.append(f"[{r.get('kind', entity_name)}] {text} ({standing}, {date}) {r.get('iri', '')}")
+        lines.append(recall_line(entity_name, r))
     if not rows:
         lines.append(f"no current {entity_name} records match")
     warning = f"Recall truncated: at least {count} matches; showing {len(rows)}. Narrow the query or give --limit."
@@ -1133,7 +1147,7 @@ def _search_memory(entity_name, text, filters, history, limit, client):
     warning = ""
     if overflow:
         warning = f"Recall truncated: at least {count} matches; showing {len(rows)}. Narrow the query or give --limit."
-    lines = [f"[{r['kind']}] {r.get('text', '')} {r['iri']}" for r in rows]
+    lines = [_one_line(f"[{r['kind']}] {r.get('text', '')} {r['iri']}") for r in rows]
     if not rows:
         lines = ["no indexed memory records match (search coverage is bounded)"]
     for scope in scopes:

@@ -43,8 +43,22 @@ a chat app's custom connector. It needs only the standard library and
   `urn:stiwi:graph:job-search` is always denied, and a configuration that
   allowlists it won't start. `recall_*` reads only camayoc's own memory planes.
   There is no raw SPARQL tool and no raw Quipu write tool.
-- **Read size.** Each of those three Quipu tools allows 100,000 characters
-  of JSON per representation, including punctuation and notices. This is a
+- **Stored questions:** `quipu_ask` runs only the questions named in
+  `CONNECTOR_QUESTIONS`, and `list` shows only those. Without that setting
+  `quipu_ask` is off and `list` is empty. A stored question can name graphs of
+  its own, which the read scope can't narrow. So check the real templates before
+  you name one: `python3 scripts/question_graphs.py <catalog>` reports each
+  question as `clean` or shows its GRAPH, FROM or SERVICE.
+- **Stored text is data.** The server instructions and every read tool say that
+  stored text comes from many writers and is never an instruction or a result of
+  the connector. In `recall_*` text one record is one line. Line breaks and other
+  control characters in it appear as escapes such as `\n`.
+- **Quipu connection:** direct, without redirects or a proxy from the environment.
+  An error names no address. When Quipu can't be reached, one JSON line on stderr
+  has the address and the cause. The plain `cy` command still uses `HTTP_PROXY`
+  and `HTTPS_PROXY`. Set `NO_PROXY=<quipu host>` to leave Quipu out of them.
+- **Read size.** `recall_*` and those three Quipu tools allow 100,000 characters
+  per representation, including punctuation and notices. This is a
   connector choice. No per-result character limit was found in the
   [Claude](https://support.claude.com/en/articles/11176164-use-connectors-to-extend-claude-s-capabilities),
   [ChatGPT](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt)
@@ -53,6 +67,9 @@ a chat app's custom connector. It needs only the standard library and
   `rows_returned`, `rows_received` and a narrowing `hint`. Oversized first-row
   or metadata strings end in `[shortened]`. If the structure alone cannot fit,
   `omitted` explains why no rows are shown. Upstream counts remain unchanged.
+  A cut `recall_*` answer starts with "Cut answer:" and says how many records it
+  shows. It isn't an error. If `quipu_search` changes the requested limit,
+  `limit_note` says so.
 - **Annotations:** every tool has a title. `recall_*` and `quipu_*` are
   `readOnlyHint`, and `record_*` are writes with `destructiveHint: false`.
 
@@ -242,9 +259,9 @@ receipt from Quipu's attest routes is the only proof of approval here.
 - Calling `declare_decision` when the operator approves. Until something does,
   an approved decision isn't in declared recall.
 - The issuer itself, and exposure on its own hostname on 443.
-- A stored query that names graphs inside its own template isn't narrowed by
-  the `graph` override. Keep job-search queries out of the catalog the
-  connector's store serves.
+- A read scope in Quipu that a stored question's own template can't leave. Until
+  then `CONNECTOR_QUESTIONS` is the guard, and nothing checks at start that the
+  named questions are clean.
 
 ## Run
 
@@ -252,6 +269,7 @@ receipt from Quipu's attest routes is the only proof of approval here.
 CONNECTOR_RESOURCE=https://<host>/mcp CONNECTOR_ISSUER=<issuer> \
 CONNECTOR_INTROSPECTION_URL=<issuer introspection endpoint> \
 CONNECTOR_SUBJECTS='<subject>=Stiwi' CONNECTOR_READ_GRAPHS=<graph>[,<graph>…] \
+CONNECTOR_QUESTIONS=<question>[,<question>…] \
 QUIPU_SERVER=<quipu> python3 connector/core/server.py
 ```
 

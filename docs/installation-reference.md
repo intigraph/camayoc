@@ -132,6 +132,10 @@ the agent-memory shapes and the registered planes (`scripts/planes.py ensure`).
 When Quipu is unreachable, a record is queued under
 `$XDG_STATE_HOME/camayoc/` and `cy flush` replays it.
 
+`cy` uses a proxy when `HTTP_PROXY` or `HTTPS_PROXY` names one. A proxy sees the
+bearer if the Quipu address is plain `http`. Set `NO_PROXY=<quipu host>` to reach
+Quipu directly. A redirect never carries the bearer on.
+
 #### Memory-file redirect hook (off by default)
 
 `cy hook memory-redirect` is a `PreToolUse` hook for writes to
