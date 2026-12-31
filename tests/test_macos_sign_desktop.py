@@ -265,7 +265,9 @@ class Workflows(unittest.TestCase):
                 self.assertEqual(
                     {line for line in result.stdout.splitlines() if line.endswith(': OK')},
                     {f'{name}: OK' for name in ('src.tar.gz', *self.BUNDLES.values()) if name != missing})
-                self.assertIn(f'{missing}: FAILED open or read', result.stdout)
+                # GNU also prints "FAILED open or read"; the macOS sha256sum reports
+                # an absent file only as an open error on stderr.
+                self.assertIn(f'{missing}: No such file or directory', result.stderr)
 
     def test_pull_request_skips_every_secret_even_with_full_credentials(self):
         workflow = yaml.safe_load((ROOT / '.github/workflows/desktop-bundle.yml').read_text())
