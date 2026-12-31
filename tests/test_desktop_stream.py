@@ -75,3 +75,15 @@ class DesktopStream(unittest.TestCase):
         self.assertEqual(len(replies), 2)
         self.assert_discovery(replies[0], 0)
         self.assert_discovery(replies[1], '0')
+
+    def test_recovery_after_consecutive_bad_json(self):
+        replies = self.exchange([
+            '{',
+            '{"jsonrpc": "2.0", "id": 7, "method": ',
+            json.dumps({'jsonrpc': '2.0', 'id': 'after', 'method': 'tools/list'}),
+        ])
+        self.assertEqual(len(replies), 3)
+        for reply in replies[:2]:
+            self.assertEqual(reply, {'jsonrpc': '2.0', 'id': None, 'error': {
+                'code': -32700, 'message': 'parse error'}})
+        self.assert_discovery(replies[2], 'after')
