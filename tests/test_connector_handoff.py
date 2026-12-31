@@ -222,6 +222,20 @@ class TwoProposals(unittest.TestCase):
         self.assertEqual([self.LOST, self.OTHER], self.posts)
         self.assertIn(self.LOST, self.pending().values())
 
+    def test_settling_one_handoff_keeps_the_evidence_of_the_other(self):
+        with self.assertRaises(handoff.Unresolved):
+            self.restarted().send(self.LOST)
+        evidence = self.pending()
+        curator = self.restarted()
+        curator.send(self.OTHER)
+        self.assertEqual(2, len(self.pending()))
+        curator.settle(self.OTHER)
+        self.assertEqual(evidence, self.pending(), "the same file still names the same proposal")
+        with self.assertRaisesRegex(handoff.Unresolved, "was not sent again"):
+            self.restarted().send(self.LOST)
+        self.assertEqual([self.LOST, self.OTHER], self.posts)
+        self.assertEqual(([self.LOST], evidence), (list(evidence.values()), self.pending()))
+
 
 class Listener(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
