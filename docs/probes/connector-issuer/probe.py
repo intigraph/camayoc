@@ -260,6 +260,12 @@ def session(connector, token, path="/mcp"):
         require(not result["isError"] and FACT in result["content"][0]["text"], "the read failed")
         require(all(route == "/search" and body["graphs"] == [GRAPH] for route, body in calls), "wrong read scope")
         return status, len(calls), "read works"
+    if status == 503:
+        require(bodies[0] == bodies[1] == bodies[2], "the three outage answers differ")
+        for _, reply_headers, _ in replies:
+            require(reply_headers.get("Retry-After"), "missing retry delay")
+            require("WWW-Authenticate" not in reply_headers, "unexpected challenge during outage")
+        return status, len(calls), bodies[0]["error"]
     if status in (401, 403):
         error = "invalid_token" if status == 401 else "insufficient_scope"
         require(headers["WWW-Authenticate"].startswith(
@@ -413,7 +419,7 @@ def probe(issuer, connector, table, start):
     require(session(connector, last["access_token"]) == WORKS, "sign-in before the stop failed")
     issuer.stop()
     table.row("4 Issuer stopped", None, None, *session(connector, last["access_token"]),
-              (None, None, 401, 0, "connector: the token could not be verified"))
+              (None, None, 503, 0, "Issuer unavailable. Please retry."))
 
 
 def main():

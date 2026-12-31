@@ -48,7 +48,7 @@ class GeminiStaticClient(core.ConnectorCase):
             return self.post({"jsonrpc": "2.0", "id": request_id, "method": "tools/list"}, token)
 
         claims = {**core.TOKENS["good"], "aud": ["synthetic-gemini", core.RESOURCE]}
-        with patch.dict(core.TOKENS, {"bound": claims, "fresh": claims}):
+        with patch.dict(core.TOKENS, {"bound": claims}):
             status, _, body = discover(1, "bound")
             self.assertEqual(200, status)
             names = sorted(tool["name"] for tool in body["result"]["tools"])
@@ -56,14 +56,13 @@ class GeminiStaticClient(core.ConnectorCase):
 
             with patch.object(self.issuer, "RequestHandlerClass", UnavailableIssuer):
                 status, headers, body = discover(2, "bound")
-                self.assertEqual(401, status)
-                self.assertIn('error="invalid_token"', headers["WWW-Authenticate"])
-                self.assertEqual("invalid_token", body["error"])
-                self.assertEqual("the token could not be verified", body["error_description"])
+                self.assertEqual(503, status)
+                self.assertNotIn("WWW-Authenticate", headers)
+                self.assertGreater(int(headers["Retry-After"]), 0)
                 self.assertNotIn("result", body)
                 self.assertEqual([], core.Quipu.calls)
 
-            status, _, body = discover(3, "fresh")
+            status, _, body = discover(3, "bound")
             self.assertEqual(200, status)
             self.assertEqual(names, sorted(tool["name"] for tool in body["result"]["tools"]))
 

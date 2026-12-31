@@ -63,16 +63,16 @@ from __future__ import annotations
 
 import base64
 import copy
+import http.client
 import io
+import ipaddress
 import json
 import os
 import re
 import sys
 import threading
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -223,11 +223,29 @@ def _audiences(value) -> list[str]:
     return []
 
 
+class IssuerUnavailable(Exception):
+    """The issuer could not provide a usable introspection result."""
+
+
 class Introspector:
     """RFC 7662 token introspection, held to this resource's issuer and audience."""
 
     def __init__(self, config: Config, clock=time.time):
         self.config, self.clock = config, clock
+        try:
+            url = urllib.parse.urlsplit(config.introspection_url)
+            if not url.hostname or url.username is not None or url.fragment or url.port == 0:
+                raise ValueError
+            if url.scheme == "https":
+                self.connection = http.client.HTTPSConnection
+            elif url.scheme == "http" and ipaddress.ip_address(url.hostname).is_loopback:
+                self.connection = http.client.HTTPConnection
+            else:
+                raise ValueError
+        except ValueError:
+            raise ConfigError("introspection_url requires HTTPS or HTTP on a loopback address") from None
+        self.host, self.port = url.hostname, url.port
+        self.target = urllib.parse.urlunsplit(("", "", url.path or "/", url.query, ""))
 
     def _introspect(self, token: str) -> dict:
         body = urllib.parse.urlencode({"token": token, "token_type_hint": "access_token"}).encode()
@@ -235,15 +253,30 @@ class Introspector:
         if self.config.introspection_client_id:
             pair = f"{self.config.introspection_client_id}:{self.config.introspection_secret or ''}"
             headers["Authorization"] = "Basic " + base64.b64encode(pair.encode()).decode()
-        req = urllib.request.Request(self.config.introspection_url, data=body, headers=headers, method="POST")
+        # A direct connection neither follows redirects nor consults proxy settings.
+        limit = 64 * 1024
         try:
-            with urllib.request.urlopen(req, timeout=INTROSPECTION_TIMEOUT_S) as resp:
-                data = json.loads(resp.read() or b"{}")
-        except (urllib.error.URLError, OSError, ValueError):
-            # Fail closed: an issuer we cannot ask never vouches for a token.
-            raise Unauthorized("the token could not be verified") from None
-        if not isinstance(data, dict):
-            raise Unauthorized("the token could not be verified")
+            conn = self.connection(self.host, self.port, timeout=INTROSPECTION_TIMEOUT_S)
+            try:
+                conn.request("POST", self.target, body, headers)
+                with conn.getresponse() as resp:
+                    if resp.status != 200 or (resp.length is not None and not 0 <= resp.length <= limit):
+                        raise IssuerUnavailable
+                    # For chunked or EOF-delimited replies, probe one byte past the limit.
+                    raw = resp.read(limit + 1)
+                    if len(raw) > limit or resp.length:
+                        raise IssuerUnavailable
+            finally:
+                conn.close()
+            # Python accepts NaN and infinities by default, even as an expiry.
+            def reject_constant(value):
+                raise IssuerUnavailable
+
+            data = json.loads(raw, parse_constant=reject_constant)
+        except (http.client.HTTPException, OSError, ValueError, RecursionError):
+            raise IssuerUnavailable from None
+        if not isinstance(data, dict) or not isinstance(data.get("active"), bool):
+            raise IssuerUnavailable
         return data
 
     def principal(self, token: str) -> Principal:
@@ -897,6 +930,8 @@ def make_handler(connector: Connector):
                 return self._challenge(401, None, "sign-in required")
             try:
                 principal = connector.introspector.principal(token.strip())
+            except IssuerUnavailable:
+                return self._json(503, {"error": "Issuer unavailable. Please retry."}, {"Retry-After": "5"})
             except Unauthorized as exc:
                 return self._challenge(401, "invalid_token", str(exc))
             except Forbidden as exc:
