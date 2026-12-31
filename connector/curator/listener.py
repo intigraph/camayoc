@@ -8,10 +8,12 @@ manager and call serve_forever(). No file means no server.
 import ipaddress
 import json
 import logging
+import os
 import re
 import socket
 import socketserver
 import ssl
+import stat
 import threading
 import time
 from pathlib import Path
@@ -25,24 +27,44 @@ HEADER_LIMIT = 16384
 LOG = logging.getLogger(__name__)
 
 
+def _load_chain(tls, certificate, key):
+    expected = Path(key).lstat()
+    if not stat.S_ISREG(expected.st_mode):
+        raise ValueError("the private key must be a regular file, not a symlink")
+    fd = os.open(key, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if not os.path.samestat(expected, info) or not stat.S_ISREG(info.st_mode):
+            raise ValueError("the private key changed during startup")
+        if info.st_uid not in (0, os.geteuid()) or info.st_mode & 0o077:
+            raise ValueError("the private key must be owner-only and owned by the service or root")
+        # OpenSSL takes a filename. Keep the checked inode open across its second open.
+        tls.load_cert_chain(certificate, f"/dev/fd/{fd}")
+    finally:
+        os.close(fd)
+
+
 def listen(settings=None, *, desk, publish):
+    """Desk reads and publish must enforce their own deadlines and finish
+    within five seconds combined, including the read after publication.
+    The listener never interrupts an in-flight publication.
+    """
     if not callable(publish):
         raise ValueError("a conditional publisher is required")
     if settings is None:
         return None
     config = json.loads(Path(settings).read_text(encoding="utf-8"))
     address = ipaddress.ip_address(config["address"])
-    if address.is_unspecified or getattr(address, "ipv4_mapped", None) == ipaddress.ip_address("0.0.0.0"):
-        raise ValueError("a specific bind address is required")
-    if Path(config["key"]).stat().st_mode & 0o077:
-        raise ValueError("the private key must be owner-only")
+    target = getattr(address, "ipv4_mapped", None) or address
+    if int(target) == 0 or target.is_global or target.is_multicast:
+        raise ValueError("a specific non-global unicast address is required")
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.minimum_version = ssl.TLSVersion.TLSv1_2
     tls.verify_mode = ssl.CERT_REQUIRED
     tls.load_verify_locations(cafile=config["authority"])
     if tls.cert_store_stats()["x509"] != 1 or tls.cert_store_stats()["x509_ca"] != 1:
         raise ValueError("exactly one client authority is required")
-    tls.load_cert_chain(config["certificate"], config["key"])
+    _load_chain(tls, config["certificate"], config["key"])
     receiver = DecisionProposals(desk, publish, connector=config["connector"])
     return _Server(address, config["port"], tls, receiver)
 

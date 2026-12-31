@@ -1,11 +1,13 @@
 """Real HTTPS handoffs over loopback with temporary keys and an in-memory desk."""
 import ipaddress
 import json
+import os
 import socket
 import ssl
 import tempfile
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -207,6 +209,69 @@ class Listener(unittest.TestCase):
                 self.assertEqual(201, self.client().post(BODY)[0])
             finally:
                 conn.close()
+
+    def test_stalled_publisher(self):
+        entered, release = threading.Event(), threading.Event()
+
+        def publish(request, previous):
+            entered.set()
+            if release.wait(5):
+                self.cards.append(request)
+
+        self.publish = publish
+        self.start()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            first = pool.submit(self.client().post, BODY)
+            try:
+                self.assertTrue(entered.wait(1))
+                # Both clients have a two-second timeout.
+                status, reply = self.client().post(BODY)
+                self.assertEqual((503, "unavailable"), (status, json.loads(reply)["outcome"]))
+                self.assertFalse(first.done())
+                self.assertEqual(self.desk.look.call_count, 1)
+            finally:
+                release.set()
+            self.assertEqual(first.result()[0], 201)
+        self.assertEqual(self.client().post(BODY)[0], 200)
+        self.assertEqual(len(self.cards), 1)
+
+    def test_bind_addresses(self):
+        with patch.object(listener, "_Server") as server:
+            for address in ("224.0.0.1", "ff02::1", "2001:4860::1", "11.0.0.1",
+                            "::ffff:0.0.0.0", "::ffff:11.0.0.1", "::ffff:224.0.0.1"):
+                with self.subTest(address=address), self.assertRaises(ValueError):
+                    listener.listen(self.configure(address=address), desk=self.desk, publish=self.publish)
+            server.assert_not_called()
+            for address in (HOST, "::1", "192.0.2.1", "fd00::1", "100.64.0.1", "::ffff:100.64.0.1"):
+                with self.subTest(address=address):
+                    listener.listen(self.configure(address=address), desk=self.desk, publish=self.publish)
+                    self.assertEqual(server.call_args.args[0], ipaddress.ip_address(address))
+
+    def test_key_type_and_owner(self):
+        link = self.root / "link.key"
+        link.symlink_to(self.root / "server.key")
+        for key in (link, self.root):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "regular file"):
+                listener.listen(self.configure(key=str(key)), desk=self.desk, publish=self.publish)
+        info = (self.root / "server.key").stat()
+        foreign = Mock(st_dev=info.st_dev, st_ino=info.st_ino, st_mode=info.st_mode, st_uid=os.geteuid() + 1)
+        with patch("os.fstat", return_value=foreign), self.assertRaisesRegex(ValueError, "owned"):
+            listener.listen(self.configure(), desk=self.desk, publish=self.publish)
+
+    def test_key_replaced_after_check(self):
+        key = self.root / "replace.key"
+        key.write_bytes((self.root / "server.key").read_bytes())
+        key.chmod(0o600)
+        load = ssl.SSLContext.load_cert_chain
+
+        def replace(context, cert, checked):
+            key.unlink()
+            key.write_bytes(b"wrong key")
+            load(context, cert, checked)
+
+        with patch.object(ssl.SSLContext, "load_cert_chain", replace):
+            with listener.listen(self.configure(key=str(key)), desk=self.desk, publish=self.publish):
+                pass
 
     def test_startup_guards(self):
         with patch("socket.socket.bind") as bind:

@@ -135,7 +135,10 @@ sent again. Version 1 has no renewal.
 The curator's half is `connector/curator/decision_proposals.py`. It checks a
 handoff against the store and answers it. The optional private mTLS
 listener in `connector/curator/listener.py` requires a settings file, credentials
-and the curator's own desk and conditional publisher. Nothing here switches the
+and the curator's own desk and conditional publisher. They must enforce their
+own deadlines and finish within five seconds combined, including both rounds of
+desk reads. After one second waiting for the lock, another request gets
+`unavailable`. A running publication is never interrupted. Nothing here switches the
 handoff on or deploys either side.
 
 ### Declaring an approved decision
@@ -207,6 +210,11 @@ receipt from Quipu's attest routes is the only proof of approval here.
 
 - Deploying the listener with private certificates, a desk and a conditional
   publisher, and switching the handoff on. Until then `record_decision` stays unavailable.
+  Bind a specific private address and allow only the connector host through the
+  firewall. Verify refusal from another machine on the network. Use a dedicated
+  authority and renew short-lived client certificates because the listener checks
+  no revocation list. The server key must be a regular, owner-only file owned by
+  the service user or root. Loading it requires `/dev/fd` and a trusted key directory.
 - Renewing a card that was put off or has expired.
 - Withdrawing a card. When a newer proposal replaces an unsigned one, both cards
   stay up until they expire. `decision_status` says which one was replaced.
