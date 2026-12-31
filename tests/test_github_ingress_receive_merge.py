@@ -22,7 +22,7 @@ from unittest.mock import patch
 from pyoxigraph import Literal, NamedNode, Quad, Store as Graph
 
 import test_github_ci_projection as projection
-from test_github_ingress_passed_checks import BAD, DAY, FIXTURES, NOW, PUSH, ROOT, check, gi, iso, workflow
+from test_github_ingress_passed_checks import BAD, DAY, FIXTURES, NOW, PUSH, ROOT, SHA, check, gi, iso, workflow
 
 MAPPING, SHA256 = gi.load_mapping()
 REPO = workflow()["repository"]["full_name"]
@@ -53,12 +53,15 @@ def started(node, at=NOW, **change):
 
 
 class Recorder:
-    """Keeps every written episode; can fail, or let deliveries arrive during a write."""
+    """Keeps every written episode; can fail, or let deliveries arrive during a write.
+
+    `judge` sees each body and may return (stored, fault): a write can fail with or
+    without the store having taken it."""
 
     batch = True
 
     def __init__(self):
-        self.bodies, self.faults, self.during = [], [], None
+        self.bodies, self.faults, self.during, self.judge = [], [], None, None
 
     def __call__(self, body):
         during, self.during = self.during, None
@@ -66,7 +69,11 @@ class Recorder:
             during()
         if self.faults and (fault := self.faults.pop(0)):
             raise fault
-        self.bodies.append(copy.deepcopy(body))
+        stored, fault = self.judge(body) if self.judge else (True, None)
+        if stored:
+            self.bodies.append(copy.deepcopy(body))
+        if fault:
+            raise fault
 
 
 def answers(bodies):
@@ -146,7 +153,7 @@ class Case(unittest.TestCase):
 
 
 class Rule(Case):
-    def test_a_waiting_state_gives_up_its_place_in_either_order(self):
+    def test_a_waiting_state_gives_up_its_place_only_to_a_newer_one_that_arrives(self):
         for older, newer in ((workflow(1), workflow(1, NOW, "success")),
                              (started("CR_1", NOW - 60), check("CR_1", at=NOW, **OTHER_APP))):
             for first in ("older", "newer"):
@@ -155,9 +162,12 @@ class Rule(Case):
                     rows = [("older", older), ("newer", newer)]
                     for name, body in rows if first == "older" else rows[::-1]:
                         last = self.receive(name, body)
-                    self.assertEqual(("accepted", ["older"]), last)
-                    self.assertEqual({"older": "superseded", "newer": "pending"}, self.states())
-                    self.assertEqual(1, self.spool.pending())
+                    merges = first == "older"
+                    self.assertEqual(("accepted", ["older"] if merges else []), last)
+                    self.assertEqual({"older": "superseded" if merges else "pending", "newer": "pending"},
+                                     self.states())
+                    self.assertEqual({"superseded": 0 if merges else 1, "written": 1},
+                                     {"superseded": 0} | self.drain())
 
     def test_the_superseded_row_names_the_rule_and_its_replacement_and_keeps_its_body(self):
         self.receive("older", workflow(1))
@@ -192,6 +202,17 @@ class Rule(Case):
             with self.subTest(app=app):
                 self.kept(check("CR_1", app=app), check("CR_1", at=NOW + 5, app=app))
                 self.kept(check("CR_1", app=app), check("CR_1", at=NOW + 5, app={"id": 7}))
+
+    def test_a_newer_state_that_has_not_passed_replaces_nothing(self):
+        self.kept(started("CR_1", NOW - 60), started("CR_1", NOW))
+        self.kept(workflow(1, NOW - 60), workflow(1, NOW))
+
+    def test_a_passed_state_that_is_not_the_newest_replaces_nothing(self):
+        for rows in ((NOW + 5, "success"), (None, None), (NOW, "success")), ((None, None), (NOW + 5, "success")):
+            self.begin(True)
+            merged = [self.receive(str(i), workflow(1, at, result) if result else workflow(1))[1]
+                      for i, (at, result) in enumerate(rows)]
+            self.assertEqual([] if len(rows) == 3 else ["0"], sum(merged, []))
 
     def test_equal_instants_and_repeat_requests_are_kept(self):
         self.kept(workflow(1, NOW, "success"), workflow(1, NOW, "success"))
@@ -251,15 +272,17 @@ class Rule(Case):
 class Equivalence(Case):
     def compare(self, play):
         """The same history with the rule off and on writes the same episodes in the same order."""
-        written, early = [], 0
+        written, states, early = [], [], 0
         for on in (False, True):
             self.begin(on)
             play()
             written.append(self.store.bodies)
+            states.append(self.states())
             early += self.spool.conn.execute("SELECT COUNT(*) FROM deliveries WHERE reason LIKE ?",
                                              (f"%{gi.MERGED_AT_RECEIVE}%",)).fetchone()[0]
         self.assertEqual(*written)
         self.assertEqual(*map(answers, written))
+        self.assertEqual(*states)  # and every delivery ends the same way
         return early, written[1]
 
     def history(self, rng):
@@ -306,7 +329,7 @@ class Equivalence(Case):
                 merged, bodies = self.compare(play)
                 early += merged
                 self.assertTrue(answers(bodies)["camayoc_github_default_branch_ci"])
-        self.assertGreater(early, 50)
+        self.assertGreater(early, 40)
 
     def test_a_late_failure_brings_back_the_same_passes(self):
         def play():
@@ -324,15 +347,98 @@ class Equivalence(Case):
             n["properties"]["githubConclusion"] for b in bodies for n in b["nodes"]
             if n["properties"].get("githubEventKind") == "check_run.completed"})
 
-    def test_a_newer_state_that_arrives_during_a_write_does_not_cancel_its_retry(self):
-        def play():
-            self.receive("asked", workflow(1))
-            self.store.faults = [OSError("down")]
-            self.store.during = lambda: self.receive("done", workflow(1, NOW, "success"))
-            self.assertEqual({"retry": 1}, self.drain())
-            self.assertEqual({"written": 2}, self.drain(NOW + 5000))
+    PAIRS = {"workflow_run": lambda: (workflow(1), workflow(1, NOW, "success")),
+             "check_run": lambda: (started("CR_1", NOW - 60), check("CR_1", at=NOW, **OTHER_APP))}
 
-        self.compare(play)
+    def moments(self, verdicts, expected):
+        """The older state arrives before, during and after the write of the newer one.
+
+        `verdicts` answers the writes of the newer state in turn; the last one stays.
+        `expected` is the CI state once every delivery is settled."""
+        for event, pair in self.PAIRS.items():
+            for moment in ("first", "before", "during", "after"):
+                older, newer = pair()
+
+                def play():
+                    left = list(verdicts)
+
+                    def judge(body):
+                        kinds = {n["properties"].get("githubEventKind") for n in body["nodes"]}
+                        if f"{event}.completed" not in kinds:
+                            return True, None
+                        return left.pop(0) if len(left) > 1 else left[0]
+
+                    self.receive("green", check("CR_0", at=NOW - 90, name="lint", **OTHER_APP))
+                    self.drain()
+                    self.store.judge = judge
+                    arrive = lambda: self.receive("older", older)  # noqa: E731
+                    if moment == "first":
+                        arrive()
+                    self.receive("newer", newer)
+                    if moment == "before":
+                        arrive()
+                    elif moment == "during":
+                        self.store.during = arrive
+                    self.drain()
+                    if moment == "after":
+                        arrive()
+                    for i in range(1, 5):
+                        self.drain(NOW + 5000 * i)
+                    self.assertEqual(0, self.spool.pending())
+
+                with self.subTest(event=event, moment=moment):
+                    merged, bodies = self.compare(play)
+                    self.assertEqual(moment == "first", bool(merged))
+                    written = moment in ("during", "after")
+                    self.assertEqual({SHA: expected(written)}, {
+                        sha: state[0] for sha, state in answers(bodies)["ci state"].items()})
+
+    def test_an_older_state_around_a_write_that_succeeds(self):
+        self.moments([(True, None)], lambda written: "green")
+
+    def test_an_older_state_around_a_write_that_is_refused_for_good(self):
+        refused = gi.EpisodeRefused("shape")
+        self.moments([(False, refused)], lambda written: "pending" if written else "green")
+
+    def test_an_older_state_around_a_write_that_times_out_and_is_repeated(self):
+        for stored in (False, True):
+            with self.subTest(stored=stored):
+                self.moments([(stored, TimeoutError("timed out")), (True, None)], lambda written: "green")
+
+    def test_a_request_that_arrives_while_its_refused_result_is_sent_is_written(self):
+        """The result never reaches the store, so the run must read as pending, not green."""
+        def play():
+            self.receive("check", check("CR_1", at=NOW - 90, run=1))
+            self.drain()
+            self.receive("done", workflow(1, NOW, "success"))
+            self.store.during = lambda: self.receive("asked", workflow(1))
+            self.store.judge = lambda body: (False, gi.EpisodeRefused("shape")) if any(
+                n["properties"].get("githubEventKind") == "workflow_run.completed" for n in body["nodes"]
+            ) else (True, None)
+            for i in range(5):
+                self.drain(NOW + 5000 * i)
+            self.assertEqual({"check": "written", "done": "quarantined", "asked": "written"}, self.states())
+
+        merged, bodies = self.compare(play)
+        self.assertEqual(0, merged)
+        self.assertEqual("pending", answers(bodies)["ci state"][SHA][0])
+
+    def test_a_newer_state_that_arrives_during_a_write_does_not_change_its_outcome(self):
+        for fault, settled in ((None, "written"), (OSError("down"), "written"),
+                               (gi.EpisodeRefused("shape"), "quarantined")):
+            for event, pair in self.PAIRS.items():
+                older, newer = pair()
+
+                def play():
+                    self.receive("older", older)
+                    self.store.faults = [fault]
+                    self.store.during = lambda: self.receive("newer", newer)
+                    self.drain()
+                    self.drain(NOW + 5000)
+                    self.assertEqual({"older": settled, "newer": "written"}, self.states())
+
+                with self.subTest(event=event, fault=fault):
+                    self.compare(play)
 
     def test_the_first_creation_time_of_a_merged_run_still_counts(self):
         """A run held for approval gets a later creation time. It must not look provably clean."""

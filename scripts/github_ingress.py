@@ -953,9 +953,10 @@ class _Row:
     """One delivery that waits to be stored, and what became of it."""
 
     def __init__(self, delivery: str, values: tuple, verified_webhook: bool,
-                 candidate: tuple[str, str] | None = None):
+                 candidate: tuple[str, str] | None = None, passed: bool = False):
         self.delivery, self.values, self.verified_webhook = delivery, values, verified_webhook
         self.candidate = candidate  # (identity, instant) when the receiver may merge it
+        self.passed = passed  # only a passed state may replace others at receive
         self.merged: list[str] = []
         self.outcome: str | None = None
         self.error: BaseException | None = None
@@ -1021,10 +1022,13 @@ class Spool:
         delivery is provably absent. Without it, COMMIT included, the outcome is open."""
         now = time.time() if now is None else now
         body = json.dumps(redact(payload), sort_keys=True).encode()
-        candidate = None
+        candidate, passed = None, False
         if merge is not None and state == "pending" and event in ("workflow_run", "check_run"):
             candidate = run_candidate(event, body, occurred_at, **merge)
-        row = _Row(delivery, (delivery, event, body, occurred_at, now, state, reason), verified_webhook, candidate)
+            # A completed state is a candidate only if it passed.
+            passed = candidate is not None and payload["action"] == "completed"
+        row = _Row(delivery, (delivery, event, body, occurred_at, now, state, reason), verified_webhook,
+                   candidate, passed)
         self.waiting.append(row)
         with self.lock:
             if not row.done:  # only the holder of the lock takes rows, so ours is still waiting
@@ -1094,19 +1098,23 @@ class Spool:
         return "accepted"
 
     def _merge(self, row: _Row) -> None:
-        """Supersede waiting states of this row's run, as _reduce_runs would before a write.
+        """Supersede older waiting states of this row's run, if this row passed and is the newest.
 
+        The replacement is always the row stored in this transaction, so no drain
+        can be sending it. Any other newer row may be in flight, and its write may
+        still be refused: then this row stays pending, as without the rule.
         Only unattempted pending rows are in run_index. The row stays dirty, so the
         drain still maps it and decides for itself."""
         identity, stamp = row.candidate
         now = row.values[4]
         self.conn.execute("UPDATE run_index SET identity=?,stamp=? WHERE id=?", (identity, stamp, row.delivery))
-        winner, newest = self.conn.execute(RUN_WINNER, (identity, now)).fetchone()
-        reason = MERGED_AT_RECEIVE + winner
+        if not row.passed or self.conn.execute(RUN_WINNER, (identity, now)).fetchone()[0] != row.delivery:
+            return
+        reason = MERGED_AT_RECEIVE + row.delivery
         for delivery, event, raw, received_at in self.conn.execute(
                 "SELECT id,event,body,received_at FROM deliveries WHERE id IN (SELECT id FROM run_index "
                 "WHERE identity=? AND stamp<? AND next_at<=? LIMIT ?)",
-                (identity, newest, now, RUN_SCAN_LIMIT)).fetchall():
+                (identity, stamp, now, RUN_SCAN_LIMIT)).fetchall():
             # The drain will not index this row, and its run may have an earlier creation time.
             self._index_history(self.conn, event, raw, received_at)
             self.conn.execute(
@@ -2589,8 +2597,8 @@ def make_handler(spool: Spool, secret: bytes, repos: set[str], path: str, wake: 
                  max_pending: int | None = None, merge_superseded: bool = False):
     """The webhook handler. `events` is an optional explicit allowlist.
 
-    `merge_superseded` lets the receiver supersede a waiting run state that a
-    newer delivery of the same run replaces, by the drain's own rule.
+    `merge_superseded` lets the receiver supersede waiting run states when the
+    delivery it just stored is the newest state of the same run and passed.
 
     `deadline` bounds one whole connection (headers, body, answer) in wall-clock
     seconds. The socket timeout alone bounds each read, so a client trickling one
@@ -3204,7 +3212,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--max-pending", type=int, default=MAX_PENDING,
                    help=f"pending deliveries before the receiver answers 503 (1..{MAX_PENDING_CEILING})")
     s.add_argument("--merge-superseded", action="store_true",
-                   help="supersede a waiting run state at receive when a newer one of the same run arrives "
+                   help="supersede a waiting run state at receive when a newer passed one of the same run arrives "
                         "(default: off; receiver and drain must run the same release)")
     s.add_argument("--request-deadline", type=float, default=REQUEST_DEADLINE,
                    help="seconds for one whole request (headers, body, answer)")
