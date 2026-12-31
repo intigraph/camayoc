@@ -23,20 +23,60 @@ identities through the normal initialization gate, then serves MCP on stdio.
 Inherited Quipu endpoints and credentials are ignored. State stays in
 `~/Library/Application Support/Camayoc`, independently of extension upgrades.
 Closing the MCP session stops its server, also when Claude Desktop kills `cy`.
-Removing the extension preserves memory. Back up the state directory with
-Claude closed.
+Removing the extension preserves memory.
 
-`cy desktop-mcp` uses the same guard process as `cy mcp`. The guard holds an
-operating system lock on `desktop.lock` and is the parent of the server. It
-stops the server and frees the lock when `cy` ends, however it ends. A second
-simultaneous session is refused with "already in use"; reconnect after closing
-the first session. A leftover `desktop.lock` file without that lock blocks
-nothing, so never remove it to get in. A startup error is printed to standard
-error, which Claude Desktop keeps in the extension's log, and `cy` exits with
-code 3.
+## If memory is unavailable after an upgrade
 
-A server that an earlier version left behind does not hold this lock. If the
-first start after an upgrade fails, stop that old `quipu-server` once.
+Read the Camayoc extension log in Claude Desktop before retrying. Exit code 3
+and `camayoc: local memory unavailable` cover several startup errors. Check
+the detail that follows.
+
+- **Already in use.** The guard for a running session holds an operating
+  system lock on `desktop.lock`. Only one session can own the store. Close
+  the first session so its guard can stop the server and release the lock.
+- **Leftover file.** An unlocked `desktop.lock` does not block startup.
+  Leave it in place. The file alone cannot tell you whether a server is running.
+- **Startup or initialization failed.** If the bundled store exited, check
+  `server.log` in the state folder below. Initialization can also fail after
+  the server starts, for example during query registration. Neither error
+  proves an old server is running.
+
+### Preserve your memory and retry
+
+1. Fully quit Claude Desktop. On macOS use **Quit** (Command-Q). On Windows
+   choose **Quit** from the tray icon near the clock. Wait for the session
+   and its server to exit.
+2. Locate the existing state folder for the account that ran the extension.
+   In Finder use **Go to Folder** with `~/Library/Application Support/Camayoc`.
+   In Windows File Explorer enter `%APPDATA%\Camayoc`. If the folder or
+   `store.db` is missing, stop and get help before starting a new store.
+3. Check for a server left behind by an older version. It may run without
+   holding the guard lock. Inspect the command line with `ps -ww -o pid,user,command -ax`
+   on macOS or the **Command line** column in Task Manager's **Details** tab
+   on Windows. Match your account, the extension's bundled `quipu-server`
+   (Windows `quipu-server.exe`), and the full `--db` path to this folder's
+   `store.db`. A name or loopback address alone is insufficient. If a confirmed
+   orphan remains, stop only that instance gracefully and verify it exited.
+   If ownership is unclear or you cannot confirm a clean shutdown, stop and
+   get help. Do not force quit or copy a live store.
+4. With the store closed, copy the **entire Camayoc folder**, including hidden
+   files, to a new private backup location outside the original. Verify the
+   copy includes `store.db`. Keep any earlier backup separate. Leave the
+   original in place and never share the backup or `.bobbin/config.toml`,
+   which contains a credential.
+5. Start one session with the updated extension against the original folder.
+   Recall a known decision or preference before recording anything. If startup
+   fails again or memory is missing, quit and seek help with the extension
+   version, operating system and redacted error message. Keep both copies
+   intact. Do not overwrite the store or assume an older release can read it.
+
+In Linux x86_64 tests, Quipu 0.14.1 reopened copies upgraded to 0.19.13
+or 0.19.27 and recalled both decisions (including one written after the
+upgrade) and the preference exactly once, with unchanged identifiers and
+text. Desktop setup failed when moving from 0.19.13 to 0.19.27. Going back
+to 0.19.13 on a copy recovered both original records. These tests cover the
+database format only. They do not establish rollback support on macOS or
+Windows.
 
 What the tests cover:
 

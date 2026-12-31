@@ -32,6 +32,16 @@ a chat app's custom connector. It needs only the standard library and
   `urn:stiwi:graph:job-search` is always denied, and a configuration that
   allowlists it won't start. `recall_*` reads only camayoc's own memory planes.
   There is no raw SPARQL tool and no raw Quipu write tool.
+- **Read size.** Each of those three Quipu tools allows 100,000 characters
+  of JSON per representation, including punctuation and notices. This is a
+  connector choice. No per-result character limit was found in the
+  [Claude](https://support.claude.com/en/articles/11176164-use-connectors-to-extend-claude-s-capabilities),
+  [ChatGPT](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt)
+  or [Gemini](https://support.google.com/gemini/answer/17209137) connector guides.
+  Both representations show the same whole rows. A size cut sets `truncated`,
+  `rows_returned`, `rows_received` and a narrowing `hint`. Oversized first-row
+  or metadata strings end in `[shortened]`. If the structure alone cannot fit,
+  `omitted` explains why no rows are shown. Upstream counts remain unchanged.
 - **Annotations:** every tool has a title. `recall_*` and `quipu_*` are
   `readOnlyHint`, and `record_*` are writes with `destructiveHint: false`.
 

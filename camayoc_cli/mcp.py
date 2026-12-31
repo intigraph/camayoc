@@ -85,6 +85,10 @@ def call(name: str, arguments: dict) -> memory.Outcome:
                                   "the server is still running"])
 
 
+def invalid_params(mid, message: str) -> dict:
+    return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": message}}
+
+
 def handle(msg) -> dict | None:
     if not isinstance(msg, dict):
         return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "invalid request"}}
@@ -92,7 +96,10 @@ def handle(msg) -> dict | None:
     if mid is None:
         return None  # notification
     if method == "initialize":
-        version = (msg.get("params") or {}).get("protocolVersion") or PROTOCOL
+        params = msg.get("params", {})
+        if not isinstance(params, dict):
+            return invalid_params(mid, "initialize params must be an object")
+        version = params.get("protocolVersion") or PROTOCOL
         from . import local_store
         local_hint = (f" Local identities: person={memory.instance_base()}person; "
                       f"assistant={memory.instance_base()}assistant. Use these full IRIs in identity fields. "

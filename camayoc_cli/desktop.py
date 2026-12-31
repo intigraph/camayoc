@@ -25,9 +25,10 @@ def handle(message):
             'tools': json.loads(mcp.TOOLS.read_text())['tools']}}
     if isinstance(message, dict) and message.get('method') == 'tools/call':
         params = message.get('params')
-        params = params if isinstance(params, dict) else {}
-        name = params.get('name')
-        if name not in mcp._routes():
+        name = params.get('name') if isinstance(params, dict) else None
+        if isinstance(params, dict) and not isinstance(name, str):
+            return mcp.invalid_params(message['id'], 'tool name must be a string')
+        if name is None or name not in mcp._routes():
             return {'jsonrpc': '2.0', 'id': message.get('id'), 'result': {
                 'content': [{'type': 'text', 'text': 'Unknown memory tool'}], 'isError': True}}
         args = params.get('arguments')
