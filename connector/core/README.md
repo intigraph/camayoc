@@ -53,8 +53,42 @@ a chat app's custom connector. It needs only the standard library and
   `rows_returned`, `rows_received` and a narrowing `hint`. Oversized first-row
   or metadata strings end in `[shortened]`. If the structure alone cannot fit,
   `omitted` explains why no rows are shown. Upstream counts remain unchanged.
-- **Annotations:** every tool has a title. `recall_*` and `quipu_*` are
-  `readOnlyHint`, and `record_*` are writes with `destructiveHint: false`.
+- **Annotations:** every tool has a title. `recall_*`, `quipu_*` and
+  `decision_status` are `readOnlyHint`. Every `record_*` tool can replace a
+  record, so it has `destructiveHint: true`. `declare_decision` never replaces
+  one and has `destructiveHint: false`.
+- **Handoffs:** `record_handoff` is offered only when `CONNECTOR_HANDOFF_AGENTS`
+  lists agent names, and only for those. Any other name is refused before
+  anything is sent to Quipu. Each handoff replaces that agent's last one.
+
+## Records without a signature
+
+`record_directive`, `record_preference` and `record_reference` write declared
+records with no signature: the signed-in operator's app sends the call, and
+nothing proves that the operator wrote or read it. (`noticed` stores a preference
+as inferred, and `probed` stores a reference as observed.) `record_handoff`
+writes an unsigned observed record. Only a decision needs a signature.
+
+**Replacing a declared record takes two calls.** If a current declared record
+answers the same question, the first call writes nothing. The answer names the
+record's exact IRI and its text. Only a call with `supersede` set to exactly that
+IRI replaces it. This also holds for the operator's own records. It makes a
+replacement visible, but a model can send both calls: the app's approval prompt
+is still what stops it. Keep that prompt on.
+
+| Case | Result |
+|---|---|
+| No `supersede`, or one that is not the current record's IRI | Refused, nothing written |
+| The same content again | `unchanged`, nothing written |
+| Two calls at the same moment | One writes. The other is refused and names the new record, or is `unchanged` if the content is the same |
+| More than one current record, one of the older ones declared | Refused. Settle it with `cy` |
+| The store stops answering during the write | Read back. If that doesn't settle it, `UNKNOWN`. Send the same call again |
+
+The check and the write are one conditional `POST /update`, which Quipu runs in
+one transaction. The connector's Quipu credential must therefore allow updates of
+the memory planes, and all planes a write touches must be in one store. The plain
+`cy` command still replaces a record by the same issuer at once, and its check
+and write are separate steps.
 
 ## Directives and decisions
 
