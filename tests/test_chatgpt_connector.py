@@ -123,6 +123,44 @@ class ChatGPTConnector(core.ConnectorCase):
                                   refused["content"][0]["text"])
                     self.assertEqual(before, set(store))
 
+    def test_annotations_after_reinitialization_agree_with_what_the_tools_do(self):
+        store = memory_store()
+        newer = NamedNode(memory.ns() + "supersededBy")
+        client = store_client(store)
+        # Writes use the connector's client; recall makes its own.
+        with patch.object(self.server.connector, "client_factory", lambda: client), \
+                patch.object(quipu, "Client", return_value=client):
+            first = self.discover()
+            with patch.dict(os.environ, {"CAMAYOC_NOW": "2026-01-01T00:00:01Z"}):
+                created = {name: self.call(name, args) for name, (args, _, _) in REPLACEABLE.items()}
+            tools = self.discover()
+            self.assertEqual(first, tools)
+            replacing = {name for name, tool in tools.items() if "supersede" in tool["inputSchema"]["properties"]}
+            self.assertEqual(set(REPLACEABLE), replacing)
+            for name, (args, field, text) in REPLACEABLE.items():
+                recall = name.replace("record_", "recall_")
+                filters = {k: args[k] for k in ("appliesTo", "context", "subject") if k in args}
+                with self.subTest(tool=name):
+                    old = created[name]["structuredContent"]["iri"]
+                    notes = tools[recall]["annotations"]
+                    self.assertEqual((True, False), (notes["readOnlyHint"], notes["destructiveHint"]))
+                    before = set(store)
+                    self.assertIn(args[field], self.call(recall, filters)["content"][0]["text"])
+                    self.assertEqual(before, set(store), "recall changed the store")
+
+                    notes = tools[name]["annotations"]
+                    self.assertEqual((False, True), (notes["readOnlyHint"], notes["destructiveHint"]))
+                    replaced = self.call(name, {**args, field: text, "supersede": old})
+                    self.assertFalse(replaced["isError"], replaced)
+                    new = replaced["structuredContent"]["iri"]
+                    self.assertEqual([NamedNode(new)], [q.object for q in store.quads_for_pattern(
+                        NamedNode(old), newer, None, None)])
+
+                    # The old answer has left recall, which is why the tool is marked destructive.
+                    shown = self.call(recall, filters)["content"][0]["text"]
+                    self.assertIn(text, shown)
+                    self.assertNotIn(args[field], shown)
+
     def test_expiry_reauthorization_and_operator_change_after_initialize(self):
         self.config.subjects.update({"op-1": "Alpha", "op-2": "Beta"})
         tokens = {
