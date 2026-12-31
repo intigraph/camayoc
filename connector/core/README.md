@@ -11,6 +11,15 @@ a chat app's custom connector. It needs only the standard library and
   `application/json` reply out. There is no session id, GET stream or SSE.
   A notification gets 202, a batch gets 400, and an unknown method gets
   JSON-RPC method-not-found.
+- **Request limits** allow 32 concurrent connections. Excess connections close
+  immediately. Headers and body share 15 seconds, including sign-in. While 24
+  clients are reading headers, new clients have 150 ms to finish headers.
+  This leaves room for prompt requests but cannot reserve places by identity
+  before the issuer verifies a token. Running tools have no request deadline.
+  Interrupting a write could leave its outcome unknown. Each request logs one
+  JSON line to stderr with UTC time, status, elapsed milliseconds, recognized
+  method and tool, and mapped identity. Local close codes include 408 for a
+  deadline, 499 for disconnect and 503 for capacity.
 - **Authentication:** RFC 9728 metadata is served at
   `/.well-known/oauth-protected-resource`. A request without a bearer token gets
   401 with `WWW-Authenticate: Bearer resource_metadata="…"`. Tokens are checked
@@ -34,6 +43,16 @@ a chat app's custom connector. It needs only the standard library and
   `urn:stiwi:graph:job-search` is always denied, and a configuration that
   allowlists it won't start. `recall_*` reads only camayoc's own memory planes.
   There is no raw SPARQL tool and no raw Quipu write tool.
+- **Read size.** Each of those three Quipu tools allows 100,000 characters
+  of JSON per representation, including punctuation and notices. This is a
+  connector choice. No per-result character limit was found in the
+  [Claude](https://support.claude.com/en/articles/11176164-use-connectors-to-extend-claude-s-capabilities),
+  [ChatGPT](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt)
+  or [Gemini](https://support.google.com/gemini/answer/17209137) connector guides.
+  Both representations show the same whole rows. A size cut sets `truncated`,
+  `rows_returned`, `rows_received` and a narrowing `hint`. Oversized first-row
+  or metadata strings end in `[shortened]`. If the structure alone cannot fit,
+  `omitted` explains why no rows are shown. Upstream counts remain unchanged.
 - **Annotations:** every tool has a title. `recall_*` and `quipu_*` are
   `readOnlyHint`, and `record_*` are writes with `destructiveHint: false`.
 
@@ -135,8 +154,12 @@ sent again. Version 1 has no renewal.
 ```
 
 The curator's half is `connector/curator/decision_proposals.py`. It checks a
-handoff against the store and answers it. It has no listener, credential or
-publisher: the curator's own service supplies them. Nothing here switches the
+handoff against the store and answers it. The optional private mTLS
+listener in `connector/curator/listener.py` requires a settings file, credentials
+and the curator's own desk and conditional publisher. They must enforce their
+own deadlines and finish within five seconds combined, including both rounds of
+desk reads. After one second waiting for the lock, another request gets
+`unavailable`. A running publication is never interrupted. Nothing here switches the
 handoff on or deploys either side.
 
 ### Declaring an approved decision
@@ -206,8 +229,13 @@ receipt from Quipu's attest routes is the only proof of approval here.
 
 ## Not in this slice
 
-- A curator service that listens for the handoff, its certificates, and switching
-  the handoff on. Until then `record_decision` stays unavailable.
+- Deploying the listener with private certificates, a desk and a conditional
+  publisher, and switching the handoff on. Until then `record_decision` stays unavailable.
+  Bind a specific private address and allow only the connector host through the
+  firewall. Verify refusal from another machine on the network. Use a dedicated
+  authority and renew short-lived client certificates because the listener checks
+  no revocation list. The server key must be a regular, owner-only file owned by
+  the service user or root. Loading it requires `/dev/fd` and a trusted key directory.
 - Renewing a card that was put off or has expired.
 - Withdrawing a card. When a newer proposal replaces an unsigned one, both cards
   stay up until they expire. `decision_status` says which one was replaced.

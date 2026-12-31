@@ -64,11 +64,13 @@ from __future__ import annotations
 import base64
 import copy
 import http.client
+import io
 import ipaddress
 import json
 import os
 import re
 import sys
+import threading
 import time
 import urllib.parse
 from dataclasses import dataclass, field
@@ -411,6 +413,79 @@ def _same_identity(value, operator: str) -> bool:
         return False
 
 
+MAX_READ_CHARS = 100_000
+
+
+def _shorten(value, width):
+    """Mark shortened strings in place in the JSON shape, including nested literals."""
+    if isinstance(value, str) and len(value) > width:
+        return value[:width] + "… [shortened]"
+    if isinstance(value, list):
+        return [_shorten(v, width) for v in value]
+    if isinstance(value, dict):
+        return {k: _shorten(v, width) for k, v in value.items()}
+    return value
+
+
+def _cut_read(data, received):
+    """Fit a prefix of whole rows, counting JSON punctuation and the notice."""
+    def size(value):
+        return len(json.dumps(value, ensure_ascii=False))
+
+    if isinstance(data, list):
+        data = {"rows": data}
+    elif not isinstance(data, dict):
+        data = {"answer": data}
+    key = next((k for k in ("rows", "results", "queries", "facts", "nodes", "context_results")
+                if isinstance(data.get(k), list)), None)
+    rows = data.get(key, [])
+    notice = {"truncated": True, "rows_received": len(rows) if received is None else received,
+              "rows_returned": 0, "hint": "Narrow the question to a more specific topic or graph."}
+    result = {**data, **notice}
+    if key:
+        result[key] = []
+        # The empty brackets are already counted. Only separators and the
+        # extra digits in rows_returned change outside each serialized row.
+        used = size(result)
+        for count, row in enumerate(rows, 1):
+            used += size(row) + (2 if count > 1 else 0)
+            if used + len(str(count)) - 1 > MAX_READ_CHARS:
+                break
+            result[key].append(row)
+            result["rows_returned"] = count
+        if result[key] or (not rows and used <= MAX_READ_CHARS):
+            return result
+        if rows:
+            result[key] = rows[:1]
+            result["rows_returned"] = 1
+
+    # Even the first row or the metadata alone exceeds the budget. Search
+    # string lengths, never slice an encoded escape sequence or JSON object.
+    low, high = 0, MAX_READ_CHARS
+    best = None
+    while low <= high:
+        width = (low + high) // 2
+        candidate = {**_shorten(result, width), "hint": notice["hint"]}
+        if size(candidate) <= MAX_READ_CHARS:
+            best = candidate
+            low = width + 1
+        else:
+            high = width - 1
+    if best is not None:
+        return best
+
+    # Keys or non-text values alone can exceed the budget.
+    fallback = {**notice, "omitted": "Answer structure exceeds the character limit."}
+    if key:
+        fallback[key] = []
+    for field in ("coverage", "scope"):
+        if field in data:
+            fallback[field] = data[field]
+            if size(fallback) > MAX_READ_CHARS:
+                fallback[field] = "[shortened]"
+    return fallback
+
+
 class Connector:
     def __init__(self, config: Config, introspector=None, client_factory=None):
         self.config = config
@@ -582,6 +657,12 @@ class Connector:
     def _json(data) -> memory.Outcome:
         return memory.Outcome(0, [json.dumps(data, ensure_ascii=False)], data if isinstance(data, dict) else None)
 
+    def _read_json(self, data, *, received=None) -> memory.Outcome:
+        out = self._json(data)
+        if len(out.lines[0]) <= MAX_READ_CHARS:
+            return out
+        return self._json(_cut_read(data, received))
+
     def _search(self, arguments: dict) -> memory.Outcome:
         query = arguments.get("query")
         if not isinstance(query, str) or not query.strip():
@@ -591,7 +672,7 @@ class Connector:
             return scope
         limit = arguments.get("limit", 10)
         limit = max(1, min(MAX_SEARCH, limit if isinstance(limit, int) and not isinstance(limit, bool) else 10))
-        return self._json(self.client_factory().search(query, graphs=scope, limit=limit))
+        return self._read_json(self.client_factory().search(query, graphs=scope, limit=limit))
 
     def _ask(self, arguments: dict) -> memory.Outcome:
         name = arguments.get("name")
@@ -604,7 +685,7 @@ class Connector:
         if isinstance(scope, memory.Outcome):
             return scope
         body = {"name": name, "params": params, "graph": scope[0]}
-        return self._json(self.client_factory()._request("/ask", body))
+        return self._read_json(self.client_factory()._request("/ask", body))
 
     def _entity(self, arguments: dict) -> memory.Outcome:
         iri = arguments.get("iri")
@@ -613,10 +694,15 @@ class Connector:
         froms = " ".join(f"FROM <{g}>" for g in self.config.read_graphs)
         sparql = (f"SELECT ?p ?o {froms} WHERE {{ <{iri.strip()}> ?p ?o }} "
                   f"ORDER BY ?p ?o LIMIT {MAX_ENTITY_ROWS + 1}")
-        rows = self.client_factory().query(sparql)
+        # Client.query returns only rows, dropping upstream completeness marks.
+        answer = self.client_factory()._request("/query", {"query": sparql, "verbose": True})
+        rows = answer.get("rows", [])
         data = {"iri": iri.strip(), "graphs": list(self.config.read_graphs),
-                "facts": rows[:MAX_ENTITY_ROWS], "truncated": len(rows) > MAX_ENTITY_ROWS}
-        return self._json(data)
+                "facts": rows[:MAX_ENTITY_ROWS], "truncated": len(rows) > MAX_ENTITY_ROWS or bool(answer.get("truncated"))}
+        for field in ("coverage", "scope"):
+            if field in answer:
+                data[field] = answer[field]
+        return self._read_json(data, received=len(rows))
 
     # -- dispatch -------------------------------------------------------------------
 
@@ -679,14 +765,119 @@ class Connector:
 
 # ---- HTTP -------------------------------------------------------------------------
 
+REQUEST_SECONDS = 15.0
+MAX_REQUESTS = 32
+MAX_SLOW_HEADERS = 24
+HEADER_GRACE_SECONDS = 0.15
+
+
+def _access(start, status, method="other", tool="-", identity="-"):
+    record = {"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+              "status": status, "ms": round((time.monotonic() - start) * 1000),
+              "method": method, "tool": tool, "identity": identity}
+    sys.stderr.write(json.dumps(record) + "\n")
+
+
+class _Server(ThreadingHTTPServer):
+    def __init__(self, address, handler):
+        self.slots = threading.BoundedSemaphore(MAX_REQUESTS)
+        super().__init__(address, handler)
+
+    def process_request(self, request, client_address):
+        if not self.slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            _access(time.monotonic(), 503)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
+
+
+class _Expired(Exception):
+    pass
+
+
+class _Input(io.RawIOBase):
+    """Recompute the remaining budget beneath every buffered readline/read."""
+
+    def __init__(self, connection, deadline):
+        self.connection = connection
+        self.deadline = deadline
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise _Expired
+        self.connection.settimeout(remaining)
+        try:
+            return self.connection.recv_into(buffer)
+        except TimeoutError:
+            # BaseHTTPRequestHandler swallows TimeoutError.
+            raise _Expired from None
+        finally:
+            self.connection.settimeout(None)
+
+
 def make_handler(connector: Connector):
     config = connector.config
     resource_path = urllib.parse.urlsplit(config.resource).path or "/"
     metadata_paths = {METADATA_PATH, METADATA_PATH + resource_path.rstrip("/")}
 
+    known_tools = {tool["name"] for tool in tool_list()}
+    seconds = REQUEST_SECONDS
+    slow_headers = threading.BoundedSemaphore(MAX_SLOW_HEADERS)
+
     class Handler(BaseHTTPRequestHandler):
         server_version = "camayoc-connector"
         sys_version = ""
+
+        status = 499
+        method = "other"
+        tool = identity = "-"
+
+        def handle(self):
+            start = time.monotonic()
+            self.deadline = start + seconds
+            self.slow = slow_headers.acquire(blocking=False)
+            try:
+                # Keep some workers available to clients that send headers promptly.
+                end = self.deadline if self.slow else min(self.deadline, start + HEADER_GRACE_SECONDS)
+                self.rfile.close()
+                self.rfile = io.BufferedReader(_Input(self.connection, end))
+                super().handle()
+            except _Expired:
+                self.status = 408
+            except ConnectionError:
+                self.status = 499
+            except Exception:
+                # The default server traceback can include untrusted values.
+                self.status = 500
+            finally:
+                if self.slow:
+                    slow_headers.release()
+                _access(start, self.status, self.method, self.tool, self.identity)
+
+        def parse_request(self):
+            parsed = super().parse_request()
+            if self.slow:
+                slow_headers.release()
+                self.slow = False
+            self.rfile.raw.deadline = self.deadline
+            return parsed
+
+        def log_request(self, code="-", size="-"):
+            self.status = code
 
         def log_message(self, *args):  # tokens appear in no log line
             pass
@@ -746,19 +937,33 @@ def make_handler(connector: Connector):
             except Forbidden as exc:
                 return self._challenge(403, "insufficient_scope", str(exc))
             try:
+                self.identity = principal.identity
                 length = int(self.headers.get("Content-Length", ""))
             except ValueError:
                 return self._json(411, {"error": "Content-Length required"})
             if length < 0 or length > MAX_BODY:
                 return self._json(413, {"error": "request too large"})
+            body = self.rfile.read(length)
+            if time.monotonic() >= self.deadline:
+                raise _Expired
+            if len(body) != length:
+                return self._json(400, {"error": "incomplete request"})
             try:
-                msg = json.loads(self.rfile.read(length) or b"null")
+                msg = json.loads(body or b"null")
             except ValueError:
                 return self._json(400, {"jsonrpc": "2.0", "id": None,
                                         "error": {"code": -32700, "message": "parse error"}})
             if isinstance(msg, list):
                 return self._json(400, {"jsonrpc": "2.0", "id": None,
                                         "error": {"code": -32600, "message": "batches are not supported"}})
+            if isinstance(msg, dict):
+                method = msg.get("method")
+                if method in ("initialize", "ping", "tools/list", "tools/call", "notifications/initialized"):
+                    self.method = method
+                if method == "tools/call":
+                    params = msg.get("params")
+                    name = params.get("name") if isinstance(params, dict) else None
+                    self.tool = name if isinstance(name, str) and name in known_tools else "other"
             reply = connector.handle(msg, principal)
             if reply is None:
                 return self._send(202, None)
@@ -770,7 +975,7 @@ def make_handler(connector: Connector):
 def build(config: Config | None = None, **kwargs) -> ThreadingHTTPServer:
     config = config or Config.from_env()
     connector = Connector(config, **kwargs)
-    server = ThreadingHTTPServer((config.host, config.port), make_handler(connector))
+    server = _Server((config.host, config.port), make_handler(connector))
     server.connector = connector
     return server
 
