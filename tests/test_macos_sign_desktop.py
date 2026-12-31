@@ -203,32 +203,54 @@ class Workflows(unittest.TestCase):
         self.assertLess(append, script.rindex('sha256sum -c SHA256SUMS'))
         self.assertLess(script.rindex('sha256sum -c SHA256SUMS'), script.index('gh release create'))
 
-    def test_release_checksum_merge_offline(self):
+    BUNDLES = {'desktop-arm64.sha256': 'a-macos-arm64.mcpb',
+               'desktop-x64.sha256': 'a-macos-x64.mcpb',
+               'desktop-windows-x64.sha256': 'a-windows-x64.mcpb'}
+
+    def release_files(self, root):
+        """Write a synthetic source archive, three bundles and their receipts."""
+        def digest(name):
+            return subprocess.run(['sha256sum', name], cwd=root, check=True,
+                                  capture_output=True, text=True).stdout
+        for receipt, name in self.BUNDLES.items():
+            (root / name).write_bytes(name.encode())
+            line = digest(name)
+            (root / receipt).write_text(line.replace('\n', '\r\n') if 'windows' in receipt else line)
+        (root / 'src.tar.gz').write_bytes(b'src')
+        (root / 'SHA256SUMS').write_text(digest('src.tar.gz'))
+
+    def merge_checksums(self, root):
+        """Run only the publish job's local merge, check and count lines."""
         script = yaml.safe_load((ROOT / '.github/workflows/release.yml').read_text())['jobs']['publish']['steps'][-1]['run']
         lines = script.splitlines()
         start = next(i for i, line in enumerate(lines) if 'tr -d' in line)
         merge = 'set -euo pipefail\n' + '\n'.join(lines[start:start + 3])
+        return subprocess.run(['bash', '-c', merge], cwd=root, capture_output=True, text=True,
+                              env=dict(os.environ, LC_ALL='C'))
+
+    def test_release_checksum_merge_offline(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            entries = []
-            for name, receipt in (('a-macos-arm64.mcpb', 'desktop-arm64.sha256'),
-                                  ('a-macos-x64.mcpb', 'desktop-x64.sha256'),
-                                  ('a-windows-x64.mcpb', 'desktop-windows-x64.sha256')):
-                (root / name).write_bytes(name.encode())
-                digest = subprocess.run(['sha256sum', name], cwd=root, capture_output=True, text=True).stdout
-                entries.append((receipt, digest))
-                (root / receipt).write_text(digest.replace('\n', '\r\n') if 'windows' in receipt else digest)
-            (root / 'src.tar.gz').write_bytes(b'src')
-            (root / 'SHA256SUMS').write_text(
-                subprocess.run(['sha256sum', 'src.tar.gz'], cwd=root, capture_output=True, text=True).stdout)
-            self.assertEqual(subprocess.run(['bash', '-c', merge], cwd=root).returncode, 0)
+            self.release_files(root)
+            self.assertEqual(self.merge_checksums(root).returncode, 0)
             sums = (root / 'SHA256SUMS').read_text()
             self.assertNotIn('\r', sums)
             self.assertEqual(len(sums.splitlines()), 4)
             (root / 'a-macos-x64.mcpb').write_bytes(b'tampered')
             (root / 'SHA256SUMS').write_text('')
-            self.assertNotEqual(subprocess.run(['bash', '-c', merge], cwd=root,
-                                               capture_output=True).returncode, 0)
+            self.assertNotEqual(self.merge_checksums(root).returncode, 0)
+
+    def test_release_checksum_merge_refuses_a_missing_platform_receipt(self):
+        for missing in self.BUNDLES:
+            with self.subTest(missing=missing), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                self.release_files(root)
+                source_sums = (root / 'SHA256SUMS').read_text()
+                self.assertEqual(self.merge_checksums(root).returncode, 0)
+                # Same intact bundles, one receipt fewer: only coverage is partial.
+                (root / 'SHA256SUMS').write_text(source_sums)
+                (root / missing).unlink()
+                self.assertNotEqual(self.merge_checksums(root).returncode, 0)
 
     def test_pull_request_skips_every_secret_even_with_full_credentials(self):
         workflow = yaml.safe_load((ROOT / '.github/workflows/desktop-bundle.yml').read_text())
