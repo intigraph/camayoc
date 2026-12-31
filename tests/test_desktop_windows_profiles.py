@@ -114,6 +114,27 @@ class SimulatedWindowsProfiles(unittest.TestCase):
         config = tomllib.loads((appdata / 'Camayoc/.bobbin/config.toml').read_text())
         return config['quipu']['server']['auth_token']
 
+    def existing(self, appdata):
+        """Give the profile one finished session and saved data. Returns what a reopen must keep."""
+        self.serves(appdata)
+        with open(appdata / 'Camayoc/store.db', 'a') as store:
+            store.write(json.dumps({'sentinel': appdata.parts[-3]}) + '\n')
+        return self.kept(appdata)
+
+    def kept(self, appdata):
+        """The saved bytes, and which directory and file on disk hold them."""
+        state = appdata / 'Camayoc'
+        store = state / 'store.db'
+        return store.read_bytes(), [(p.stat().st_dev, p.stat().st_ino) for p in (state, store)]
+
+    def assert_kept(self, before, appdata, starts):
+        """Same directory, same file, same earlier bytes, and only `starts` new launch lines after them."""
+        (old, identity), (new, now) = before, self.kept(appdata)
+        self.assertEqual(identity, now, 'the profile was replaced')
+        self.assertEqual(old, new[:len(old)], 'the saved data changed')
+        added = [json.loads(line) for line in new[len(old):].splitlines()]
+        self.assertEqual([str(appdata / 'Camayoc')] * starts, [row['cwd'] for row in added])
+
     def tree(self):
         return sorted(self.root.rglob('*'))
 
@@ -219,6 +240,26 @@ class SimulatedWindowsProfiles(unittest.TestCase):
                 self.serves(profile)
                 self.assertEqual(count + 1, len(self.launches(profile)))
                 self.assert_released(profile)
+
+    def test_a_refused_setup_on_reopen_keeps_the_existing_profile(self):
+        before = self.existing(self.first)
+        files = self.tree()
+
+        code, replies, err = self.launch(self.first, setup=quipu.QuipuError('setup refused'))
+        self.assertEqual((3, []), (code, replies))
+        self.assertIn('setup refused', err)
+        # The refused setup was for the same owner, agent and directory as a good one.
+        self.setup.assert_called_once_with('owner', 'claude-desktop', project=self.first / 'Camayoc',
+                                           allow_inline=True)
+        self.assert_kept(before, self.first, starts=1)
+        self.assertEqual(files, self.tree(), 'the failed reopen added, moved or removed a file')
+        self.assertFalse(alive(self.launches(self.first)[-1]['pid']), 'the server outlived the failed reopen')
+        self.assert_released(self.first)
+
+        self.serves(self.first)
+        self.assert_kept(before, self.first, starts=2)
+        self.assertEqual(files, self.tree())
+        self.assert_released(self.first)
 
 
 if __name__ == '__main__':
