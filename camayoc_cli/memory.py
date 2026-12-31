@@ -179,6 +179,7 @@ def iri_ref(iri: str) -> str:
 
 
 def _sparql_text(text: str) -> str:
+    """Escaped for a single-quoted SPARQL string, and safe in no other place."""
     return text.replace("\\", "\\\\").replace("'", "\\'")
 
 
@@ -1084,8 +1085,10 @@ def add_topic(name: str, aliases: list[str], client: quipu.Client | None = None,
 
 # ---- recall ---------------------------------------------------------------------
 
-#: Line breaks, other control characters and the marks that reorder displayed text.
-_INVISIBLE = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]")
+#: Line breaks, other control characters, the marks that set or reorder text direction, and
+#: characters without a width: these could hide in a line or change how it reads.
+_INVISIBLE = re.compile("[\x00-\x1f\x7f-\x9f\xad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff"
+                        "\U000e0000-\U000e007f]")
 
 
 def _one_line(text: str) -> str:
@@ -1103,18 +1106,20 @@ def recall_line(entity_name: str, r: dict) -> str:
 
 
 def render(template: str, params: list[dict], values: dict) -> str:
-    """Client-side render with quipu's own escaping, for stores without the stored query."""
-    sparql = template
+    """Client-side render with quipu's own escaping, for stores without the stored query.
+
+    All values go in at once, so no value is searched for the placeholder of another.
+    """
+    rendered = {}
     for p in params:
         raw = str(values[p["name"]])
         if p["type"] == "iri":
             if not raw or re.search(r'[\s<>"{}|\\^`]', raw):
                 raise ValueError(f"param '{p['name']}': invalid IRI")
-            rendered = raw
+            rendered[p["name"]] = raw
         else:
-            rendered = raw.replace("\\", "\\\\").replace("'", "\\'")
-        sparql = sparql.replace("{" + p["name"] + "}", rendered)
-    return sparql
+            rendered[p["name"]] = _sparql_text(raw)
+    return re.sub(r"\{(\w+)\}", lambda m: rendered.get(m[1], m[0]), template)
 
 
 def recall(entity_name: str, filters: dict, *, history: str | None = None,
@@ -1221,7 +1226,8 @@ def _recall(entity_name: str, filters: dict, *, history: str | None = None,
         lines.append(recall_line(entity_name, r))
     if not rows:
         lines.append(f"no current {entity_name} records match")
-    warning = f"Recall truncated: at least {count} matches; showing {len(rows)}. Narrow the query or give --limit."
+    warning = (f"Recall truncated: at least {count} matches; showing {len(rows)}. Narrow the query or give --limit."
+               if overflow else "")
     return Outcome(1 if overflow and limit is None else 0, lines,
                    {"query": query["name"], "rows": rows, "overflow": overflow, "warning": warning})
 

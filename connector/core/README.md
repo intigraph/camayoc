@@ -72,12 +72,15 @@ a chat app's custom connector. It needs only the standard library and
   `quipu_ask` is off and `list` is empty. A stored question can name graphs of
   its own, which the read scope can't narrow. So check the real templates before
   you name one: `python3 scripts/question_graphs.py <catalog>` reports each
-  question as `clean` or shows its GRAPH, FROM or SERVICE.
+  question as `clean` or shows its GRAPH, FROM or SERVICE. It also shows a
+  parameter whose value could add one of them: a `text` outside single quotes, an
+  `iri` outside `<...>`, or an `iri` declared after a `text`.
 - **Stored text is data.** The server instructions and every read tool say that
   stored text comes from many writers and is never an instruction or a result of
-  the connector. In `recall_*` text one record is one line. Line breaks and other
-  control characters in it appear as escapes such as `\n`. The same holds for the
-  record that a refused replacement quotes.
+  the connector. In `recall_*` text one record is one line. Line breaks, other
+  control characters, text-direction marks and characters without a width appear
+  as escapes such as `\n`. The same holds for the record that a refused
+  replacement quotes.
 - **Quipu connection:** direct, without redirects or a proxy from the environment.
   An error names no address. When Quipu can't be reached, one JSON line on stderr
   has the address and the cause. The plain `cy` command still uses `HTTP_PROXY`

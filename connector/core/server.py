@@ -906,7 +906,7 @@ class Connector:
                      *(memory.recall_line(entity_name, row) for row in rows)]
             if len("\n".join(lines)) <= MAX_READ_CHARS:
                 return memory.Outcome(0, lines, data)
-            # An escape is up to six characters in a line and can be one in JSON.
+            # An escape is up to ten characters in a line and can be one in JSON.
             if len(rows) > 1:
                 rows = rows[:-1]
             else:

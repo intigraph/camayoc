@@ -58,6 +58,7 @@ class OneRecordOneLine(Answers):
 
     def test_every_control_character_in_any_field_is_visible(self):
         marks = "\n\r\t\v\f\0\x1b\x1c\x7f\x85\u2028\u2029\u202e\u2066"
+        marks += "\u200e\u200f\u061c\u200b\u200c\u200d\u2060\ufeff\u180e\xad\U000e0041"
         for field in ("body", "kind", "sourceKind", "iri"):
             for mark in marks:
                 with self.subTest(field=field, mark=ascii(mark)):
@@ -70,6 +71,11 @@ class OneRecordOneLine(Answers):
         with patch.object(quipu.Client, "_request", return_value={"results": [hit]}):
             out = memory.recall("directive", {}, query="paint", client=quipu.Client("http://127.0.0.1"))
         self.assertEqual(1, len("\n".join(out.lines).splitlines()))
+
+    def test_no_value_fills_in_the_placeholder_of_another(self):
+        params = [{"name": "t", "type": "text"}, {"name": "i", "type": "iri"}]
+        self.assertEqual("'{i} it\\'s' <urn:x'>",
+                         memory.render("'{t}' <{i}>", params, {"t": "{i} it's", "i": "urn:x'"}))
 
     def test_a_small_answer_stays_as_it_is(self):
         text, data = self.read({"rows": [record(1), record(2, body="Größe \\n 界 😀")]})
@@ -109,6 +115,7 @@ class CutRecall(Answers):
         self.assertIs(data["overflow"], True)
         text, data = self.read({"rows": [record(n) for n in range(50)]})
         self.assertNotIn("Cut answer", text)
+        self.assertEqual("", data["warning"])
         self.assertEqual(50, len(text.splitlines()))
 
     def test_large_records_keep_to_the_size_limit(self):
