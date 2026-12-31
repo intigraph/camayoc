@@ -66,6 +66,8 @@ from __future__ import annotations
 
 import base64
 import copy
+import functools
+import hashlib
 import http.client
 import io
 import ipaddress
@@ -97,6 +99,8 @@ MAX_SEARCH = 25
 MAX_ENTITY_ROWS = 200
 INTROSPECTION_TIMEOUT_S = 10.0
 CLOCK_SKEW_S = 60
+MAX_UNCONFIRMED = 8  # requests that wait for the issuer with a token it has not confirmed before
+MAX_CONFIRMED = 64
 CONNECTOR_AGENT = "camayoc-connector"
 _GRAPH_IRI = re.compile(r'^(?:[a-z][a-z0-9+.-]*://|urn:)[^\s<>"{}|\\^`\x00-\x1f\x7f]+$', re.I)
 
@@ -245,11 +249,22 @@ class IssuerUnavailable(Exception):
     """The issuer could not provide a usable introspection result."""
 
 
+class _IssuerReply(http.client.HTTPResponse):
+    """A reply whose reads share one deadline."""
+
+    def __init__(self, sock, *args, deadline, **kwargs):
+        super().__init__(sock, *args, **kwargs)
+        self.fp = io.BufferedReader(_Input(sock, deadline, self.fp))
+
+
 class Introspector:
     """RFC 7662 token introspection, held to this resource's issuer and audience."""
 
     def __init__(self, config: Config, clock=time.time):
         self.config, self.clock = config, clock
+        self.unconfirmed = threading.BoundedSemaphore(MAX_UNCONFIRMED)
+        self.confirmed: dict[bytes, None] = {}  # hashes of tokens, the oldest first
+        self.lock = threading.Lock()
         try:
             url = urllib.parse.urlsplit(config.introspection_url)
             if not url.hostname or url.username is not None or url.fragment or url.port == 0:
@@ -265,7 +280,8 @@ class Introspector:
         self.host, self.port = url.hostname, url.port
         self.target = urllib.parse.urlunsplit(("", "", url.path or "/", url.query, ""))
 
-    def _introspect(self, token: str) -> dict:
+    def _introspect(self, token: str, deadline: float) -> dict:
+        deadline = min(deadline, time.monotonic() + INTROSPECTION_TIMEOUT_S)
         body = urllib.parse.urlencode({"token": token, "token_type_hint": "access_token"}).encode()
         headers = {"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"}
         if self.config.introspection_client_id:
@@ -274,8 +290,11 @@ class Introspector:
         # A direct connection neither follows redirects nor consults proxy settings.
         limit = 64 * 1024
         try:
-            conn = self.connection(self.host, self.port, timeout=INTROSPECTION_TIMEOUT_S)
+            conn = self.connection(self.host, self.port, timeout=deadline - time.monotonic())
+            conn.response_class = functools.partial(_IssuerReply, deadline=deadline)
             try:
+                conn.connect()
+                conn.sock.settimeout(deadline - time.monotonic())
                 conn.request("POST", self.target, body, headers)
                 with conn.getresponse() as resp:
                     if resp.status != 200 or (resp.length is not None and not 0 <= resp.length <= limit):
@@ -291,14 +310,40 @@ class Introspector:
                 raise IssuerUnavailable
 
             data = json.loads(raw, parse_constant=reject_constant)
-        except (http.client.HTTPException, OSError, ValueError, RecursionError):
+        except (http.client.HTTPException, OSError, ValueError, RecursionError, _Expired):
             raise IssuerUnavailable from None
         if not isinstance(data, dict) or not isinstance(data.get("active"), bool):
             raise IssuerUnavailable
         return data
 
-    def principal(self, token: str) -> Principal:
-        claims = self._introspect(token)
+    def principal(self, token: str, deadline: float = math.inf) -> Principal:
+        """The operator this token stands for. The issuer is asked every time.
+
+        Only a few requests may wait for it with a token that it has not confirmed before.
+        So made-up tokens leave places for the operator. No answer is kept, only which token it was.
+        """
+        key = hashlib.sha256(token.encode()).digest()
+        with self.lock:
+            known = key in self.confirmed
+        if not known and not self.unconfirmed.acquire(blocking=False):
+            raise IssuerUnavailable("Too many sign-ins are waiting. Please retry.")
+        try:
+            principal = self._check(token, deadline)
+        except (Unauthorized, Forbidden):
+            with self.lock:
+                self.confirmed.pop(key, None)
+            raise
+        finally:
+            if not known:
+                self.unconfirmed.release()
+        with self.lock:
+            self.confirmed[key] = None
+            if len(self.confirmed) > MAX_CONFIRMED:
+                del self.confirmed[next(iter(self.confirmed))]
+        return principal
+
+    def _check(self, token: str, deadline: float) -> Principal:
+        claims = self._introspect(token, deadline)
         if claims.get("active") is not True:
             raise Unauthorized("the token is not active")
         if claims.get("iss") != self.config.issuer:
@@ -795,9 +840,20 @@ class Connector:
 # ---- HTTP -------------------------------------------------------------------------
 
 REQUEST_SECONDS = 15.0
+SEND_SECONDS = 15.0
 MAX_REQUESTS = 32
-MAX_SLOW_HEADERS = 24
+MAX_SLOW_HEADERS = 16  # with MAX_UNCONFIRMED, this leaves places for signed-in requests
 HEADER_GRACE_SECONDS = 0.15
+MAX_NESTING = 64
+
+
+def _too_deep(value) -> bool:
+    """Whether JSON is nested so deeply that working with it could exhaust the stack."""
+    row = [value]
+    for _ in range(MAX_NESTING):
+        row = [item for part in row if isinstance(part, (dict, list))
+               for item in (part.values() if isinstance(part, dict) else part)]
+    return bool(row)
 
 
 def _access(start, status, method="other", tool="-", identity="-"):
@@ -837,9 +893,15 @@ class _Expired(Exception):
 class _Input(io.RawIOBase):
     """Recompute the remaining budget beneath every buffered readline/read."""
 
-    def __init__(self, connection, deadline):
+    def __init__(self, connection, deadline, file=None):
         self.connection = connection
         self.deadline = deadline
+        self.file = file  # keeps the connection open until this is closed
+
+    def close(self):
+        if self.file:
+            self.file.close()
+        super().close()
 
     def readable(self):
         return True
@@ -858,13 +920,37 @@ class _Input(io.RawIOBase):
             self.connection.settimeout(None)
 
 
+class _Output(io.BufferedIOBase):
+    """Send an answer within one budget, which starts with the first byte."""
+
+    def __init__(self, connection, seconds):
+        self.connection = connection
+        self.seconds = seconds
+        self.deadline = None
+
+    def writable(self):
+        return True
+
+    def write(self, data):
+        self.deadline = self.deadline or time.monotonic() + self.seconds
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise _Expired
+        self.connection.settimeout(remaining)
+        try:
+            self.connection.sendall(data)
+        except TimeoutError:
+            raise _Expired from None
+        return len(data)
+
+
 def make_handler(connector: Connector):
     config = connector.config
     resource_path = urllib.parse.urlsplit(config.resource).path or "/"
     metadata_paths = {METADATA_PATH, METADATA_PATH + resource_path.rstrip("/")}
 
     known_tools = {tool["name"] for tool in tool_list()}
-    seconds = REQUEST_SECONDS
+    seconds, send_seconds = REQUEST_SECONDS, SEND_SECONDS
     slow_headers = threading.BoundedSemaphore(MAX_SLOW_HEADERS)
 
     class Handler(BaseHTTPRequestHandler):
@@ -884,6 +970,7 @@ def make_handler(connector: Connector):
                 end = self.deadline if self.slow else min(self.deadline, start + HEADER_GRACE_SECONDS)
                 self.rfile.close()
                 self.rfile = io.BufferedReader(_Input(self.connection, end))
+                self.wfile = _Output(self.connection, send_seconds)
                 super().handle()
             except _Expired:
                 self.status = 408
@@ -958,9 +1045,9 @@ def make_handler(connector: Connector):
             if scheme.lower() != "bearer" or not token.strip():
                 return self._challenge(401, None, "sign-in required")
             try:
-                principal = connector.introspector.principal(token.strip())
-            except IssuerUnavailable:
-                return self._json(503, {"error": "Issuer unavailable. Please retry."}, {"Retry-After": "5"})
+                principal = connector.introspector.principal(token.strip(), self.deadline)
+            except IssuerUnavailable as exc:
+                return self._json(503, {"error": str(exc) or "Issuer unavailable. Please retry."}, {"Retry-After": "5"})
             except Unauthorized as exc:
                 return self._challenge(401, "invalid_token", str(exc))
             except Forbidden as exc:
@@ -979,7 +1066,9 @@ def make_handler(connector: Connector):
                 return self._json(400, {"error": "incomplete request"})
             try:
                 msg = json.loads(body or b"null")
-            except ValueError:
+                if _too_deep(msg):
+                    raise ValueError
+            except (ValueError, RecursionError):
                 return self._json(400, {"jsonrpc": "2.0", "id": None,
                                         "error": {"code": -32700, "message": "parse error"}})
             if isinstance(msg, list):
