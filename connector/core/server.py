@@ -266,7 +266,11 @@ class Introspector:
                         raise IssuerUnavailable
             finally:
                 conn.close()
-            data = json.loads(raw)
+            # Python accepts NaN and infinities by default, even as an expiry.
+            def reject_constant(value):
+                raise IssuerUnavailable
+
+            data = json.loads(raw, parse_constant=reject_constant)
         except (http.client.HTTPException, OSError, ValueError, RecursionError):
             raise IssuerUnavailable from None
         if not isinstance(data, dict) or not isinstance(data.get("active"), bool):

@@ -3,8 +3,10 @@ import base64
 import contextlib
 import io
 import json
+import os
 import secrets
 import time
+import urllib.request
 from dataclasses import replace
 from unittest.mock import patch
 
@@ -84,13 +86,24 @@ class Introspection(core.ConnectorCase):
         finally:
             self.assertEqual([], hits)
 
+    def test_ignores_environment_proxy(self):
+        proxy = core._serve(core.Issuer)
+        self.addCleanup(proxy.server_close)
+        self.addCleanup(proxy.shutdown)
+        env = {"http_proxy": f"http://127.0.0.1:{proxy.server_port}"}
+        with patch.dict(os.environ, env, clear=True), patch.object(urllib.request, "_opener", None):
+            with patch.object(proxy, "finish_request", wraps=proxy.finish_request) as received:
+                self.server.connector.introspector.principal("good")
+                received.assert_not_called()
+
     def test_endpoint_errors(self):
         for status in (401, 403, 500):
             with self.subTest(status=status):
                 self.check_failure(status, f"{TOKEN} {SECRET}".encode())
 
     def test_unusable_answer(self):
-        for body in (b"not JSON", b"[]", b"{}", b'{"active":"true"}'):
+        for body in (b"not JSON", b"[]", b"{}", b'{"active":"true"}',
+                     ACTIVE.replace(b"4102444800", b"NaN")):
             with self.subTest(body=body):
                 self.check_failure(body=body)
 
