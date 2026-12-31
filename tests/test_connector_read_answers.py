@@ -125,6 +125,12 @@ class CutRecall(Answers):
         self.assert_cut(text, data, 1, "1")
         self.assertIn("[shortened]", text)
 
+    def test_escapes_in_every_field_of_one_record_still_fit(self):
+        wide = "\u2028" * 24_000
+        text, data = self.read({"rows": [record(0, wide, iri="urn:" + wide, kind=wide, sourceKind=wide)]})
+        self.assertEqual(2, len(text.splitlines()))
+        self.assertEqual(1, data["rows_returned"])
+
 
 class LoweredLimit(Answers):
     def test_a_changed_limit_is_said(self):

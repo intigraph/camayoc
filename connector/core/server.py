@@ -796,6 +796,7 @@ class Connector:
                 "rows_received": received, "rows_returned": count}
         if len(json.dumps(data, ensure_ascii=False)) > MAX_READ_CHARS:
             data = _cut_read(data, received)
+        width = MAX_READ_CHARS
         while True:
             rows = data["rows"]
             lines = [f"{RECALL_CUT} Shown: {len(rows)} of {'at least ' if overflow else ''}{received}.",
@@ -803,7 +804,11 @@ class Connector:
             if len("\n".join(lines)) <= MAX_READ_CHARS:
                 return memory.Outcome(0, lines, data)
             # An escape is up to six characters in a line and can be one in JSON.
-            rows = rows[:-1] if len(rows) > 1 else _shorten(rows, MAX_READ_CHARS // 8)
+            if len(rows) > 1:
+                rows = rows[:-1]
+            else:
+                width //= 2
+                rows = _shorten(rows, width)
             data = {**data, "rows": rows, "rows_returned": len(rows)}
 
     # -- dispatch -------------------------------------------------------------------
