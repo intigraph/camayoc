@@ -49,6 +49,8 @@ host, port = option['--bind'].split(':')
 http.server.HTTPServer((host, int(port)), Health).serve_forever()
 '''
 
+REQUEST = json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'}) + '\n'
+
 
 @unittest.skipIf(os.name == 'nt', 'a simulation for POSIX hosts; Windows needs its own acceptance run')
 class SimulatedWindowsProfiles(unittest.TestCase):
@@ -77,12 +79,14 @@ class SimulatedWindowsProfiles(unittest.TestCase):
     def mode(self, value):
         (self.bundle / 'mode').write_text(value)
 
-    def launch(self, appdata, setup=None, **patches):
-        """Run `desktop.main` for one session. Returns its exit code, replies and error text."""
+    def launch(self, appdata, setup=None, requests=None, **patches):
+        """Run `desktop.main` for one session. Returns its exit code, replies and error text.
+
+        `requests` yields the session's input lines. The session stays open while it runs.
+        """
         out, err = io.StringIO(), io.StringIO()
-        request = json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'}) + '\n'
         windows = types.SimpleNamespace(platform='win32', executable=str(self.bundle / 'cy.exe'),
-                                        stdin=io.StringIO(request), stderr=err)
+                                        stdin=requests or [REQUEST], stderr=err)
         env = {'PATH': os.environ['PATH'], 'HOME': str(self.home), 'QUIPU_SERVER': 'http://remote.invalid'}
         if appdata is not None:
             env['APPDATA'] = str(appdata)
@@ -114,12 +118,34 @@ class SimulatedWindowsProfiles(unittest.TestCase):
         config = tomllib.loads((appdata / 'Camayoc/.bobbin/config.toml').read_text())
         return config['quipu']['server']['auth_token']
 
+    def existing(self, appdata):
+        """Give the profile one finished session and saved data. Returns what a reopen must keep."""
+        self.serves(appdata)
+        with open(appdata / 'Camayoc/store.db', 'a') as store:
+            store.write(json.dumps({'sentinel': appdata.parts[-3]}) + '\n')
+        return self.kept(appdata)
+
+    def kept(self, appdata):
+        """The saved bytes, and which directory and file on disk hold them."""
+        state = appdata / 'Camayoc'
+        store = state / 'store.db'
+        return store.read_bytes(), [(p.stat().st_dev, p.stat().st_ino) for p in (state, store)]
+
+    def assert_kept(self, before, appdata, starts):
+        """Same directory, same file, same earlier bytes, and only `starts` new launch lines after them."""
+        (old, identity), (new, now) = before, self.kept(appdata)
+        self.assertEqual(identity, now, 'the profile was replaced')
+        self.assertEqual(old, new[:len(old)], 'the saved data changed')
+        added = [json.loads(line) for line in new[len(old):].splitlines()]
+        self.assertEqual([str(appdata / 'Camayoc')] * starts, [row['cwd'] for row in added])
+
     def tree(self):
         return sorted(self.root.rglob('*'))
 
-    def assert_released(self, appdata):
+    def assert_released(self, appdata, guard=None):
         """The guard process has ended and its lock is free NOW, without waiting."""
-        self.assertIsNotNone(self.guards[-1].poll(), 'the guard outlived the failed start')
+        self.assertIsNotNone((guard or self.guards[-1]).poll(), 'the guard outlived its session')
+        self.assertFalse((appdata / 'Camayoc' / store_guard.DESKTOP_LOCK).exists(), 'a lock file was left')
         with store_guard.owned(appdata / 'Camayoc' / store_guard.DESKTOP_LOCK, wait=0):
             pass
 
@@ -219,6 +245,78 @@ class SimulatedWindowsProfiles(unittest.TestCase):
                 self.serves(profile)
                 self.assertEqual(count + 1, len(self.launches(profile)))
                 self.assert_released(profile)
+
+    def test_a_refused_setup_on_reopen_keeps_the_existing_profile(self):
+        before = self.existing(self.first)
+        files = self.tree()
+
+        code, replies, err = self.launch(self.first, setup=quipu.QuipuError('setup refused'))
+        self.assertEqual((3, []), (code, replies))
+        self.assertIn('setup refused', err)
+        # The refused setup was for the same owner, agent and directory as a good one.
+        self.setup.assert_called_once_with('owner', 'claude-desktop', project=self.first / 'Camayoc',
+                                           allow_inline=True)
+        self.assert_kept(before, self.first, starts=1)
+        self.assertEqual(files, self.tree(), 'the failed reopen added, moved or removed a file')
+        self.assertFalse(alive(self.launches(self.first)[-1]['pid']), 'the server outlived the failed reopen')
+        self.assert_released(self.first)
+
+        self.serves(self.first)
+        self.assert_kept(before, self.first, starts=2)
+        self.assertEqual(files, self.tree())
+        self.assert_released(self.first)
+
+    def test_another_active_profile_survives_a_failed_reopen_and_its_recovery(self):
+        first, second = self.existing(self.first), self.existing(self.second)
+        lock = self.second / 'Camayoc' / store_guard.DESKTOP_LOCK
+        held = []
+
+        def assert_active():
+            """The second session still owns its store, and its own server answers."""
+            guard, bearer, inode = held
+            self.assertIsNone(guard.poll(), 'the second guard ended')
+            self.assertTrue(alive(guard.pid), 'the second server ended')
+            self.assertEqual({}, quipu.Client().health(timeout=5))
+            self.assertTrue(lock.exists(), 'the second lock file is gone')
+            self.assertEqual(inode, lock.stat().st_ino, 'the second lock file was replaced')
+            with self.assertRaises(store_guard.Busy), store_guard.owned(lock, wait=0):
+                pass
+            self.assertEqual(bearer, self.bearer(self.second))
+            self.assert_kept(second, self.second, starts=1)
+
+        def requests():
+            # Runs inside the second session, between two of its requests.
+            held.extend((self.guards[-1], self.bearer(self.second), lock.stat().st_ino))
+            assert_active()
+            yield REQUEST
+            starts = 0
+            for mode, setup, message, started in (('serve', quipu.QuipuError('setup refused'), 'setup refused', 1),
+                                                  ('exit', None, 'store exited', 0)):
+                self.mode(mode)
+                code, replies, err = self.launch(self.first, setup=setup)
+                self.assertEqual((3, []), (code, replies))
+                self.assertIn(message, err)
+                starts += started
+                self.assert_kept(first, self.first, starts)
+                self.assert_released(self.first)
+                assert_active()
+
+                self.mode('serve')
+                self.serves(self.first)
+                starts += 1
+                self.assert_kept(first, self.first, starts)
+                self.assert_released(self.first)
+                assert_active()
+            yield REQUEST
+
+        code, replies, err = self.launch(self.second, requests=requests())
+        self.assertEqual((0, ''), (code, err))
+        self.assertEqual(2, len(replies))
+        for reply in replies:
+            self.assertTrue(reply['result']['tools'])
+        self.assertFalse(alive(held[0].pid), 'the second server outlived its session')
+        self.assert_released(self.second, held[0])
+        self.assert_kept(second, self.second, starts=1)
 
 
 if __name__ == '__main__':
