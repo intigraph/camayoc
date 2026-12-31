@@ -4,6 +4,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
+# Byte copies of the pinned profile that stack_install_gap reads. The wheel
+# carries them; `cy init` does not load them.
+PROFILE = {f'camayoc_cli/data/installed-software.{name}': f'vendor/quechua/installed-software/{name}'
+           for name in ('shapes.ttl', 'vocabulary.ttl')}
+
 
 def payload():
     paths = [ROOT / p for p in (
@@ -17,3 +22,5 @@ def payload():
 if __name__ == '__main__':
     (ROOT / 'camayoc_cli/data/init-resources.json').write_text(
         json.dumps(payload(), indent=2, sort_keys=True) + '\n')
+    for copy, source in PROFILE.items():
+        (ROOT / copy).write_bytes((ROOT / source).read_bytes())
