@@ -1,8 +1,17 @@
 # Stack inventory
 
-Implementation status: source only. The vocabulary, shapes, requirement
-producer and stored query are here and tested. No host reporter exists yet, and
-nothing here loads the shapes, the requirements or a report into a Quipu store.
+Implementation status: source only. Camayoc tests its requirement producer and
+stored query against the installed-software profile from Quechua v0.20.0.
+This repository does not deploy the profile or report host data.
+
+Use `vendor/quechua/installed-software/shapes.ttl` with the profile's
+`vocabulary.ttl`. The adjacent `pin.json` records the upstream commit and
+checksum of each file. The migration table `iri-map.json` is for verification
+only. The wheel carries the shapes and the vocabulary beside the stored query,
+but `cy init` does not load them.
+Host identities, host types and host role predicates stay in their existing
+namespace. The stack role predicate is `q:stackRole`. Member, requirement
+and state identifiers keep their existing instance namespace.
 
 A host can run an old release of a stack member for weeks without anyone being
 told. This slice records what the stack requires and what each host has, so the
@@ -12,7 +21,7 @@ difference is one read: `stack_install_gap`. The questions it answers are in
 ## Required state
 
 `scripts/stack_requirements.py` prints one `StackMember` and one
-`StackRequirement` per member. It types no version. It reads:
+`SoftwareRequirement` per member. It types no version. It reads:
 
 - the reviewed map `mappings/stack-members.json`: the program to look for, the
   repository, the tag format, where the pin is, and the host roles that need the
@@ -34,19 +43,19 @@ Records are never edited. A new release, pin or role list gives a new record,
 and the one with the latest `sourcedAt` is in force. The same sources always
 give the same bytes, so repeating a load adds nothing.
 
-A host needs a member when one of its `aegis:stackRole` values matches the
+A host needs a member when one of its `q:stackRole` values matches the
 requirement's `requiredOnRole`. Which host has which role is deployment data and
 does not belong in this repository. The map uses three roles:
 `agent-workstation`, `graph-server` and `brief-server`.
 
 ## Installed state
 
-Each (host, member) pair is a `StackInstallation`, and its `installState` is a
+Each (host, member) pair is a `HostProgramPair`, and its `installState` is a
 Quipu fluent with policy `latest`. The report's fields are held in two places:
 
 | Field | Where |
 | --- | --- |
-| host, member | the `StackInstallation` |
+| host, member | the `HostProgramPair` |
 | the PATH that was searched | `searchedPath` on the `InstallState` |
 | version, path, on that PATH or not, order on it | the `InstalledCopy` nodes of the `InstallState` |
 | observed at | `qp:asOf` on the fluent observation, from the host's clock |
@@ -76,28 +85,32 @@ The terms are new. Quechua has none for this: its `onPath` relates a record to a
 
 A reporter does this for each member its host needs:
 
-1. Find every copy of `memberProgram` along its own PATH, in order, and then in
+1. Find every copy of `executableName` along its own PATH, in order, and then in
    the usual install folders that are not on it. Run it from the scheduler, not
    from a login shell. Ask each copy for its version, and leave
-   `installedVersion` out when a copy does not answer.
-2. Write the `StackInstallation` and `InstallState` to the inventory graph as an
+   `schema:softwareVersion` out when a copy does not answer.
+2. Write the `HostProgramPair` and `InstallState` to the inventory graph as an
    ordinary governed write. `copiesFound` counts all copies. When nothing is
    installed, write `copiesFound 0` and the `searchedPath`.
 3. Append the observation with `POST /fluent/observations`, using property shape
-   `aegis:StackInstallStateFluent`.
+   `q:InstallStateFluent`.
 
 A copy outside the PATH looks like this:
 
 ```turtle
-<https://example.org/stack/state/4f1c> a aegis:InstallState ;
+@prefix q: <https://w3id.org/intigraph/quechua/ns#> .
+@prefix schema: <https://schema.org/> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+<https://example.org/stack/state/4f1c> a q:InstallState ;
     rdfs:label "tool on box: 1 copy, none on PATH" ;
-    aegis:searchedPath "/usr/local/bin:/usr/bin:/bin" ;
-    aegis:copiesFound 1 ;
-    aegis:installedCopy <https://example.org/stack/state/4f1c/1> .
-<https://example.org/stack/state/4f1c/1> a aegis:InstalledCopy ;
-    aegis:installedPath "/home/ci/.local/bin/tool" ;
-    aegis:installedVersion "1.9.0" ;
-    aegis:onSearchedPath false .
+    q:searchedPath "/usr/local/bin:/usr/bin:/bin" ;
+    q:copiesFound 1 ;
+    q:installedCopy <https://example.org/stack/state/4f1c/1> .
+<https://example.org/stack/state/4f1c/1> a q:InstalledCopy ;
+    q:installedPath "/home/ci/.local/bin/tool" ;
+    schema:softwareVersion "1.9.0" ;
+    q:onSearchedPath false .
 ```
 
 The inventory graph must be a named graph of its own, because Quipu grants no
