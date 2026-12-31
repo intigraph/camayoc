@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import email.utils
+import http.client
 import math
 import os
 import re
@@ -172,9 +173,12 @@ class Client:
             request_timeout = min(request_timeout, remaining)
         try:
             with self._open(req, request_timeout) as resp:
-                return json.loads(resp.read() or b"{}")
+                raw = resp.read()
         except urllib.error.HTTPError as exc:
-            detail = exc.read()[:4000].decode(errors="replace")
+            try:
+                detail = exc.read()[:4000].decode(errors="replace")
+            except (http.client.HTTPException, OSError):
+                detail = "the error text was cut off"  # the status alone still counts
             retry_after = exc.headers.get("Retry-After")
             exc.close()
             if exc.code == 401:
@@ -182,9 +186,11 @@ class Client:
                                  "QUIPU_AUTH_TOKEN_FILE or ~/.config/quipu/token with an accepted one") from None
             try:
                 parsed = json.loads(detail)
-            except ValueError:
+            except (ValueError, RecursionError):
+                parsed = None
+            if not isinstance(parsed, dict):
                 parsed = {"error": detail}
-            if (exc.code == 429 and path in READ_PATHS and isinstance(parsed, dict)
+            if (exc.code == 429 and path in READ_PATHS
                     and parsed.get("code") == "read_not_started"
                     and parsed.get("read_started") is False):
                 delay = _retry_after(retry_after)
@@ -211,6 +217,12 @@ class Client:
             if isinstance(reason, (socket.timeout, TimeoutError)):
                 raise TimedOut(f"Quipu at {endpoint} gave no answer in time") from None
             raise Unreachable(f"Quipu unreachable at {endpoint}: {reason}") from None
+        except http.client.HTTPException as exc:
+            raise QuipuError(f"the answer to {path} was cut off or is not HTTP ({type(exc).__name__})") from None
+        try:
+            return json.loads(raw or b"{}")
+        except (ValueError, RecursionError):
+            raise QuipuError(f"the answer to {path} is not readable JSON") from None
 
     def health(self, timeout: float | None = None) -> dict:
         return self._request("/health", timeout=timeout)
@@ -260,7 +272,7 @@ class Client:
         blocks = " ".join(f"GRAPH {_iri(graph)} {{ {text} }}" for graph, text in turtle.items())
         out = self._request("/update", {"graph": next(iter(turtle)), "actor": actor, "source": source,
                                         "update": f"INSERT {{ {blocks} }} WHERE {{ {guard} }}"})
-        if not isinstance(out.get("asserted"), int):
+        if not isinstance(out, dict) or not isinstance(out.get("asserted"), int):
             raise QuipuError("/update did not say whether it wrote")
         return out["asserted"] > 0
 

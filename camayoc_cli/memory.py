@@ -547,23 +547,29 @@ def _unconfirmed(client: quipu.Client, entity: dict, current: list[dict], conten
 
 def _write_confirmed(client: quipu.Client, entity: dict, version: str, turtle: str, graph: str, keys: list[str],
                      old: dict | None, content_hash: str, actor: str, source: str) -> Outcome:
-    """Write the record and the back-link in one step, and only if the current record is still ``old``."""
+    """Write the record and the back-link in one step, and only if the current record is still ``old``.
+
+    The condition names each graph. A store with graph sets refuses an update that has ``GRAPH ?g``,
+    even next to a list of values for it.
+    """
     a = ns()
     blocks = {graph: turtle}
-    graphs = " ".join(iri_ref(g) for g in (quipu.ROOT_GRAPH, *planes.iris().values()))
+    graphs = [iri_ref(g) for g in dict.fromkeys((quipu.ROOT_GRAPH, *planes.iris().values()))]
+
+    def current_only(iri: str) -> str:
+        return " ".join(f"FILTER NOT EXISTS {{ GRAPH {g} {{ {iri} <{a}supersededBy> ?newer }} }}" for g in graphs)
+
     others = ""
     guard = ""
     if old:
         back = planes.plane_for(old["sourceKind"])
         blocks[back] = blocks.get(back, "") + supersession_turtle(old["iri"], version)
         others = f"FILTER(?other != {iri_ref(old['iri'])}) "
-        guard = (f"FILTER EXISTS {{ VALUES ?g {{ {graphs} }} GRAPH ?g "
-                 f"{{ {iri_ref(old['iri'])} <{a}contentHash> {lit(old['hash'])} }} }} "
-                 f"FILTER NOT EXISTS {{ VALUES ?g {{ {graphs} }} GRAPH ?g "
-                 f"{{ {iri_ref(old['iri'])} <{a}supersededBy> ?newer }} }} ")
-    guard += (f"FILTER NOT EXISTS {{ VALUES ?key {{ {' '.join(iri_ref(k) for k in keys)} }} "
-              f"VALUES ?g {{ {graphs} }} GRAPH ?g {{ ?other <{a}naturalKey> ?key }} {others}"
-              f"FILTER NOT EXISTS {{ VALUES ?h {{ {graphs} }} GRAPH ?h {{ ?other <{a}supersededBy> ?newer }} }} }}")
+        same_text = " || ".join(f"EXISTS {{ GRAPH {g} {{ {iri_ref(old['iri'])} <{a}contentHash> {lit(old['hash'])} "
+                                "} }" for g in graphs)
+        guard = f"FILTER ({same_text}) {current_only(iri_ref(old['iri']))} "
+    guard += " ".join(f"FILTER NOT EXISTS {{ GRAPH {g} {{ ?other <{a}naturalKey> {iri_ref(key)} }} "
+                      f"{others}{current_only('?other')} }}" for key in keys for g in graphs)
     wrote, failure = False, None
     try:
         wrote = client.write_if(blocks, guard, actor, source)
@@ -584,9 +590,9 @@ def _write_confirmed(client: quipu.Client, entity: dict, version: str, turtle: s
         if same and not (failure and same == version):
             return Outcome(0, [f"unchanged {same}"], {"iri": same, "status": "unchanged"})
         if failure and not same:
-            # A 4xx is the store's own refusal. Anything else may still land.
+            # A 4xx is the store's own refusal, but after a 408 the write may still land, as after anything else.
             return Outcome(3, [f"Not recorded. Nothing was written: {failure}"]) if re.search(
-                r"\bHTTP 4\d\d\b", str(failure)) else unknown
+                r"^(/update failed: |Quipu refused the credential \()HTTP 4(?!08)\d\d\b", str(failure)) else unknown
         if not same:
             why = "The current record changed at the same moment."
             if not current:

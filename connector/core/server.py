@@ -648,7 +648,10 @@ class StoreClient(quipu.Client):
             # A gateway's own error page can name the host behind it.
             text = str(exc)
             for host in self._hosts():
-                text = re.sub(rf"\b{re.escape(host)}\b(:\d+)?", "[Quipu]", text, flags=re.I)
+                name = rf"\b{re.escape(host)}\b(:\d+)?"
+                if ":" in host:  # IPv6: it can start with a colon, and stands in brackets before a port
+                    name = rf"(?<![\w:])\[?{re.escape(host)}\]?(:\d+)?(?!:?\w)"
+                text = re.sub(name, "[Quipu]", text, flags=re.I)
             raise quipu.QuipuError(text) from None
 
     def _hosts(self):
