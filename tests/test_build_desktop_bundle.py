@@ -157,6 +157,36 @@ class BundleManifest(unittest.TestCase):
                     run.assert_not_called()
             self.assertFalse((root / 'out').exists())
 
+    def test_refused_store_change_keeps_the_existing_windows_bundle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            name, _ = self.install(root, 'win32', 'cy.exe', 'quipu-server.exe')
+            output = root / 'output'
+
+            def contents():
+                return {path.relative_to(output).as_posix():
+                        path.read_bytes() if path.is_file() else None
+                        for path in output.rglob('*')}
+
+            before = contents()
+            self.assertTrue(before[name])
+            server = root / 'native/quipu-server.exe'
+            server.write_bytes(b'changed store')
+            stderr = io.StringIO()
+            with patch.object(sys, 'argv', ['build', '--cy-dir', str(root / 'cy'),
+                    '--quipu-server', str(server), '--arch', 'x64', '--platform', 'win32',
+                    '--output', str(output), '--quipu-version', 'test-release',
+                    '--quipu-sha256', hashlib.sha256(b'store').hexdigest()]), \
+                    patch.object(build.subprocess, 'run') as run, \
+                    contextlib.redirect_stderr(stderr):
+                with self.assertRaises(SystemExit) as error:
+                    build.main()
+            self.assertEqual(error.exception.code, 2)
+            self.assertIn('store executable SHA256 mismatch', stderr.getvalue())
+            run.assert_not_called()
+            # The staged tree is compared too: a refusal must not half-replace it.
+            self.assertEqual(contents(), before)
+
     def test_finished_build_survives_a_console_that_cannot_show_its_path(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
