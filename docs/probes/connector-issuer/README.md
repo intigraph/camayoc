@@ -119,7 +119,7 @@ the probe was asked to cover, and 7 is the subject format.
 | 4 **Wrong** introspection secret, over loopback | - | - | 200 | 1 | read works |
 | 4 Right introspection secret, over an address tsidp cannot name | - | - | 200 | 1 | read works |
 | 4 **Wrong** introspection secret, over an address tsidp cannot name | - | - | 401 | 0 | connector: the token is not active |
-| 4 Issuer stopped | - | - | 401 | 0 | connector: the token could not be verified |
+| 4 Issuer stopped | - | - | 503 | 0 | Issuer unavailable. Please retry. |
 | 5 Claude refreshes, with `resource` | - | 200 | 200 | 1 | read works |
 | 5 The used refresh token again | - | 400 | - | 0 | tsidp: invalid_grant - invalid refresh token |
 | 5 ChatGPT refreshes, with `resource` | - | 200 | 200 | 1 | read works |
@@ -137,6 +137,8 @@ the probe was asked to cover, and 7 is the subject format.
 
 Every 401 and 403 from our connector carried `WWW-Authenticate` with the
 `resource_metadata` address, so an app can find the issuer again and refresh.
+With the issuer stopped, all three calls returned the same 503 answer with
+`Retry-After` and no `WWW-Authenticate`. The app can retry with the same token.
 
 ### Client secret at `/token`
 
