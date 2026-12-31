@@ -6,6 +6,7 @@ import io
 import json
 import os
 import secrets
+import socket
 import tempfile
 import threading
 import time
@@ -226,6 +227,51 @@ class Introspection(core.ConnectorCase):
                 self.assertLess(time.monotonic() - start, 1)
         self.assertEqual([], core.Quipu.calls)
 
+    def test_a_slow_connection_and_a_slow_handshake_share_one_deadline(self):
+        limit = 1.6
+        with socket.socket() as listener, contextlib.ExitStack() as opened:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(0)
+            address = listener.getsockname()
+            # Fill the backlog, so that the next connection must ask again after a second.
+            for _ in range(10):
+                try:
+                    opened.enter_context(socket.create_connection(address, timeout=0.2))
+                except TimeoutError:
+                    break
+            else:
+                self.skipTest("this system does not hold connections back when the backlog is full")
+            stop, accepted = threading.Event(), []
+
+            def accept():
+                """Make room after a while, then never answer the handshake."""
+                stop.wait(0.3)
+                listener.settimeout(0.05)
+                while not stop.is_set():
+                    with contextlib.suppress(TimeoutError):
+                        client = listener.accept()[0]
+                        accepted.append((client, time.monotonic()))
+
+            thread = threading.Thread(target=accept)
+            thread.start()
+            introspector = core.front.Introspector(
+                replace(self.config, introspection_url=f"https://127.0.0.1:{address[1]}/i"))
+            try:
+                start = time.monotonic()
+                with patch.object(core.front, "INTROSPECTION_TIMEOUT_S", limit), \
+                        self.assertRaises(core.front.IssuerUnavailable):
+                    introspector.principal(TOKEN)
+                took = time.monotonic() - start
+            finally:
+                stop.set()
+                thread.join()
+                for client, _ in accepted:
+                    client.close()
+        # The connection itself was slow, and the handshake got only what was left.
+        self.assertGreater(accepted[-1][1] - start, 0.5)
+        self.assertGreater(took, limit - 0.1)
+        self.assertLess(took, limit + 0.3)
+
     def wait(self, settled):
         end = time.monotonic() + 3
         while not settled() and time.monotonic() < end:
@@ -281,6 +327,64 @@ class Introspection(core.ConnectorCase):
             self.assertEqual(core.front.MAX_UNCONFIRMED, answers.count(401))
             self.assertLessEqual(set(answers), {401, 503, None})  # None: there was no place at all
             self.assertEqual(200, self.attempt(TOKEN)[0])
+
+    def test_a_new_token_gets_a_place_while_others_send_junk(self):
+        class Slow(core.Issuer):
+            def do_POST(self):
+                time.sleep(0.2)
+                super().do_POST()
+
+        clients, tries, stop = 16, 10, threading.Event()
+
+        def flood(n):
+            count = 0
+            while not stop.is_set():
+                count += 1
+                self.attempt(f"junk-{n}-{count}")
+
+        self.assertEqual(200, self.attempt("good")[0])
+        fresh = {f"{TOKEN}-{n}": core.TOKENS["good"] for n in range(tries)}
+        with patch.dict(core.TOKENS, fresh), patch.object(self.issuer, "RequestHandlerClass", Slow), \
+                contextlib.redirect_stderr(io.StringIO()), ThreadPoolExecutor(clients) as pool:
+            try:
+                for n in range(clients):
+                    pool.submit(flood, n)
+                time.sleep(0.5)
+                answers = [(self.attempt(token)[0], self.attempt("good")[0]) for token in fresh]
+            finally:
+                stop.set()
+        new, confirmed = zip(*answers)
+        self.assertGreaterEqual(new.count(200), 9, new)
+        self.assertEqual((200,) * tries, confirmed)
+
+    def test_slow_headers_and_junk_tokens_together_leave_eight_places(self):
+        front = core.front
+        self.assertEqual(8, front.MAX_REQUESTS - front.MAX_SLOW_HEADERS - front.MAX_UNCONFIRMED)
+
+    def test_a_confirmed_token_gets_through_slow_headers_and_junk_together(self):
+        self.assertEqual(200, self.attempt("good")[0])
+        slots = self.server.slots
+        with contextlib.ExitStack() as opened, contextlib.redirect_stderr(io.StringIO()):
+            for _ in range(core.front.MAX_SLOW_HEADERS):
+                client = opened.enter_context(socket.create_connection(self.server.server_address, timeout=2))
+                client.sendall(b"POST /mcp HTTP/1.1\r\nX-Slow: ")
+            self.wait(lambda: slots._value == core.front.MAX_REQUESTS - core.front.MAX_SLOW_HEADERS)
+            with self.junk() as (asked, _, _):
+                self.assertEqual([200] * 30, [self.attempt("good")[0] for _ in range(30)])
+                self.assertEqual(core.front.MAX_UNCONFIRMED, sum(b"junk" in body for body in asked))
+        self.wait(lambda: slots._value == core.front.MAX_REQUESTS)
+        self.assertEqual(core.front.MAX_REQUESTS, slots._value)
+
+    def test_the_front_limits_every_answer_that_junk_gets(self):
+        with self.junk() as (_, release, pending):
+            release.set()
+            answers = {request.result(5) for request in pending} - {None}
+        self.assertEqual({401, 503}, answers)
+        readme = (core.ROOT / "connector/core/README.md").read_text(encoding="utf-8")
+        front = readme.partition("## Before it is exposed")[2].partition("\n## ")[0]
+        rule = next(line for line in front.splitlines() if "answers for each source address" in line)
+        for status in answers:
+            self.assertIn(str(status), rule)
 
     def test_a_confirmed_token_is_still_checked_every_time(self):
         with patch.dict(core.TOKENS, {TOKEN: core.TOKENS["good"]}):

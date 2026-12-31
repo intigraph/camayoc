@@ -11,20 +11,42 @@ a chat app's custom connector. It needs only the standard library and
   `application/json` reply out. There is no session id, GET stream or SSE.
   A notification gets 202, a batch gets 400, and an unknown method gets
   JSON-RPC method-not-found.
-- **Request limits** allow 32 concurrent connections. Excess connections close
+- **Request limits** allow 44 concurrent connections. Excess connections close
   immediately. Headers, sign-in and body share 15 seconds. While 16 clients are
   sending headers, new clients have 150 ms to finish theirs. Running tools have no
   deadline, because interrupting a write could leave its outcome unknown. Sending
   the answer has 15 seconds of its own. JSON nested more than about 60 levels deep
   gets 400.
-- **Places for the operator.** At most 8 requests wait for the issuer with a token
+- **Places for the operator.** At most 20 requests wait for the issuer with a token
   that it has not confirmed before. More get 503 with `Retry-After`. A token that it
-  has confirmed does not count, so junk tokens can't take every place. The issuer
-  is still asked each time: the connector keeps a hash of the last 64 confirmed
-  tokens, never an answer, and forgets one when it is refused. This has two limits.
-  A new token, also after a refresh, waits with the strangers. And nobody can be
-  recognized before the headers are read, so a flood of connections can still crowd
-  the operator out. The [front](#before-it-is-exposed) must stop that.
+  has confirmed does not count. Clients with slow headers hold at most 16 places for
+  longer than 150 ms. Of the 44 places, 8 stay free of both (16 + 20 + 8). The
+  issuer is still asked each time: the connector keeps a hash of the last 64 confirmed
+  tokens, never an answer, and forgets one when it is refused.
+
+  Measured on loopback, with an issuer that takes 200 ms and 30 tries for each row.
+  Each junk client sends its next made-up token at once, or after the pause. Before,
+  8 unconfirmed tokens could wait and there were 32 places. Now it is 20 and 44:
+
+  | Junk clients | New token got 200, before | Now | Junk answers now |
+  |---|---|---|---|
+  | 16 | 0 of 30 | 30 of 30 | 79 × 401 a second |
+  | 64, pause 1 s | 26 of 30 | 29 of 30 | 27 × 401, 33 × 503 a second |
+  | 64 | 0 of 30 | 1 of 30 | 99 × 401, 3,898 × 503 a second |
+
+  A confirmed token got 200 in every one of these tries. With 16 clients that send slow
+  headers at the same time, and 20 waiting places for unconfirmed tokens in both cases:
+
+  | Junk clients | Confirmed token got 200, with 32 places | With 44 places |
+  |---|---|---|
+  | 20 | 0 of 30 | 90 of 90 |
+  | 64 | not measured | 59 of 60 |
+
+  This has two limits, and the [front](#before-it-is-exposed) must cover them:
+  - 20 or more junk clients can keep a new token out, also one after a refresh.
+    If they send without a pause, most of their answers are 503.
+  - Nobody can be recognized before the headers are read, so a flood of connections
+    can still crowd the operator out, also with a confirmed token.
 - **Log.** Each request logs one
   JSON line to stderr with UTC time, status, elapsed milliseconds, recognized
   method and tool, and mapped identity. Local close codes include 408 for a
@@ -294,7 +316,7 @@ Expose the connector only when all of this is true:
 - The front reads the complete headers before it opens a connection to the
   connector.
 - It limits connections and requests for each source address.
-- It limits 401 answers for each source address.
+- It limits 401 and 503 answers for each source address. Junk tokens get both.
 - It limits the size of the headers.
 - It has its own time limits for headers, body and answer.
 - It allows only the source ranges of the three vendors, as far as they publish
