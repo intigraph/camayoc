@@ -154,7 +154,7 @@ class DesktopStoreUpgrade(unittest.TestCase):
         self.session(home, new, upgrade, starts=starts)
         self.session(home, new, check)
         rollback = shutil.copytree(home, root / 'rollback')
-        self.session(rollback, old, check)
+        self.session(rollback, old, check, starts=starts)
         self.session(rollback, new, check, starts=starts)
 
         def negative_control():
