@@ -33,8 +33,8 @@ RESOURCE = "https://memory.example.test/mcp"
 ISSUER = "https://issuer.example.test"
 ALLOWED = ["urn:quipu:graph:root", "https://camayoc.local/plane/declared"]
 TOKENS = {
-    "good": {"active": True, "iss": ISSUER, "aud": RESOURCE, "sub": "op-1"},
-    "stranger": {"active": True, "iss": ISSUER, "aud": RESOURCE, "sub": "someone-else"},
+    "good": {"active": True, "iss": ISSUER, "aud": RESOURCE, "sub": "op-1", "client_id": "chat-app"},
+    "stranger": {"active": True, "iss": ISSUER, "aud": RESOURCE, "sub": "someone-else", "client_id": "chat-app"},
     "other-aud": {"active": True, "iss": ISSUER, "aud": "https://elsewhere.test/mcp", "sub": "op-1"},
     "other-iss": {"active": True, "iss": "https://evil.test", "aud": RESOURCE, "sub": "op-1"},
     "expired": {"active": True, "iss": ISSUER, "aud": [RESOURCE], "sub": "op-1", "exp": 1},
@@ -54,7 +54,7 @@ class Issuer(http.server.BaseHTTPRequestHandler):
         claims = dict(TOKENS.get(form.get("token", [""])[0], {"active": False}))
         if claims.get("active") and "exp" not in claims:
             claims["exp"] = int(time.time()) + 600
-        out = json.dumps(claims).encode()
+        out = json.dumps(claims).replace("Infinity", "1e999").encode()  # valid JSON that reads as infinity
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(out)))
@@ -113,7 +113,7 @@ class ConnectorCase(unittest.TestCase):
         self.config = front.Config(
             resource=RESOURCE, issuer=ISSUER,
             introspection_url=f"http://127.0.0.1:{self.issuer.server_address[1]}/introspect",
-            subjects={"op-1": "Stiwi"}, read_graphs=list(ALLOWED), port=0)
+            subjects={"op-1": "Stiwi"}, clients=["chat-app"], read_graphs=list(ALLOWED), port=0)
         self.server = front.build(self.config)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
@@ -301,9 +301,11 @@ class ReadScopeA8(ConnectorCase):
     def test_job_search_graph_can_never_be_allowlisted(self):
         with self.assertRaisesRegex(front.ConfigError, "job-search"):
             front.Config(resource=RESOURCE, issuer=ISSUER, introspection_url="http://x/i",
-                         subjects={"op-1": "Stiwi"}, read_graphs=[*ALLOWED, front.JOB_SEARCH_GRAPH])
+                         subjects={"op-1": "Stiwi"}, clients=["chat-app"],
+                         read_graphs=[*ALLOWED, front.JOB_SEARCH_GRAPH])
         env = {"CONNECTOR_RESOURCE": RESOURCE, "CONNECTOR_ISSUER": ISSUER,
                "CONNECTOR_INTROSPECTION_URL": "http://x/i", "CONNECTOR_SUBJECTS": "op-1=Stiwi",
+               "CONNECTOR_CLIENTS": "chat-app",
                "CONNECTOR_READ_GRAPHS": f"{ALLOWED[0]},{front.JOB_SEARCH_GRAPH}",
                "CONNECTOR_DENY_GRAPHS": ""}
         with self.assertRaisesRegex(front.ConfigError, "job-search"):

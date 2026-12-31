@@ -8,8 +8,8 @@
 its own process. It checks tokens issued by the HTTP handlers of
 `github.com/tailscale/tsidp` at `a2a5cff0b782dc90dca3de801212dc0816854b70`.
 Claude, ChatGPT and Gemini each have a static client that follows the
-[documented differences](../issuer/clients.md). A fourth client is for
-introspection.
+[documented differences](../issuer/clients.md). Their client IDs are in
+`CONNECTOR_CLIENTS`. A fourth client is for introspection.
 
 ## What it shows
 
@@ -19,6 +19,10 @@ introspection.
   it** with 401. The audience then holds only the client ID. tsidp reads
   `resource` only in the token request, so sending it to `/authorize` alone does
   not help.
+- **Another client of the same issuer is refused** with 403, although tsidp gives it
+  a token for our resource and the user is the operator.
+- **Requiring the scope `openid` refuses Claude**, which by its documentation asks
+  only for `offline_access`. Leave `CONNECTOR_SCOPE` unset.
 - **`resource` must match exactly.** Without `/mcp`, or with a trailing slash,
   tsidp refuses the code exchange. If the grant lists that form too, our connector
   refuses the token.
@@ -30,8 +34,6 @@ introspection.
   already issued works until it expires, at most five minutes. Deleting the
   client stops both at once.
 
-No case needed a change to our server.
-
 ### The introspection secret protects less than it seems
 
 If the secret is wrong, tsidp's `identifyClient` goes on to identify the caller by
@@ -41,7 +43,7 @@ step in `tailscale.com` v1.106.4 (`ipn/ipnlocal/peerapi.go`, `ServeConn`) and
 simulated it here. We did not see it on a real Funnel.
 
 - This does not let anyone in. The caller must already hold a valid access token,
-  and our connector still checks its issuer, audience, expiry and subject.
+  and our connector still checks its issuer, audience, client, times and subject.
 - A working connector does not prove that its secret is right. Compare the secret
   itself.
 - Our connector cannot detect this, because tsidp answers `active: true`.
@@ -89,7 +91,8 @@ command. On a tagged device the number is not the operator's.
 `-` means that the request was not part of the case. Each `/mcp` entry stands for
 `initialize`, `tools/list` and one `quipu_search`, which all got that status. A read
 counts only if it reached the stub Quipu. The numbers follow the list of cases that
-the probe was asked to cover, and 7 is the subject format.
+the probe was asked to cover. 7 is the subject format, and 8 is the client and the
+scope.
 
 | Case | `/authorize` | Token request | `/mcp` | Reads at Quipu | Answer |
 | --- | --- | --- | --- | --- | --- |
@@ -134,6 +137,10 @@ the probe was asked to cover, and 7 is the subject format.
 | 6 The same token after expiry | - | - | 401 | 0 | connector: the token is not active |
 | 6 Claude refreshes after that 401 | - | 200 | 200 | 1 | read works |
 | 7 `CONNECTOR_SUBJECTS` holds `userid:<number>` | - | - | 403 | 0 | connector: this account is not an operator of this connector |
+| 8 An app that `CONNECTOR_CLIENTS` does not list | 302 | 200 | 403 | 0 | connector: this app is not allowed to use this connector |
+| 8 `CONNECTOR_SCOPE` is `openid`, Claude | 302 | 200 | 403 | 0 | connector: the token does not have the required scope |
+| 8 `CONNECTOR_SCOPE` is `openid`, ChatGPT | 302 | 200 | 200 | 1 | read works |
+| 8 `CONNECTOR_SCOPE` is `openid`, Gemini | 302 | 200 | 200 | 1 | read works |
 
 Every 401 and 403 from our connector carried `WWW-Authenticate` with the
 `resource_metadata` address, so an app can find the issuer again and refresh.
@@ -194,7 +201,7 @@ that has only loopback.
 [`run.sh`](run.sh) builds tsidp in scratch space with
 [`issuer_test.go`](issuer_test.go) added. [`probe.py`](probe.py) then starts the
 processes, prints the table and exits with 1 if a row differs from what it expects.
-With our audience check or our subject check switched off in a scratch copy, it
+With our audience, subject or client check switched off in a scratch copy, it
 exits with 1. It also does so if tsidp's comparison of the client secret in
 `allowRelyingParty` is switched off: the wrong secret then gets tokens that work.
 

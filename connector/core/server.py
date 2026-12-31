@@ -10,9 +10,10 @@ The connector is only a resource server (RFC 9728). It never issues tokens.
 - **Authentication.** Every ``POST /mcp`` needs ``Authorization: Bearer``. A
   request without one gets 401 with a ``WWW-Authenticate`` header naming this
   resource's metadata document. The token is checked by RFC 7662 introspection
-  against the configured issuer: it must be active and unexpired, issued by
-  that issuer and audience-bound to this resource. Its subject must map to an
-  operator identity; an unmapped subject gets 403.
+  against the configured issuer: it must be an active access token within its
+  validity time, issued by that issuer and audience-bound to this resource. Its
+  client must be listed, its subject must map to an operator identity, and it
+  must have the required scope if one is configured. Otherwise it gets 403.
 - **Identity comes from the token, never the model.** For an entity that names
   who ruled (decision ``by``, directive ``issuedBy``, preference ``person``),
   the connector stamps the operator identity mapped from the token subject.
@@ -46,6 +47,8 @@ Configuration (environment):
   CONNECTOR_INTROSPECTION_CLIENT_ID      client id for introspection (Basic auth)  optional
   CONNECTOR_INTROSPECTION_SECRET_FILE    file holding that client's secret         optional
   CONNECTOR_SUBJECTS           comma list of <token subject>=<identity>, e.g. 12345=Stiwi   required
+  CONNECTOR_CLIENTS            comma list of the OAuth client IDs that may call      required
+  CONNECTOR_SCOPE              space-separated scopes that every token must have     optional
   CONNECTOR_READ_GRAPHS        comma list of named graphs the read tools may scope to  required
   CONNECTOR_DENY_GRAPHS        graphs never allowed in the read scope
                                default urn:stiwi:graph:job-search
@@ -67,6 +70,7 @@ import http.client
 import io
 import ipaddress
 import json
+import math
 import os
 import re
 import sys
@@ -92,6 +96,7 @@ MAX_BODY = 1024 * 1024
 MAX_SEARCH = 25
 MAX_ENTITY_ROWS = 200
 INTROSPECTION_TIMEOUT_S = 10.0
+CLOCK_SKEW_S = 60
 CONNECTOR_AGENT = "camayoc-connector"
 _GRAPH_IRI = re.compile(r'^(?:[a-z][a-z0-9+.-]*://|urn:)[^\s<>"{}|\\^`\x00-\x1f\x7f]+$', re.I)
 
@@ -115,6 +120,8 @@ class Config:
     allowed_origins: list[str] = field(default_factory=lambda: ["https://claude.ai", "https://claude.com"])
     introspection_client_id: str | None = None
     introspection_secret: str | None = None
+    clients: list[str] = field(default_factory=list)  # required, checked below
+    required_scope: str | None = None
     host: str = "127.0.0.1"
     port: int = 3070
     cards: card.CardConfig | None = None
@@ -133,6 +140,10 @@ class Config:
                 memory.to_iri(identity)
             except memory.BadInput:
                 raise ConfigError(f"operator identity {identity!r} is not an entity IRI or local name") from None
+        if not self.clients:
+            raise ConfigError("at least one OAuth client ID must be allowed to call")
+        if self.introspection_secret is not None and not self.introspection_client_id:
+            raise ConfigError("the introspection secret needs the introspection client ID")
         if not self.read_graphs:
             raise ConfigError("the read-graph allowlist is empty")
         for graph in self.read_graphs + self.deny_graphs:
@@ -181,6 +192,8 @@ class Config:
             allowed_origins=_csv(origins) if origins is not None else ["https://claude.ai", "https://claude.com"],
             introspection_client_id=env.get("CONNECTOR_INTROSPECTION_CLIENT_ID") or None,
             introspection_secret=secret,
+            clients=_csv(env.get("CONNECTOR_CLIENTS")),
+            required_scope=env.get("CONNECTOR_SCOPE") or None,
             host=env.get("CONNECTOR_HOST", "127.0.0.1"),
             port=int(env.get("CONNECTOR_PORT", "3070")),
             cards=cards,
@@ -206,7 +219,7 @@ class Unauthorized(Exception):
 
 
 class Forbidden(Exception):
-    """403: a valid token whose subject is not an operator."""
+    """403: a valid token whose client, subject or scope is not allowed here."""
 
 
 @dataclass
@@ -221,6 +234,11 @@ def _audiences(value) -> list[str]:
     if isinstance(value, list):
         return [v for v in value if isinstance(v, str)]
     return []
+
+
+def _is_time(value) -> bool:
+    """A finite number. JSON such as 1e999 reads as infinity."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and abs(value) < math.inf
 
 
 class IssuerUnavailable(Exception):
@@ -287,9 +305,20 @@ class Introspector:
             raise Unauthorized("the token was not issued by this resource's issuer")
         if self.config.resource not in _audiences(claims.get("aud")):
             raise Unauthorized("the token is not for this resource")
-        exp = claims.get("exp")
-        if not isinstance(exp, (int, float)) or isinstance(exp, bool) or exp <= self.clock():
+        kind = claims.get("token_type")
+        if kind is not None and (not isinstance(kind, str) or kind.lower() != "bearer"):
+            raise Unauthorized("this is not an access token")
+        now, exp, nbf = self.clock(), claims.get("exp"), claims.get("nbf")
+        if not _is_time(exp) or exp <= now:
             raise Unauthorized("the token has expired")
+        if nbf is not None and (not _is_time(nbf) or nbf > now + CLOCK_SKEW_S):
+            raise Unauthorized("the token is not valid yet")
+        if claims.get("client_id") not in self.config.clients:
+            raise Forbidden("this app is not allowed to use this connector")
+        scope = claims.get("scope")
+        granted = scope.split() if isinstance(scope, str) else []
+        if not set((self.config.required_scope or "").split()) <= set(granted):
+            raise Forbidden("the token does not have the required scope")
         subject = claims.get("sub")
         identity = self.config.subjects.get(subject) if isinstance(subject, str) else None
         if identity is None:

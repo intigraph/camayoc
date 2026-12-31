@@ -16,7 +16,7 @@ def encode(value):
 class ReadSize(unittest.TestCase):
     def setUp(self):
         url = "http://127.0.0.1"
-        config = server.Config(url, url, url, {"sub": "Operator"}, ["urn:example:graph"])
+        config = server.Config(url, url, url, {"sub": "Operator"}, ["urn:example:graph"], clients=["app"])
         self.client = quipu.Client(base=url)
         self.connector = server.Connector(config, client_factory=lambda: self.client)
 

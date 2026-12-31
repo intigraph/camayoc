@@ -23,12 +23,24 @@ a chat app's custom connector. It needs only the standard library and
 - **Authentication:** RFC 9728 metadata is served at
   `/.well-known/oauth-protected-resource`. A request without a bearer token gets
   401 with `WWW-Authenticate: Bearer resource_metadata="…"`. Tokens are checked
-  by RFC 7662 introspection. The token must be active and unexpired, issued by
-  the configured issuer, and have this resource in its audience. Introspection
+  by RFC 7662 introspection. The token must be an active access token within its
+  validity time, issued by the configured issuer, and have this resource in its
+  audience. A start time may be up to 60 seconds ahead, for clock differences.
+  A `token_type`, if given, must be `Bearer`. Introspection
   uses HTTPS (HTTP only for loopback IPs), without proxies or redirects.
   An unreachable issuer, endpoint error or unusable reply (including replies
   over 64 KiB) returns 503 with `Retry-After` and no challenge. Retry with the
-  same credentials. Invalid tokens get 401 and unmapped operators get 403.
+  same credentials. Invalid tokens get 401. Unlisted clients, unmapped operators
+  and tokens without the required scope get 403.
+- **Clients:** `CONNECTOR_CLIENTS` lists the OAuth client IDs that may call, one
+  for each chat app. The connector does not start without it. Otherwise any other
+  app of the same issuer that gets a token for this resource would act as the
+  operator. Leave out the connector's own introspection client. The connector
+  also does not start with an introspection secret but no introspection client ID.
+- **Scope:** leave `CONNECTOR_SCOPE` unset for the three chat apps. It names
+  scopes that every token must have, and by their documentation
+  [no scope is common to all three](../../docs/probes/issuer/clients.md#scopes).
+  Requiring `openid`, for example, refuses Claude.
 - **Identity:** the operator identity comes from the token subject
   (`CONNECTOR_SUBJECTS`). It is stamped into the field that names who ruled:
   decision `by`, directive `issuedBy` or preference `person`. A call that
@@ -251,6 +263,7 @@ receipt from Quipu's attest routes is the only proof of approval here.
 ```sh
 CONNECTOR_RESOURCE=https://<host>/mcp CONNECTOR_ISSUER=<issuer> \
 CONNECTOR_INTROSPECTION_URL=<issuer introspection endpoint> \
+CONNECTOR_CLIENTS=<Claude client ID>,<ChatGPT client ID>,<Gemini client ID> \
 CONNECTOR_SUBJECTS='<subject>=Stiwi' CONNECTOR_READ_GRAPHS=<graph>[,<graph>…] \
 QUIPU_SERVER=<quipu> python3 connector/core/server.py
 ```

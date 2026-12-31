@@ -29,10 +29,11 @@ STRANGER = 4242
 FACT = "synthetic fact from the stub"
 OPERATOR_NODE, STRANGER_NODE = "100.64.0.7", "100.64.0.8"
 
-# Redirects and client authentication from ../issuer/clients.md (C4, O4, O6, G5, G7).
+# Redirects, client authentication and scopes from ../issuer/clients.md (C4, C11, O4, O6, O12, G5, G7).
 CLAUDE = "https://claude.ai/api/mcp/auth_callback"
 CHATGPT = "https://chatgpt.com/connector/oauth/synthetic"
 GEMINI = "https://oauth-redirect.googleusercontent.com/r/synthetic"
+CLAUDE_SCOPE, CHATGPT_SCOPE = "offline_access", "openid email profile offline_access"
 
 PATHS = {"Funnel": "funnel", "the tailnet": "node", "loopback": "loopback", "an address tsidp cannot name": "unknown"}
 
@@ -115,7 +116,8 @@ class Issuer:
 class Connector:
     """connector/core/server.py as its own process."""
 
-    def __init__(self, issuer, quipu, home, client, *, path="funnel", secret=None, subject=OPERATOR):
+    def __init__(self, issuer, quipu, home, client, *, clients, path="funnel", secret=None, subject=OPERATOR,
+                 scope=""):
         secret_file = Path(home) / f"secret-{secrets.token_hex(4)}"
         secret_file.write_text(secret or client[1])
         self.process = subprocess.Popen([sys.executable, str(SERVER)], cwd=home, text=True, stderr=subprocess.PIPE, env={
@@ -124,6 +126,7 @@ class Connector:
             "CONNECTOR_INTROSPECTION_URL": issuer.paths[path] + "/introspect",
             "CONNECTOR_INTROSPECTION_CLIENT_ID": client[0],
             "CONNECTOR_INTROSPECTION_SECRET_FILE": str(secret_file),
+            "CONNECTOR_CLIENTS": ",".join(clients), "CONNECTOR_SCOPE": scope,
             "CONNECTOR_SUBJECTS": f"{subject}=Operator", "CONNECTOR_READ_GRAPHS": GRAPH, "CONNECTOR_PORT": "0"})
         line = self.process.stderr.readline()
         require("camayoc connector on http://" in line, f"connector did not start: {line}")
@@ -310,7 +313,19 @@ def client_checks(connector, table, app, other):
                     table.wrong.append(f"{request}, {sender}, {place}: expected {wanted}, got {observed}")
 
 
-def probe(issuer, connector, table, start):
+def probe(issuer, table, launch):
+    claude = App(issuer, "claude", CLAUDE, "client_secret_basic", CLAUDE_SCOPE)
+    claude_post = App(issuer, "claude-post", CLAUDE, "client_secret_post", CLAUDE_SCOPE)
+    chatgpt = App(issuer, "chatgpt", CHATGPT, "client_secret_post", CHATGPT_SCOPE)
+    chatgpt_basic = App(issuer, "chatgpt-basic", CHATGPT, "client_secret_basic", CHATGPT_SCOPE)
+    gemini = App(issuer, "gemini", GEMINI, "client_secret_post")
+    apps = (claude, claude_post, chatgpt, chatgpt_basic, gemini)
+
+    def start(**how):
+        return launch(clients=[app.client[0] for app in apps], **how)
+
+    connector = start()
+
     def signed_in(case, app, expected, server=connector, **how):
         authorized, status, tokens = app.sign_in(**how)
         if status == 200:
@@ -332,12 +347,7 @@ def probe(issuer, connector, table, start):
         return new
 
     issuer.grant(OPERATOR_NODE, RESOURCE)
-    claude = App(issuer, "claude", CLAUDE, "client_secret_basic")
-    claude_post = App(issuer, "claude-post", CLAUDE, "client_secret_post")
-    chatgpt = App(issuer, "chatgpt", CHATGPT, "client_secret_post", "openid offline_access")
-    chatgpt_basic = App(issuer, "chatgpt-basic", CHATGPT, "client_secret_basic", "openid offline_access")
-    gemini = App(issuer, "gemini", GEMINI, "client_secret_post")
-    for app in (claude, claude_post, chatgpt, chatgpt_basic, gemini):
+    for app in apps:
         app.discover(connector)
     claude.refusal_format()
 
@@ -416,6 +426,15 @@ def probe(issuer, connector, table, start):
     table.row("7 `CONNECTOR_SUBJECTS` holds `userid:<number>`", None, None, *session(prefixed, last["access_token"]),
               (None, None, 403, 0, "connector: this account is not an operator of this connector"))
 
+    unlisted = App(issuer, "unlisted", CLAUDE, "client_secret_basic", CLAUDE_SCOPE)
+    signed_in("8 An app that `CONNECTOR_CLIENTS` does not list", unlisted,
+              (403, 0, "connector: this app is not allowed to use this connector"))
+    no_scope = (403, 0, "connector: the token does not have the required scope")
+    strict = start(scope="openid")
+    signed_in("8 `CONNECTOR_SCOPE` is `openid`, Claude", claude, no_scope, strict)
+    signed_in("8 `CONNECTOR_SCOPE` is `openid`, ChatGPT", chatgpt_basic, WORKS, strict)
+    signed_in("8 `CONNECTOR_SCOPE` is `openid`, Gemini", gemini, WORKS, strict)
+
     require(session(connector, last["access_token"]) == WORKS, "sign-in before the stop failed")
     issuer.stop()
     table.row("4 Issuer stopped", None, None, *session(connector, last["access_token"]),
@@ -428,13 +447,13 @@ def main():
     threading.Thread(target=quipu.serve_forever, daemon=True).start()
     issuer, connectors, table = Issuer(binary), [], Table()
 
-    def start(**how):
+    def launch(**how):
         connectors.append(Connector(issuer, f"http://127.0.0.1:{quipu.server_port}", home, introspection, **how))
         return connectors[-1]
 
     try:
         introspection = issuer.new_client("introspection", "https://connector.example.invalid/unused")
-        probe(issuer, start(), table, start)
+        probe(issuer, table, launch)
     finally:
         for connector in connectors:
             connector.stop()

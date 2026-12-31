@@ -29,7 +29,7 @@ class RequestLimits(unittest.TestCase):
         capture.__enter__()
         self.addCleanup(capture.__exit__, None, None, None)
         config = server.Config("https://example.test/mcp", "issuer", "unused",
-                               {"private-subject": "Operator"}, ["urn:test"], port=0)
+                               {"private-subject": "Operator"}, ["urn:test"], clients=["app"], port=0)
         auth = Mock()
         auth.principal.return_value = server.Principal("private-subject", "Operator")
         with patch.multiple(server, create=True, REQUEST_SECONDS=TIMEOUT,

@@ -5,11 +5,13 @@ import io
 import json
 import os
 import secrets
+import tempfile
 import threading
 import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from pathlib import Path
 from unittest.mock import patch
 
 import test_connector_core as core
@@ -34,6 +36,86 @@ class Introspection(core.ConnectorCase):
                 core.front.Introspector(replace(self.config, introspection_url=url))
         for url in ("https://issuer.example.test/i", "http://[::1]/i"):
             core.front.Introspector(replace(self.config, introspection_url=url))
+
+    def answered(self, **claims):
+        """One read with a token the issuer describes like this. None leaves a claim out."""
+        claims = {k: v for k, v in {**core.TOKENS["good"], **claims}.items() if v is not None}
+        core.Quipu.calls.clear()
+        with patch.dict(core.TOKENS, {TOKEN: claims}):
+            status, headers, _ = self.post(REQUEST, TOKEN)
+        self.assertEqual(1 if status == 200 else 0, len(core.Quipu.calls))
+        if status != 200:
+            error = {401: "invalid_token", 403: "insufficient_scope"}[status]
+            self.assertIn(f'error="{error}"', headers["WWW-Authenticate"])
+        return status
+
+    def test_only_listed_clients(self):
+        self.config.clients = ["chat-app", "second-app"]
+        for client in ("chat-app", "second-app"):
+            self.assertEqual(200, self.answered(client_id=client))
+        for client in ("some-other-app", "client", "CHAT-APP", "chat-app ", "chat-app,second-app", "",
+                       ["chat-app"], {"chat-app": 1}, 7, True, None):
+            with self.subTest(client=client):
+                self.assertEqual(403, self.answered(client_id=client))
+
+    def test_only_access_tokens(self):
+        for kind in ("Bearer", "bearer", "BEARER", None):
+            with self.subTest(kind=kind):
+                self.assertEqual(200, self.answered(token_type=kind))
+        for kind in ("refresh_token", "DPoP", "N_A", "Bearer ", "", ["Bearer"], 1, False):
+            with self.subTest(kind=kind):
+                self.assertEqual(401, self.answered(token_type=kind))
+
+    def test_not_before(self):
+        now, skew = time.time(), core.front.CLOCK_SKEW_S
+        for start in (None, 0, -62135596800, now, now + skew - 10):
+            with self.subTest(start=start):
+                self.assertEqual(200, self.answered(nbf=start))
+        for start in (now + skew + 10, 4102444800, float("inf"), float("-inf"), 10 ** 400, str(int(now)), True, [0]):
+            with self.subTest(start=start):
+                self.assertEqual(401, self.answered(nbf=start))
+
+    def test_expiry_is_a_finite_number(self):
+        for end in (1e999, -1e999, "4102444800", True, [4102444800]):
+            with self.subTest(end=end):
+                self.assertEqual(401, self.answered(exp=end))
+
+    def test_required_scope_only_if_configured(self):
+        for scope in (None, "", "email", 7):
+            self.assertEqual(200, self.answered(scope=scope))
+        self.config.required_scope = "memory offline_access"
+        for scope in ("memory offline_access", "offline_access email memory"):
+            with self.subTest(scope=scope):
+                self.assertEqual(200, self.answered(scope=scope))
+        for scope in (None, "", "email", "memory", "memory2 offline_access", "MEMORY offline_access",
+                      ["memory", "offline_access"], 7):
+            with self.subTest(scope=scope):
+                self.assertEqual(403, self.answered(scope=scope))
+
+    def test_starts_only_with_clients_and_a_whole_credential(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            secret, empty = Path(tmp, "secret"), Path(tmp, "empty")
+            secret.write_text(SECRET + "\n")
+            empty.touch()
+            env = {"CONNECTOR_RESOURCE": core.RESOURCE, "CONNECTOR_ISSUER": core.ISSUER,
+                   "CONNECTOR_INTROSPECTION_URL": self.config.introspection_url,
+                   "CONNECTOR_SUBJECTS": "op-1=Stiwi", "CONNECTOR_READ_GRAPHS": core.ALLOWED[0],
+                   "CONNECTOR_CLIENTS": "chat-app, second-app", "CONNECTOR_SCOPE": "memory",
+                   "CONNECTOR_INTROSPECTION_CLIENT_ID": "client",
+                   "CONNECTOR_INTROSPECTION_SECRET_FILE": str(secret)}
+            config = core.front.Config.from_env(env)
+            self.assertEqual((["chat-app", "second-app"], "memory", "client", SECRET),
+                             (config.clients, config.required_scope, config.introspection_client_id,
+                              config.introspection_secret))
+            for name, value in (("CLIENTS", None), ("CLIENTS", ""), ("CLIENTS", " , "),
+                                ("INTROSPECTION_CLIENT_ID", None), ("INTROSPECTION_CLIENT_ID", "")):
+                for file in (secret, empty):
+                    changed = {**env, "CONNECTOR_INTROSPECTION_SECRET_FILE": str(file), f"CONNECTOR_{name}": value}
+                    changed = {k: v for k, v in changed.items() if v is not None}
+                    with self.subTest(name=name, value=value, file=file.name), \
+                            self.assertRaises(core.front.ConfigError) as refused:
+                        core.front.Config.from_env(changed)
+                    self.assertNotIn(SECRET, str(refused.exception))
 
     def check_failure(self, status=200, body=b"", location=None, slow=False, length=True):
         class Reply(core.Issuer):

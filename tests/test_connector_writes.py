@@ -101,6 +101,7 @@ class Configuration(unittest.TestCase):
                {**good, "operators": {"Operator": {"signer": "x"}}}]
         env = {"CONNECTOR_RESOURCE": core.RESOURCE, "CONNECTOR_ISSUER": core.ISSUER,
                "CONNECTOR_INTROSPECTION_URL": "http://x/i", "CONNECTOR_SUBJECTS": "op-1=Operator",
+               "CONNECTOR_CLIENTS": "chat-app",
                "CONNECTOR_READ_GRAPHS": core.ALLOWED[0]}
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp, "card.json")
@@ -262,7 +263,8 @@ class ScratchStore(unittest.TestCase):
         self.journal = Path(tempfile.mkdtemp(dir=self.temp.name))
         self.config = front.Config(
             resource=core.RESOURCE, issuer=core.ISSUER, introspection_url=self.introspection(),
-            subjects={"op-1": "Operator"}, read_graphs=list(core.ALLOWED), port=0, cards=cards,
+            subjects={"op-1": "Operator"}, clients=["chat-app"], read_graphs=list(core.ALLOWED),
+            port=0, cards=cards,
             curator=handoff.Curator(self.curator, handoff.Journal(self.journal)))
         self.serve(self.config)
 
@@ -551,6 +553,7 @@ class LiveStore(ScratchStore):
         credential.write_text("an-old-writer-credential\n")
         env = {"CONNECTOR_RESOURCE": core.RESOURCE, "CONNECTOR_ISSUER": core.ISSUER,
                "CONNECTOR_INTROSPECTION_URL": self.introspection(), "CONNECTOR_SUBJECTS": "op-1=Operator",
+               "CONNECTOR_CLIENTS": "chat-app",
                "CONNECTOR_READ_GRAPHS": core.ALLOWED[0], "CONNECTOR_PORT": "0"}
         stale = {**env, "CONNECTOR_CARD_FILE": str(settings), "CONNECTOR_CARD_TOKEN_FILE": str(credential)}
         off = {**stale, "CONNECTOR_CURATOR_FILE": str(Path(self.temp.name, "curator.json"))}
