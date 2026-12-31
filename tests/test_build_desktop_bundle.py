@@ -24,7 +24,8 @@ def pack_offline(command, check):
 
 
 class BundleManifest(unittest.TestCase):
-    def install(self, root, platform, executable, server):
+    def install(self, root, platform, executable, server,
+                digest=hashlib.sha256(b'store').hexdigest()):
         """Build, pack and extract a fixture bundle with every path under root."""
         cy = root / 'cy'
         cy.mkdir(parents=True)
@@ -36,7 +37,7 @@ class BundleManifest(unittest.TestCase):
         with patch.object(sys, 'argv', ['build', '--cy-dir', str(cy), '--quipu-server',
                 str(native / server), '--arch', 'x64', '--platform', platform,
                 '--output', str(root / 'output'), '--quipu-version', 'test-release',
-                '--quipu-sha256', hashlib.sha256(b'store').hexdigest()]), \
+                '--quipu-sha256', digest]), \
                 patch.object(build.subprocess, 'run', side_effect=pack_offline), \
                 contextlib.redirect_stdout(io.StringIO()):
             # The printed artifact path may not fit a legacy console encoding.
@@ -104,6 +105,21 @@ class BundleManifest(unittest.TestCase):
                 source = json.loads((installed / 'quipu-source.json').read_bytes())
                 self.assertEqual(source['version'], 'test-release')
                 self.assertEqual(source['sha256'], hashlib.sha256(b'store').hexdigest())
+
+    def test_windows_uppercase_checksum_is_recorded_as_the_packaged_digest(self):
+        supplied = hashlib.sha256(b'store').hexdigest().upper()
+        self.assertNotEqual(supplied, supplied.lower())
+        with tempfile.TemporaryDirectory() as tmp:
+            _, installed = self.install(
+                Path(tmp), 'win32', 'cy.exe', 'quipu-server.exe', digest=supplied)
+            source = json.loads((installed / 'quipu-source.json').read_bytes())
+            packaged = (installed / 'server/quipu-server.exe').read_bytes()
+            self.assertEqual(packaged, b'store')
+            self.assertEqual(source, {
+                'version': 'test-release',
+                'executable': 'server/quipu-server.exe',
+                'sha256': hashlib.sha256(packaged).hexdigest(),
+            })
 
     def test_signed_macos_preserves_framework_links(self):
         with tempfile.TemporaryDirectory() as tmp:
