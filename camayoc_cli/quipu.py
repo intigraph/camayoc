@@ -3,12 +3,17 @@
 Credentials resolve exactly as scripts/quipu_auth.py does:
 QUIPU_AUTH_TOKEN > QUIPU_AUTH_TOKEN_FILE > ~/.config/quipu/token. The bearer is
 sent only in the Authorization header and never printed, logged or echoed in
-an error. Writes carry the stack's X-Quipu-* provenance headers.
+an error. A redirect never carries it on. Writes carry the stack's X-Quipu-*
+provenance headers.
+
+A proxy is used when the standard variables name one (HTTP_PROXY, HTTPS_PROXY).
+NO_PROXY=<quipu host> leaves it out for Quipu.
 """
 from __future__ import annotations
 
 import json
 import email.utils
+import http.client
 import math
 import os
 import re
@@ -120,6 +125,9 @@ class Client:
         self.provenance_env = provenance_env
         self.written = written
 
+    def _open(self, req, timeout):
+        return urllib.request.urlopen(req, timeout=timeout)
+
     def _request(self, path: str, body: dict | None = None, timeout: float | None = None) -> dict:
         if path not in READ_PATHS:
             return self._request_once(path, body, timeout)
@@ -149,14 +157,14 @@ class Client:
             bearer = routing.credential(reference) if reference else token()
         except routing.RoutingError as exc:
             raise QuipuError(str(exc)) from None
-        if bearer:
-            headers["Authorization"] = f"Bearer {bearer}"
         data = None if body is None else json.dumps(body).encode()
         if path == "/update" and body is not None:  # the SPARQL protocol has no JSON body; `graph` only routes it
             headers["Content-Type"] = "application/x-www-form-urlencoded"
             data = urllib.parse.urlencode({k: v for k, v in body.items() if k != "graph"}).encode()
         req = urllib.request.Request(endpoint + path, data=data, headers=headers,
                                      method="GET" if body is None else "POST")
+        if bearer:
+            req.add_unredirected_header("Authorization", f"Bearer {bearer}")
         request_timeout = timeout or self.timeout
         if self.deadline is not None:
             remaining = self.deadline - time.monotonic()
@@ -164,10 +172,13 @@ class Client:
                 raise TimedOut('Quipu replay deadline reached')
             request_timeout = min(request_timeout, remaining)
         try:
-            with urllib.request.urlopen(req, timeout=request_timeout) as resp:
-                return json.loads(resp.read() or b"{}")
+            with self._open(req, request_timeout) as resp:
+                raw = resp.read()
         except urllib.error.HTTPError as exc:
-            detail = exc.read()[:4000].decode(errors="replace")
+            try:
+                detail = exc.read()[:4000].decode(errors="replace")
+            except (http.client.HTTPException, OSError):
+                detail = "the error text was cut off"  # the status alone still counts
             retry_after = exc.headers.get("Retry-After")
             exc.close()
             if exc.code == 401:
@@ -175,9 +186,11 @@ class Client:
                                  "QUIPU_AUTH_TOKEN_FILE or ~/.config/quipu/token with an accepted one") from None
             try:
                 parsed = json.loads(detail)
-            except ValueError:
+            except (ValueError, RecursionError):
+                parsed = None
+            if not isinstance(parsed, dict):
                 parsed = {"error": detail}
-            if (exc.code == 429 and path in READ_PATHS and isinstance(parsed, dict)
+            if (exc.code == 429 and path in READ_PATHS
                     and parsed.get("code") == "read_not_started"
                     and parsed.get("read_started") is False):
                 delay = _retry_after(retry_after)
@@ -186,6 +199,13 @@ class Client:
                         f"{path} failed: HTTP 429 {str(parsed.get('error', detail))[:300]}", delay) from None
             if exc.code == 400 and path == "/knot" and "unknown rdf:type" in str(parsed.get("error", "")):
                 raise Refused([f"Not recorded: this store has no agent-memory shapes loaded ({parsed['error'][:160]})."]) from None
+            if exc.code == 400 and path == "/update":
+                # /update answers a shape refusal as one text; the shapes' own messages are in it.
+                _, found, text = str(parsed.get("error", "")).partition("Violation: ")
+                parts = text.removesuffix(". No facts were written").split("; Violation: ")
+                if found:  # drop the trailing " [blank node] (subject)" of each
+                    raise Refused(list(dict.fromkeys(
+                        re.sub(r"( \[[^\]]*\])?( \([^()\s]*\))?$", "", part) for part in parts))) from None
             if "unknown graph" in str(parsed.get("error", "")):
                 raise QuipuError("the camayoc plane graphs are not registered on this store; register and label "
                                  "them with `python3 scripts/planes.py ensure` (camayoc repo) first") from None
@@ -197,6 +217,12 @@ class Client:
             if isinstance(reason, (socket.timeout, TimeoutError)):
                 raise TimedOut(f"Quipu at {endpoint} gave no answer in time") from None
             raise Unreachable(f"Quipu unreachable at {endpoint}: {reason}") from None
+        except http.client.HTTPException as exc:
+            raise QuipuError(f"the answer to {path} was cut off or is not HTTP ({type(exc).__name__})") from None
+        try:
+            return json.loads(raw or b"{}")
+        except (ValueError, RecursionError):
+            raise QuipuError(f"the answer to {path} is not readable JSON") from None
 
     def health(self, timeout: float | None = None) -> dict:
         return self._request("/health", timeout=timeout)
@@ -228,6 +254,27 @@ class Client:
             issues = out.get("issues") or []
             raise Refused(refusal_lines(issues) or ["Not recorded: the store refused the write."], issues)
         return out
+
+    def write_if(self, turtle: dict[str, str], guard: str, actor: str, source: str) -> bool:
+        """Write one Turtle block of full IRIs per graph, only if `guard` holds. False: nothing was written.
+
+        Quipu checks the guard and writes in one transaction, so of two calls that
+        rest on the same state only the first one writes. That needs one store:
+        graphs routed to different stores are refused before anything is sent.
+        """
+        try:
+            stores = {routing.destination(self.base, "/knot", {"graph": graph}) for graph in turtle}
+        except routing.RoutingError as exc:
+            raise Refused([f"Not recorded. Nothing was written: {exc}."]) from None
+        if len(stores) != 1:
+            raise Refused(["Not recorded. Nothing was written. The memory planes are routed to different stores, "
+                           "which cannot check and write in one step."])
+        blocks = " ".join(f"GRAPH {_iri(graph)} {{ {text} }}" for graph, text in turtle.items())
+        out = self._request("/update", {"graph": next(iter(turtle)), "actor": actor, "source": source,
+                                        "update": f"INSERT {{ {blocks} }} WHERE {{ {guard} }}"})
+        if not isinstance(out, dict) or not isinstance(out.get("asserted"), int):
+            raise QuipuError("/update did not say whether it wrote")
+        return out["asserted"] > 0
 
     def delete_subjects(self, subjects: list[str], graph: str, actor: str, source: str) -> dict:
         """Retract every fact of `subjects` in one named graph; /retract only knows ROOT."""

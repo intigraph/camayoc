@@ -1,7 +1,10 @@
 """Offline synthetic delivery histories. No receiver, credentials or store."""
 
+import contextlib
+import io
 import sys
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -110,6 +113,56 @@ class AttemptTests(unittest.TestCase):
         self.assertEqual([(1, None, "uncertain", "retry"), (None, None, "reconcile", "retry"),
                           (2, None, "written", "written")], [r[1:] for r in trace.snapshot()])
         self.assertEqual(1, len({r.delivery for r in trace.snapshot()}))
+
+    def test_split_requests_logs_and_reasons_match_default(self):
+        import planes
+
+        class Accepted(io.BytesIO):
+            status = 200
+
+        def replay(child_timeout, **options):
+            spool, sent, closed = pushes(2), [], []
+            parent = urllib.error.HTTPError("http://fixture.invalid/episode", 400, "private-error",
+                                            {}, io.BytesIO(b"private-error"))
+
+            def urlopen(request, timeout=None):
+                episodes = sum(url.endswith("/episode") for url, *_ in sent)
+                sent.append((request.full_url, request.data, timeout))
+                if request.full_url.endswith("/episode"):
+                    if not episodes:
+                        raise parent
+                    closed.append(parent.closed)
+                    if child_timeout:
+                        raise TimeoutError("private-error")
+                return Accepted(b"{}")
+
+            stderr = io.StringIO()
+            with patch.object(planes, "auth_token", return_value=None), \
+                    patch.object(planes.urllib.request, "urlopen", urlopen), \
+                    patch.object(planes.quipu_auth, "write_destination",
+                                 return_value=("http://fixture.invalid", {"Authorization": "Bearer test"})), \
+                    patch.object(gi.time, "perf_counter", return_value=0.0), \
+                    contextlib.redirect_stderr(stderr):
+                counts = gi.drain_once(spool, actor="test", writer=gi.Writer(), now=1, **options)
+            self.assertTrue(closed and all(closed))
+            self.assertNotIn("private-", stderr.getvalue())
+            rows = spool.conn.execute(
+                "SELECT id, state, attempts, next_at, reason FROM deliveries ORDER BY id").fetchall()
+            return counts, sent, rows, stderr.getvalue()
+
+        split = [(1, None, "refused", "split")] * 2
+        for child_timeout, counts, children in (
+                (False, {"written": 2}, [(2, 1, "written", "written"), (3, 1, "written", "written")]),
+                (True, {"retry": 1, "stopped": 1, "deferred": 1}, [(2, 1, "uncertain", "retry")])):
+            with self.subTest(child_timeout=child_timeout):
+                baseline = replay(child_timeout)
+                self.assertEqual(counts, baseline[0])
+                self.assertEqual(len(children) + 1, baseline[3].count("github-ingress write"))
+                trace = gi.AttemptTrace()
+                self.assertEqual(baseline, replay(child_timeout, trace=trace))
+                self.assertEqual(split + children, [row[1:] for row in trace.snapshot()])
+                with patch.object(trace, "_record", side_effect=RuntimeError("private-error")):
+                    self.assertEqual(baseline, replay(child_timeout, trace=trace))
 
     def test_stopped_pass_budget_exhaustion_is_still_pending(self):
         spool, trace = pushes(), gi.AttemptTrace()

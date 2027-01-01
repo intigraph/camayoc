@@ -671,7 +671,8 @@ The first drain seeds IDs and due times from the pending run index. SQLite
 triggers track new deliveries, hydration, requeues, rescheduling, edits and
 removal in the same transaction as the change. A mapping or repository
 filter change rebuilds the derived index. Bump the scope version in
-`select_due` when changing candidate semantics. The receiver does no mapping.
+`select_due` when changing candidate semantics. The receiver does no mapping
+unless `--merge-superseded` is set.
 
 Each transaction validates up to 100 dirty deliveries or examines up to 100
 groups and supersedes at most 100 rows. It holds the SQLite writer lock for
@@ -791,6 +792,144 @@ when nothing else is due, and restores passes that a failure written in the
 meantime made necessary.
 
 [reruns]: https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs
+
+### Who reads what, and what the receiver may merge
+
+**Status: source only (2026-12-31).** `serve --merge-superseded` is off by
+default and no deployment sets it.
+
+The receiver already ignores deliveries that no reader needs (§4.1). This is
+the search behind the question of what else could go. It covered the main
+branch of Camayoc `40b264da`, Chaski `28512fa0`, Shantytown `2825cff0`, Rikuy
+`d75dc102`, Quipu `348d3db3` and Seeds `b318c3ec`. Bobbin, Yupana, Quechua,
+Tambo, Shuttle and Desire Path were searched too and have no reader. The
+private deployment repository has readers of pull request, workflow run and
+check run activity, all of kinds listed here. The stored queries
+registered in the live Quipu were compared by name and description only. The
+templates were read in source, so a live template that differs from its source
+is UNKNOWN. Quipu's built-in queries take any node, so a
+person can still look at anything. They are not counted as readers.
+
+| event and action | read by |
+|---|---|
+| every `pull_request.*` | Camayoc `queries/camayoc_github_pr_current_state.json`, `_v2` and `camayoc_github_participating_threads.json`, `scripts/github_pr_index.py:14` (feeds `camayoc_github_open_pr_states`). Chaski `github_routes.py:880` (latest state). Shantytown `shantytown/workflow_recruitment.py:76`. Seeds `src/waits.rs:570`. |
+| `pull_request.opened`, `.reopened`, `.closed`, `.ready_for_review` | also Chaski `github_notify.py:60`, `github_watch.py:121`, `github_merge_notice.py:128` (`closed`) |
+| `pull_request.labeled`, `.unlabeled` | also competency question 9 (`githubLabel`) |
+| `pull_request_review.*` | Chaski `github_routes.py:904`, `github_notify.py:64` (`submitted`). Camayoc participating threads. |
+| `pull_request_review_comment.*`, `issue_comment.*`, `discussion_comment.*` | Camayoc participating threads. Chaski `github_notify.py:64` (`created`). |
+| `issues.*` | Camayoc participating threads. Chaski `github_notify.py:61`. |
+| `discussion.created`, `.edited` | Chaski `github_notify.py:66` (`created`). Competency question 7 (both). |
+| `workflow_run.requested` | Chaski `github_routes.py:845` (pending), `activity_copy.py:36`. Seeds `src/waits.rs:641`. |
+| `workflow_run.completed` | the same, and Chaski `github_routes.py:1103` (red default branch), Camayoc `camayoc_github_default_branch_ci.json`, `scripts/github_ci_projection.py:21` |
+| `check_run.created` (another app), `.completed`, `.rerequested` | Chaski `github_routes.py:845` and `:1178` (release trigger), `activity_copy.py:36`. Camayoc `scripts/github_ci_projection.py:21`. |
+| `check_suite.completed` | No reader of the graph. The recruitment inbox reads it: Camayoc `scripts/github_recruitment_drain.py:21`, Shantytown `shantytown/recruit_adapter.py:135`. |
+| `push` of a tag | Chaski `github_routes.py:1176` (`refs/tags/<tag>` to commit) |
+| `push` of a branch | No query yet. Competency questions 5 (pushes to the default branch) and 8 (branch identity). |
+| `release.published`, `.released` | Chaski `github_routes.py:1133` and `:1163`. Competency question 5. |
+| `release.prereleased`, `.edited`, `.unpublished`, `.deleted` | No reader of the kind. The release node they carry (tag, address) is read by Camayoc `scripts/github_release_address_repair.py:82`. |
+| any unmapped event | UNKNOWN. It stays pending until the mapping has it. |
+| any event, by a query registered only in the live Quipu | UNKNOWN. The registered templates were not read. Every event is kept. |
+
+`scripts/github_graph_census.py`, `github_pr_backfill.py` and
+`github_delivery_plan.py` are offline tools over whole exports. They count or
+copy every kind.
+
+**No event or action may be dropped.** Each row has a reader or a question
+that earns it, or is unknown. `check_suite.completed` comes closest, but the
+recruitment inbox needs it.
+
+**One kind of row may be merged.** The drain never writes a pending run state
+if a newer passed state of the same run also waits (see "Bounded drain
+passes"). No reader can see such a row, whatever it reads. This holds only
+while the newer state waits: once the drain sends it, the store may still
+refuse it. But the drain only finds this out when it selects rows. While it is
+stopped, each such row keeps a place below `--max-pending`.
+
+| candidate | verdict | share of accepted deliveries |
+|---|---|---|
+| a waiting state of one run or check, when a newer passed state of it arrives | merge | at most about 17%, one `workflow_run.requested` per run. The share of runs that pass while the request still waits is UNKNOWN. |
+| the same state, when it arrives after the newer one | keep: the newer one may be in flight | part of the same 17%. How often GitHub delivers in this order is UNKNOWN. |
+| a passed Actions job (`check_run.completed`) | keep: a late failure must bring it back, and the proof needs the drain's index | about 62% with all conclusions |
+| `workflow_run.completed` | keep: read by every CI rule | about 17% |
+| everything else | keep | about 5% together. The split is UNKNOWN. |
+
+The shares are an estimate from one day of receiver counters, not from a
+spool. GitHub sends one `check_run.created` per Actions job and one
+`workflow_run.in_progress` per run attempt, and the receiver counts both when it
+ignores them. Each stands for one `completed`, and each run also for one
+`requested`. Runs cancelled before they start and repeated deliveries make
+this inexact. One read-only count gives the real split:
+
+```sql
+SELECT event, json_extract(CAST(body AS TEXT), '$.action') AS action,
+       json_extract(CAST(body AS TEXT), '$.' || event || '.conclusion') AS conclusion,
+       COUNT(*) AS deliveries
+FROM deliveries
+WHERE received_at >= unixepoch('now', '-1 day')
+GROUP BY 1, 2, 3 ORDER BY 4 DESC;
+```
+
+`drain --preview-coalescing` on a copy of the spool counts the rows the drain
+would supersede now. The receiver merges at most that many of them, because it
+leaves older states that arrive late to the drain.
+
+In a synthetic replay of 1,500 runs that all pass, 1,500 of 3,000 rows wait when
+each request arrives before its result. With all deliveries in random order,
+2,238 wait. Without the option 3,000 wait in both cases.
+
+#### The rule
+
+With `serve --merge-superseded`, storing a `workflow_run` or `check_run`
+delivery also supersedes the older waiting states of the same run, in the same
+commit. This happens only if the delivery just stored passed and is itself the
+newest known state of the run. It uses `run_candidate`, the identity rule of
+the drain, so:
+
+- Different runs, attempts, workflows, apps or jobs are never merged, even
+  with equal names.
+- A result other than `success` or `skipped` is never merged and replaces
+  nothing.
+- A missing or unclear identity or time keeps the row, and so do equal times.
+- The time GitHub gives decides which state is newer. An older state that
+  arrives after a newer one is not merged. It stays pending, as without the
+  option.
+- Nothing is merged into a row that may be in flight. The replacement is always
+  the row stored in the same commit, which no drain can have selected yet.
+- Only rows that were never tried are merged. If a newer state arrives while
+  the drain is sending the older one, that write decides: a failed one is
+  retried, a refused one is quarantined.
+- GitHub gets the same answer, and a repeated delivery ID still gets 409.
+- The recruitment inbox gets every delivery.
+
+Nothing is deleted. The merged row becomes `superseded`, keeps its body, and
+its reason reads `superseded at receive by delivery <id>`. Like the rows the
+drain supersedes, it is kept without a time limit. The state that replaces it
+is still waiting, so the drain would supersede the same row the next time it
+selects. The table therefore does not grow faster. Each merge also logs one
+line with rule, event and delivery ID, and counts in
+`camayoc_github_ingress_merged_total{event}`, which has at most two series.
+
+The rule frees places in the spool. It does not make the drain faster, because
+the drain skips these rows today. At the limit the receiver still answers 503
+before it stores anything, so a delivery that would free a place is refused as
+well.
+
+Turn it on only when the receiver and the drain run the same release. The
+receiver judges by its own mapping, and an older drain does not retry a row
+that was merged during its write. To turn it off, remove the option. Merged rows stay
+merged, as with the drain.
+
+`tests/test_github_ingress_receive_merge.py` plays the same histories with the
+rule off and on: in order, shuffled, with repeated deliveries, failed writes
+and a late failure. An older state also arrives before, during and after the
+write of the newer one, and that write succeeds, is refused for good, or times
+out and is repeated. Both write the same episodes in the same order, and every
+delivery ends in the same state. So every reader above gets the same input. The
+test also compares the answers of Camayoc's stored queries and of the CI rules.
+It does not run the readers in the other repositories.
+
+Anyone who adds a reader of `check_suite` or of a run state between two others
+must update this table first.
 
 ### Write log
 

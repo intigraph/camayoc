@@ -261,6 +261,32 @@ Set `--mode off`. The command then reads nothing and changes nothing; the state
 stays, and a later `report` or `send` continues from it. If the pause is long,
 silence the alarms or remove the metrics file, which `off` leaves as it is.
 
+## Losses by event
+
+Active runs read `mappings/github.json` before contacting GitHub. An unreadable
+file exits with code 2 and its path. Check that the mapping is installed
+alongside the scripts in the same directory layout as the repository.
+
+Complete passes write these gauges with the prefix `camayoc_github_redelivery_`.
+Each open delivery counts once until confirmed, even after a retry.
+
+- `open_gaps_by_event{event="…"}` counts open gaps of any age.
+- `oldest_open_gap_age_by_event_seconds{event="…"}` gives the age of the
+  oldest first attempt, or zero for an empty group.
+- `recent_gaps{event="…"}` counts open gaps first attempted in the three hours
+  ending at pass start. An attempt exactly three hours old is excluded.
+- `recent_gaps_busiest_hour` counts the largest group of recent gaps across
+  all events in a sliding hour. Attempts exactly 60 minutes apart fall in
+  separate windows.
+
+The event gauges always include `push`, `pull_request` and `issue_comment`.
+Other mapped events appear while they have open gaps. Unmapped events share
+`other`. Ignored deliveries stay excluded.
+
+Partial and unknown passes omit all four gauges. Check `reason` and
+`last_success_timestamp_seconds` with the same prefix before interpreting
+missing or stale data. A missing gauge does not establish zero losses.
+
 ## Alarms
 
 Install these rules where the metrics are collected. The numbers fit an hourly

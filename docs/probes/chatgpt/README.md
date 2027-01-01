@@ -40,6 +40,34 @@ and impersonation fails before storage. A chat preference written for the
 mapped operator returns the same IRI and value on recall. A simulated pending
 card cannot authorize declaration.
 
+### Retry after expiry
+
+The rehearsal also sends one `record_decision` with an expired token, repeats it
+with a fresh token for the same operator, drops that reply and sends it again.
+All three use the same JSON-RPC `id`. Observed:
+
+| Attempt | Reply | Store |
+| --- | --- | --- |
+| Expired token | 401 `invalid_token` | Not read or written |
+| Fresh token, reply never read | Sent by the server | One proposal |
+| Same message again | 200 with the first proposal's IRI. Nothing marks it as a replay | Unchanged |
+
+The JSON-RPC `id` is **not** an idempotency key. The server only echoes it. The
+duplicate is prevented because the content equals the current record on the same
+key. The limits follow from that:
+
+- The same `id` with other content is a new write that supersedes the first.
+- A replay that arrives after such a change is also a new write, so the older
+  content becomes current again. Before resending a write whose reply was lost,
+  recall it first if someone may have changed it since.
+- Two copies in flight at the same time were not tested.
+
+The card desk is a stand-in here. Both attempts ask it for the card of the same
+proposal and item revision. The [handoff tests](../../../tests/test_connector_handoff.py)
+cover that no second card appears.
+
+### What this leaves open
+
 This covers neither an actual ChatGPT request trace nor Quipu shape enforcement,
 OAuth exchange or passkey verification. The [connector tests](../../../tests/test_connector_core.py)
 cover token audience and graph limits. The [write suite](../../../tests/test_connector_writes.py)

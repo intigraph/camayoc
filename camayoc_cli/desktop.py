@@ -1,16 +1,22 @@
 """Self-contained desktop memory. No inherited fleet endpoint or interface tools."""
 from __future__ import annotations
 
+from contextlib import closing
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import signal
 import socket
+import stat
 import sys
 import time
 
 from . import initialize, mcp, memory, quipu, store_guard
+
+#: A server.log above this size becomes server.previous.log at the next start.
+LOG_LIMIT = 5 * 1024 * 1024
 
 
 def handle(message):
@@ -22,9 +28,10 @@ def handle(message):
             'tools': json.loads(mcp.TOOLS.read_text())['tools']}}
     if isinstance(message, dict) and message.get('method') == 'tools/call':
         params = message.get('params')
-        params = params if isinstance(params, dict) else {}
-        name = params.get('name')
-        if name not in mcp._routes():
+        name = params.get('name') if isinstance(params, dict) else None
+        if isinstance(params, dict) and not isinstance(name, str):
+            return mcp.invalid_params(message['id'], 'tool name must be a string')
+        if name is None or name not in mcp._routes():
             return {'jsonrpc': '2.0', 'id': message.get('id'), 'result': {
                 'content': [{'type': 'text', 'text': 'Unknown memory tool'}], 'isError': True}}
         args = params.get('arguments')
@@ -71,7 +78,77 @@ def main():
         return 3
 
 
+def _scratch(state):
+    # Quipu keeps one private derivation next to the database. Never guess
+    # between multiple jobs, follow links or traverse Windows junctions.
+    jobs = [p for p in state.iterdir() if re.fullmatch(r'\.owl-job-[0-9a-f]{64}', p.name)]
+    if len(jobs) != 1:
+        raise quipu.QuipuError('Cannot identify desktop memory scratch data.')
+    job = jobs[0]
+    info = job.lstat()
+    if (not stat.S_ISDIR(info.st_mode)
+            or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise quipu.QuipuError('Unsafe desktop memory scratch directory.')
+    # Quipu replaces the snapshot inside the same directory on a new
+    # capture. Compare file identities only, without opening either database.
+    snapshot = (job / 'snapshot.sqlite').lstat()
+    if (not stat.S_ISREG(snapshot.st_mode)
+            or getattr(snapshot, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise quipu.QuipuError('Unsafe desktop memory scratch file.')
+    return job, snapshot
+
+
+def _prepare_log(state):
+    """Bound server.log before this session's first server opens it.
+
+    The caller holds the store's lock. Windows cannot rename an open file, so
+    this never happens while a server runs, and not before a second server of
+    the same session: server.log keeps every line of a start that fails.
+    """
+    log, previous = state / 'server.log', state / 'server.previous.log'
+    for path in (log, previous):
+        try:
+            regular = stat.S_ISREG(path.lstat().st_mode)
+        except FileNotFoundError:
+            continue
+        if not regular:
+            raise quipu.QuipuError(f'Desktop {path.name} must be a regular file, not a link or folder.')
+    try:
+        if log.exists():
+            log.chmod(0o600)
+            if log.stat().st_size > LOG_LIMIT:
+                try:
+                    os.replace(log, previous)
+                except OSError as exc:
+                    # A long log is no reason to refuse memory. The next start tries again.
+                    print(f'camayoc: server.log could not be moved and keeps growing: {exc}', file=sys.stderr)
+        os.close(os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600))
+    except OSError as exc:
+        raise quipu.QuipuError(f'Cannot write desktop server.log: {exc}') from exc
+
+
 def run(state, guard):
+    _prepare_log(state)
+    try:
+        _start(state, guard)
+    except initialize.IncompatibleScratch:
+        # The guard owns one server for its lifetime. Reacquire the lock
+        # after reaping it and reject a replacement job in the intervening gap.
+        job, original = _scratch(state)
+        guard.close()
+        with closing(store_guard.Guard(state, store_guard.DESKTOP_LOCK)) as replacement:
+            current, info = _scratch(state)
+            if current != job or not os.path.samestat(original, info):
+                raise quipu.QuipuError('Desktop memory scratch data changed during restart.')
+            job.rename(state / ('.previous-owl-job-' + secrets.token_hex(16)))
+            # No recursion. A second refusal ends startup. Keep the old
+            # directory intact even if the new server is interrupted.
+            _start(state, replacement)
+            return _serve()
+    return _serve()
+
+
+def _start(state, guard):
     binary = Path(sys.executable).resolve().parent / ('quipu-server.exe' if sys.platform == 'win32' else 'quipu-server')
     if not binary.is_file():
         raise quipu.QuipuError('Bundled quipu-server is missing.')
@@ -111,6 +188,9 @@ def run(state, guard):
     # writer until setup returns, so an inline load blocks nobody. The
     # opt-in still prefers deferred where the bundled store supports it.
     initialize.run('owner', 'claude-desktop', project=state, allow_inline=True)
+
+
+def _serve():
     for line in sys.stdin:
         try:
             reply = handle(json.loads(line))

@@ -109,6 +109,52 @@ class OneAttempt(unittest.TestCase):
                 self.assertEqual(2 if again else 1, transport.posts)
                 self.assertEqual(0 if again else 1, len(list(self.journal.directory.glob(f"*-{number}.json"))))
 
+    def test_out_of_order_replies_keep_each_proposals_card_on_replay(self):
+        first, second = TUPLE["decision"], "https://example.test/d/2"
+        seed, revision = TUPLE["seed"], TUPLE["itemRevision"]
+        fields = {iri: {**writes.RIKUY["fields"], "decidedIn": [seed], "chose": [choice]}
+                  for iri, choice in ((first, "Print on paper"), (second, "Publish online"))}
+        expected = {iri: card.request_id(iri, data) for iri, data in fields.items()}
+        self.assertNotEqual(expected[first], expected[second])
+        cards, posts, completed, pending = {}, [], [], []
+
+        def look(iri):
+            return fields[iri], False, cards.get(iri), {"status": "proposed", "signed": False}
+
+        def post(body):
+            proposal = handoff.decode(body)
+            iri = proposal["decision"]
+            posts.append((iri, proposal["request"]))
+            request = card.build_request(iri, fields[iri], revision=1, item_revision=revision,
+                                         expires_at=1900000000 + len(posts))
+            cards[iri] = request
+            # Finish the other desk's handoff before returning the first reply.
+            if len(posts) == 1:
+                submit(second)
+                pending.extend(handoff.decode(path.read_bytes()) for path in self.journal.directory.glob("*.json"))
+            return 201, raw({**proposal, "outcome": "created", "requestRevision": 1,
+                             "expiresAt": request["expiresAt"]})
+
+        transport = Transport(None)
+        transport.post = post
+        curator = handoff.Curator(transport, self.journal)
+
+        def submit(iri):
+            desk = card.CardDesk(None, None, curator=curator, clock=lambda: 1800000000)
+            desk.look = look
+            desk.item = lambda item: (item, revision)
+            result = desk.hand_over(iri, seed, revision)
+            completed.append((iri, result["card"], result["published"]))
+
+        submit(first)
+        self.assertEqual([{**TUPLE, "request": expected[first]}], pending)
+        self.assertEqual([], list(self.journal.directory.iterdir()))
+        submit(first)
+        submit(second)
+        self.assertEqual([(second, expected[second], True), (first, expected[first], True),
+                          (first, expected[first], False), (second, expected[second], False)], completed)
+        self.assertEqual([(first, expected[first]), (second, expected[second])], posts)
+
     def test_a_journal_that_cannot_be_cleaned_changes_no_answer(self):
         transport = Transport((409, raw({"outcome": "conflict"})))
         curator = handoff.Curator(transport, self.journal)
@@ -133,6 +179,62 @@ class OneAttempt(unittest.TestCase):
             with self.assertRaises(handoff.NotSent):
                 call()
         self.assertEqual(0, transport.posts)
+
+
+class TwoProposals(unittest.TestCase):
+    """One handoff has no known end. Another one, for another proposal, does not depend on it."""
+
+    LOST = TUPLE
+    # The same item revision on purpose: only the request tells the two journal entries apart.
+    OTHER = {**TUPLE, "decision": "https://example.test/d/2", "seed": B["itemPrefix"] + "demo-2",
+             "request": "urn:camayoc:decision-request:" + "cd" * 32}
+    RECEIPT = {"outcome": "created", **OTHER, "requestRevision": 1, "expiresAt": 1900000000}
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.directory, self.posts, self.transport = Path(temp.name), [], Transport(None)
+        self.transport.post = self.answer
+
+    def answer(self, body):
+        """The mock curator: no answer for the one proposal, a receipt for the other."""
+        self.posts.append(handoff.decode(body))
+        if self.posts[-1] == self.LOST:
+            raise TimeoutError()
+        return 201, raw(self.RECEIPT)
+
+    def restarted(self):
+        """A connector that knows only what is on disk."""
+        return handoff.Curator(self.transport, handoff.Journal(self.directory))
+
+    def pending(self):
+        return {path.name: handoff.decode(path.read_bytes()) for path in self.directory.iterdir()}
+
+    def test_a_lost_answer_does_not_hold_up_another_proposal_after_a_restart(self):
+        with self.assertRaises(handoff.Unresolved):
+            self.restarted().send(self.LOST)
+        self.assertEqual([self.LOST], list(self.pending().values()))
+        curator = self.restarted()
+        self.assertEqual(self.RECEIPT, curator.send(self.OTHER))
+        for sender in (curator, self.restarted()):
+            with self.assertRaisesRegex(handoff.Unresolved, "was not sent again"):
+                sender.send(self.LOST)
+        self.assertEqual([self.LOST, self.OTHER], self.posts)
+        self.assertIn(self.LOST, self.pending().values())
+
+    def test_settling_one_handoff_keeps_the_evidence_of_the_other(self):
+        with self.assertRaises(handoff.Unresolved):
+            self.restarted().send(self.LOST)
+        evidence = self.pending()
+        curator = self.restarted()
+        curator.send(self.OTHER)
+        self.assertEqual(2, len(self.pending()))
+        curator.settle(self.OTHER)
+        self.assertEqual(evidence, self.pending(), "the same file still names the same proposal")
+        with self.assertRaisesRegex(handoff.Unresolved, "was not sent again"):
+            self.restarted().send(self.LOST)
+        self.assertEqual([self.LOST, self.OTHER], self.posts)
+        self.assertEqual(([self.LOST], evidence), (list(evidence.values()), self.pending()))
 
 
 class Listener(http.server.BaseHTTPRequestHandler):
@@ -267,6 +369,7 @@ class MutualTls(unittest.TestCase):
         cards.write_text(json.dumps({"boundary": B, "operators": {"Operator": {**writes.WHO, "audience": "x"}}}))
         env = {"CONNECTOR_RESOURCE": core.RESOURCE, "CONNECTOR_ISSUER": core.ISSUER,
                "CONNECTOR_INTROSPECTION_URL": "http://x/i", "CONNECTOR_SUBJECTS": "op-1=Operator",
+               "CONNECTOR_CLIENTS": "chat-app",
                "CONNECTOR_READ_GRAPHS": core.ALLOWED[0], "CONNECTOR_CARD_FILE": str(cards)}
         on = {**env, "CONNECTOR_CURATOR_HANDOFF": "on", "CONNECTOR_CURATOR_FILE": str(path)}
         path.write_text(json.dumps(good))

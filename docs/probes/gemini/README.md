@@ -19,6 +19,55 @@ only the HTTP boundary is covered. The scratch fixture uses a disposable
 store and test curator. A configured curator and human signing path are
 separate prerequisites for real decision proposals.
 
+### Pinned issuer exchange
+
+**Passed offline** with Go 1.27.5 and Python 3 OAuthLib 3.3.1. Supply a local
+Git checkout containing `github.com/tailscale/tsidp` commit
+`a2a5cff0b782dc90dca3de801212dc0816854b70` and a file proxy containing the
+server test dependencies from its go.mod and go.sum. Run from the repository
+root with OAuthLib importable by `python3 -I`.
+
+```sh
+docs/probes/gemini/run.sh /path/to/tsidp "$(go env GOMODCACHE)/cache/download"
+```
+
+The runner exports the pinned tree into scratch space and uses disposable
+module and build caches. Go reads only the file proxy with the pinned module
+files read-only. Checksum database lookups and toolchain downloads are disabled.
+
+The [probe](gemini_probe_test.go) uses tsidp's own test signer and synthetic
+WhoIs response with a single user and MCP resource grant. The
+[OAuthLib client](client.py) passes requests and responses through pipes.
+The real server mux handles tailnet browser requests and Basic-authenticated
+token requests with the Funnel marker. No listener, relay or MCP call is needed.
+
+| Case | Authorization | Token exchange |
+| --- | --- | --- |
+| Changed callback | 400 invalid_request without Location | No exchange |
+| Matching callback and S256 verifier | 302 | 200 Bearer with exact MCP resource |
+| Changed verifier | 302 | 400 invalid_grant, code verification failed |
+| Changed exchange redirect | 302 | 400 invalid_request, redirect_uri mismatch |
+
+Each 302 returned a distinct code and matching state to the exact synthetic
+callback. The four cases above were unchanged from
+`ac61632fd213c1757a94762547be6c23ccd31bce`. Google discovery and relay
+behavior remain open.
+
+The same probe also checked three token requests on both revisions.
+The refresh requests omit `resource` to exercise the inherited grant.
+The first uses the matching callback exchange's refresh token. The second
+uses the rotated token after removing the synthetic user's grant from WhoIs.
+
+| Token request | ac61632f | a2a5cff0 |
+| --- | --- | --- |
+| Refresh while still allowed | 200 | 200 with the exact MCP resource |
+| Refresh after revocation | 200 | 400 invalid_grant, previously granted resources are no longer authorized |
+| Verifier after a 302 without a challenge | 200 | 400 invalid_grant, code_verifier sent but no code_challenge was used |
+
+To reproduce the negative control, change only the runner's `pin` in a
+scratch copy of this directory to the earlier revision. Expect the last two
+rows to fail the current assertions.
+
 ## Before a human connects
 
 - [ ] Obtain explicit approval for exposure, account linking and the test data.

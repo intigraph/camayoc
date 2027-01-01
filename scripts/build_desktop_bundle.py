@@ -72,7 +72,9 @@ def main():
         subprocess.run(['ditto', '-c', '-k', '--norsrc', str(stage), str(artifact)], check=True)
     else:
         subprocess.run([*mcpb, 'pack', str(stage), str(artifact)], check=True)
-    print(artifact)
+    # A legacy console encoding may lack characters of the path; the build is done.
+    encoding = sys.stdout.encoding or 'utf-8'
+    print(str(artifact).encode(encoding, 'backslashreplace').decode(encoding))
 
 
 if __name__ == '__main__':
