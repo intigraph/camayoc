@@ -284,6 +284,14 @@ Claude Desktop itself installs an update, or an upgrade on a real user's machine
 with an existing store. It covers v0.1.21 as the only old version, and a change
 of the bundled store version only when the two bundles contain different ones.
 The manual acceptance steps below stay open.</p>
+<p>On Windows x64 the two bundles do contain different stores: Quipu 0.19.13 in
+v0.1.21 and 0.19.27 in the new one. Quipu 0.19.27 cannot continue the derivation
+folder (<code>.owl-job-…</code>) of 0.19.13, so the connector stops the server, renames the
+folder to <code>.previous-owl-job-…</code> and starts the server again. The Windows job
+passes <code>--expect-retained-store-folder</code>, which also requires that this is the same
+folder, renamed, and that a restart leaves it unchanged. Nothing removes such a
+folder later. In tests it took 884,736 bytes (about 0.9 MB), whether the store held
+1, 40 or 150 decisions.</p>
 <h3 id="developer-id-signing-and-notarization"><a class="header" href="#developer-id-signing-and-notarization">Developer ID signing and notarization</a></h3>
 <p>With Developer ID credentials configured, the macOS job signs every Mach-O file
 in the frozen <code>cy</code>, its embedded Python framework and <code>quipu-server</code> with the
@@ -340,7 +348,7 @@ launches <code>server/cy.exe desktop-mcp</code>, alongside <code>server/quipu-se
 Native Windows byte-range locking holds the database for the whole MCP session
 and refuses a second session, just as the existing macOS lock does.</p>
 <p>The desktop workflow builds Windows x64 on <code>windows-latest</code>, using the released
-<code>quipu-ai-v0.19.13</code> Windows archive. It checks the archive against both a pinned
+<code>quipu-ai-v0.19.27</code> Windows archive. It checks the archive against both a pinned
 SHA256 and the publisher checksum before extracting it. The executable checksum
 and store version are included in the bundle receipt. macOS retains its existing
 store pin. Every platform must pass its native manifest smoke before the release
