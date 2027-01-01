@@ -112,6 +112,15 @@ with an existing store. It covers v0.1.21 as the only old version, and a change
 of the bundled store version only when the two bundles contain different ones.
 The manual acceptance steps below stay open.
 
+On Windows x64 the two bundles do contain different stores: Quipu 0.19.13 in
+v0.1.21 and 0.19.27 in the new one. Quipu 0.19.27 cannot continue the derivation
+folder (`.owl-job-…`) of 0.19.13, so the connector stops the server, renames the
+folder to `.previous-owl-job-…` and starts the server again. The Windows job
+passes `--expect-retained-store-folder`, which also requires that this is the same
+folder, renamed, and that a restart leaves it unchanged. Nothing removes such a
+folder later. In tests it took 884,736 bytes (about 0.9 MB), whether the store held
+1, 40 or 150 decisions.
+
 ### Developer ID signing and notarization
 
 With Developer ID credentials configured, the macOS job signs every Mach-O file
@@ -180,7 +189,7 @@ Native Windows byte-range locking holds the database for the whole MCP session
 and refuses a second session, just as the existing macOS lock does.
 
 The desktop workflow builds Windows x64 on `windows-latest`, using the released
-`quipu-ai-v0.19.13` Windows archive. It checks the archive against both a pinned
+`quipu-ai-v0.19.27` Windows archive. It checks the archive against both a pinned
 SHA256 and the publisher checksum before extracting it. The executable checksum
 and store version are included in the bundle receipt. macOS retains its existing
 store pin. Every platform must pass its native manifest smoke before the release

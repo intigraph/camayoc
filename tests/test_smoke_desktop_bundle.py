@@ -135,13 +135,13 @@ class SmokeUpgrade(unittest.TestCase):
         self.root = Path(tmp.name).resolve()
         self.previous = synthetic_bundle(self.root, 'old', "trace('old bundle')")
 
-    def upgrade(self, artifact, folder):
+    def upgrade(self, artifact, folder, **options):
         profile = self.root / folder
         profile.mkdir()
         with patch.object(smoke_desktop_bundle.tempfile, 'TemporaryDirectory') as directory:
             directory.return_value.__enter__.return_value = str(profile)
             try:
-                smoke_desktop_bundle.smoke_upgrade(artifact, self.previous)
+                smoke_desktop_bundle.smoke_upgrade(artifact, self.previous, **options)
             finally:
                 self.events = (profile / 'events').read_text().splitlines()
 
@@ -181,3 +181,35 @@ class SmokeUpgrade(unittest.TestCase):
         self.previous = synthetic_bundle(self.root, 'inside old', inside)
         with self.assertRaisesRegex(AssertionError, 'decision lost after upgrade'):
             self.upgrade(synthetic_bundle(self.root, 'inside new', inside), 'inside')
+
+    def test_old_store_folder_must_be_set_aside_and_kept(self):
+        job = "job = database.parent / ('.owl-job-' + 'a' * 64); "
+        kept = "kept = database.parent / '.previous-owl-job-1'; "
+        move = job + kept + "job.exists() and job.rename(kept)"
+        self.previous = synthetic_bundle(
+            self.root, 'scratch old',
+            job + "job.mkdir(parents=True); (job / 'snapshot.sqlite').write_text('snapshot')")
+        for name, at_launch, failure in (
+            ('set aside', move, None),
+            ('left in place', "pass", 'not set aside'),
+            ('deleted', job + "import shutil; shutil.rmtree(job, ignore_errors=True)", 'not set aside'),
+            ('copied', job + kept + "import shutil; kept.exists() or shutil.copytree(job, kept)", 'not set aside'),
+            ('emptied', move + "; (kept / 'snapshot.sqlite').write_text('')", 'lost its snapshot'),
+            ('deleted later', "'after-upgrade' in load() and __import__('shutil').rmtree("
+                              "database.parent / '.previous-owl-job-1'); "
+                              + job + kept + "job.exists() and job.rename(kept)", 'changed after restart'),
+        ):
+            with self.subTest(name):
+                artifact = synthetic_bundle(self.root, name, at_launch)
+                if failure is None:
+                    self.upgrade(artifact, name, retained=True)
+                else:
+                    with self.assertRaisesRegex(AssertionError, failure):
+                        self.upgrade(artifact, name, retained=True)
+
+    def test_retained_folder_option_needs_a_previous_bundle(self):
+        run = subprocess.run(
+            [sys.executable, smoke_desktop_bundle.__file__, self.previous, '--expect-retained-store-folder'],
+            capture_output=True, text=True, timeout=120)
+        self.assertEqual(run.returncode, 2)
+        self.assertIn('requires --previous', run.stderr)

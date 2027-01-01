@@ -181,8 +181,8 @@ jobs:
   windows-bundle:
     runs-on: windows-latest
     env:
-      STORE_VERSION: quipu-ai-v0.19.13
-      STORE_ARCHIVE_SHA256: a647e4be1b105858296766e754a21ae4e9802104d424bbde0b95a503f4bc2c1d
+      STORE_VERSION: quipu-ai-v0.19.27
+      STORE_ARCHIVE_SHA256: 4c4e866949d860256370772f3391e47ee6df334bdda9da70464833e784362660
       PREVIOUS_SHA256: 9f312065e4bfe11d5e3eb09af9195c48cdff1ba80e7c9dffd666e6d6e0cb38dd
     steps:
       - uses: actions/checkout@v4
@@ -239,7 +239,7 @@ jobs:
           $actual = (Get-FileHash "previous/$asset" -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($actual -ne $env:PREVIOUS_SHA256) { throw 'Previous bundle checksum mismatch' }
           $bundle = Get-Item bundles/*-windows-x64.mcpb
-          python scripts/smoke_desktop_bundle.py $bundle.FullName --previous "previous/$asset"
+          python scripts/smoke_desktop_bundle.py $bundle.FullName --previous "previous/$asset" --expect-retained-store-folder
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
