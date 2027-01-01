@@ -25,6 +25,25 @@ Inherited Quipu endpoints and credentials are ignored. State stays in
 Closing the MCP session stops its server, also when Claude Desktop kills `cy`.
 Removing the extension preserves memory.
 
+## The server log
+
+The bundled server writes to `server.log` in the state folder. At startup, a log
+above 5 MiB is renamed to `server.previous.log`, which replaces the one before, so
+at most two log files exist. On macOS and Linux only your account can read them. On
+Windows they have the permissions of your `%APPDATA%` folder. The size is checked
+only at startup: one long session can take the file past 5 MiB. On Linux, with Quipu
+0.14.1, a startup wrote about 86 kB and each recorded decision about 10 kB. With
+0.19.27 it was about 172 kB and 30 kB.
+
+If the log cannot be renamed, for example because a leftover server on Windows
+still has it open, memory starts anyway and the log keeps growing until a later
+start can rename it. If `server.log` cannot be written, or either name is a link or
+a folder, memory does not start and the error says so.
+
+In tests with both versions, the log held no text of a decision or preference and
+no credential. It does hold names you mention, such as a person or a subject, the
+name of your computer and the path of the state folder. Read it before you share it.
+
 ## If memory is unavailable after an upgrade
 
 Read the Camayoc extension log in Claude Desktop before retrying. Exit code 3
@@ -37,7 +56,8 @@ the detail that follows.
 - **Leftover file.** An unlocked `desktop.lock` does not block startup.
   Leave it in place. The file alone cannot tell you whether a server is running.
 - **Startup or initialization failed.** If the bundled store exited, check
-  `server.log` in the state folder below. Initialization can also fail after
+  `server.log` in the state folder below. It always holds the lines of the
+  latest start. Initialization can also fail after
   the server starts, for example during query registration. Neither error
   proves an old server is running.
 
