@@ -1,4 +1,5 @@
 """Real HTTPS handoffs over loopback with temporary keys and an in-memory desk."""
+import errno
 import ipaddress
 import json
 import os
@@ -90,8 +91,8 @@ class Listener(unittest.TestCase):
         self.settings.write_text(json.dumps({**config, **overrides}))
         return self.settings
 
-    def start(self, server="server"):
-        self.server = listener.listen(self.configure(server), desk=self.desk, publish=self.publish)
+    def start(self, server="server", port=0):
+        self.server = listener.listen(self.configure(server, port=port), desk=self.desk, publish=self.publish)
         self.addCleanup(self.server.server_close)
         self.server.receiver.post = Mock(wraps=self.server.receiver.post)
         self.post = self.server.receiver.post
@@ -121,6 +122,40 @@ class Listener(unittest.TestCase):
         self.assertEqual(len(logs.records), 2)
         for record in logs.records:
             self.assertRegex(record.getMessage(), rf'^time=\d+ status=20[01] outcome=(created|existing) caller="{CALLER}"$')
+
+    def serve_until_closed(self):
+        """Post once and let the server close first, so its port keeps a closed connection."""
+        conn = self.client()._connect()
+        try:
+            conn.send(f"POST {contract.PATH} HTTP/1.1\r\nContent-Length: {len(BODY)}\r\n\r\n".encode() + BODY)
+            reply = conn.sock.recv(4096)
+            # Below TLS: reading the end through TLS sends an alert, which resets the connection.
+            self.assertEqual(b"", socket.socket.recv(conn.sock, 1))
+        finally:
+            conn.close()
+        return int(reply.split()[1])
+
+    def test_restart_on_same_port(self):
+        self.start()
+        port = self.server.server_address[1]
+        self.assertEqual(201, self.serve_until_closed())
+        self.server.shutdown()
+        self.server.server_close()
+        self.start(port=port)
+        self.assertEqual(port, self.server.server_address[1])
+        self.assertEqual(200, self.serve_until_closed())
+
+    def test_second_server_on_same_port(self):
+        self.start()
+        port = self.server.server_address[1]
+        for served in (False, True):
+            with self.subTest(served=served):
+                if served:
+                    self.assertEqual(201, self.serve_until_closed())
+                with self.assertRaises(OSError) as refused:
+                    listener.listen(self.configure(port=port), desk=self.desk, publish=self.publish).server_close()
+                self.assertEqual(errno.EADDRINUSE, refused.exception.errno)
+        self.assertEqual(200, self.serve_until_closed())
 
     def rejected_by_tls(self, client):
         with self.assertRaises((contract.NotSent, ssl.SSLError, ConnectionError)):

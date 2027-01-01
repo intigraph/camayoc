@@ -70,6 +70,9 @@ def listen(settings=None, *, desk, publish):
 
 
 class _Server(socketserver.ThreadingMixIn, socketserver.TCPServer):
+    # Closed connections must not block a restart. A second live listener is still refused.
+    allow_reuse_address = True
+
     def __init__(self, address, port, tls, receiver):
         self.address_family = socket.AF_INET6 if address.version == 6 else socket.AF_INET
         self.tls, self.receiver = tls, receiver
