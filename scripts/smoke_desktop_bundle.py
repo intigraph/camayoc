@@ -164,13 +164,47 @@ def check_recall(call, kind, saved, when, **filters):
         raise AssertionError(f'{kind} lost {when}: {result}')
 
 
-def smoke_upgrade(artifact, previous):
-    """Records of the previous bundle must survive its replacement by the new one."""
+def scratch(state, prefix):
+    """The store's private derivation folders: name, identity and file contents of each."""
+    return [(folder.name, (folder.stat().st_dev, folder.stat().st_ino),
+             {f.name: f.read_bytes() for f in folder.iterdir()})
+            for folder in sorted(state.iterdir()) if folder.name.startswith(prefix)]
+
+
+def check_set_aside(state, before):
+    """The upgrade must have renamed the one old folder, not copied or deleted it.
+
+    Its content may differ from `before`: the new store refreshes the snapshot in
+    the folder before it refuses it.
+    """
+    kept = scratch(state, '.previous-owl-job-')
+    if len(before) != 1 or [identity for _, identity, _ in kept] != [before[0][1]]:
+        raise AssertionError(f'Old store folder not set aside: {[f[:2] for f in before]} became '
+                             f'{[f[:2] for f in kept]}')
+    [(name, _, files)] = kept
+    if not files.get('snapshot.sqlite'):
+        raise AssertionError('Old store folder lost its snapshot')
+    print(f'Old store folder {before[0][0]} kept as {name}: '
+          f'{sum(map(len, files.values()))} bytes in {len(files)} files, '
+          f'store.db {(state / "store.db").stat().st_size} bytes', flush=True)
+    return kept
+
+
+def smoke_upgrade(artifact, previous, retained=False):
+    """Records of the previous bundle must survive its replacement by the new one.
+
+    With `retained`, the new store cannot continue the old one's derivation folder:
+    the upgrade must also set that folder aside and keep it.
+    """
     for role, path in (('previous', previous), ('new', artifact)):
         with zipfile.ZipFile(path) as archive:
             version = json.loads(archive.read('manifest.json'))['version']
+            store = 'not recorded'
+            if 'quipu-source.json' in archive.namelist():
+                store = json.loads(archive.read('quipu-source.json'))['version']
         digest = hashlib.sha256(Path(path).read_bytes()).hexdigest()
-        print(f'Upgrade proof on {platform.platform()}: {role} bundle {version} sha256 {digest}', flush=True)
+        print(f'Upgrade proof on {platform.platform()}: {role} bundle {version} '
+              f'store {store} sha256 {digest}', flush=True)
     with tempfile.TemporaryDirectory(prefix='camayoc-desktop-') as tmp:
         root = Path(tmp).resolve()
         bundle = root / BUNDLE_FOLDER
@@ -181,6 +215,7 @@ def smoke_upgrade(artifact, previous):
                               topic='before-upgrade', door='two-way', chose='Keep this across upgrades.')
             preference = record(call, 'preference', 'Short answers.', person='owner', context='chat',
                                 topic='answer-length', prefers='Short answers.')
+        before = scratch(state, '.owl-job-')
         # An extension update replaces the whole folder; nothing in it may hold memory.
         shutil.rmtree(bundle)
         unpack(artifact, bundle)
@@ -189,10 +224,16 @@ def smoke_upgrade(artifact, previous):
             check_recall(call, 'preference', preference, 'after upgrade', person='owner')
             later = record(call, 'decision', 'Record after upgrades too.', by='owner', about='owner',
                            topic='after-upgrade', door='two-way', chose='Record after upgrades too.')
+        if retained:
+            kept = check_set_aside(state, before)
         with session(bundle, root, env, state) as call:
             check_recall(call, 'decision', decision, 'after restart', topic='before-upgrade')
             check_recall(call, 'preference', preference, 'after restart', person='owner')
             check_recall(call, 'decision', later, 'after restart', topic='after-upgrade')
+        if retained:
+            if scratch(state, '.previous-owl-job-') != kept:
+                raise AssertionError('Old store folder changed after restart')
+            print('Old store folder unchanged after restart', flush=True)
         print('Upgrade proof passed: old decision and preference recalled, new decision recorded, restart.')
 
 
@@ -200,8 +241,12 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('artifact', type=Path)
     parser.add_argument('--previous', type=Path, help='older bundle to upgrade from; runs the upgrade proof instead')
+    parser.add_argument('--expect-retained-store-folder', action='store_true',
+                        help='with --previous: the upgrade must set the old store folder aside and keep it')
     args = parser.parse_args()
+    if args.expect_retained_store_folder and not args.previous:
+        parser.error('--expect-retained-store-folder requires --previous')
     if args.previous:
-        smoke_upgrade(args.artifact.resolve(), args.previous.resolve())
+        smoke_upgrade(args.artifact.resolve(), args.previous.resolve(), args.expect_retained_store_folder)
     else:
         smoke(args.artifact.resolve())
