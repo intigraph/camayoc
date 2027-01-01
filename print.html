@@ -673,6 +673,21 @@ Inherited Quipu endpoints and credentials are ignored. State stays in
 <code>~/Library/Application Support/Camayoc</code>, independently of extension upgrades.
 Closing the MCP session stops its server, also when Claude Desktop kills <code>cy</code>.
 Removing the extension preserves memory.</p>
+<h2 id="the-server-log"><a class="header" href="#the-server-log">The server log</a></h2>
+<p>The bundled server writes to <code>server.log</code> in the state folder. At startup, a log
+above 5 MiB is renamed to <code>server.previous.log</code>, which replaces the one before, so
+at most two log files exist. On macOS and Linux only your account can read them. On
+Windows they have the permissions of your <code>%APPDATA%</code> folder. The size is checked
+only at startup: one long session can take the file past 5 MiB. On Linux, with Quipu
+0.14.1, a startup wrote about 86 kB and each recorded decision about 10 kB. With
+0.19.27 it was about 172 kB and 30 kB.</p>
+<p>If the log cannot be renamed, for example because a leftover server on Windows
+still has it open, memory starts anyway and the log keeps growing until a later
+start can rename it. If <code>server.log</code> cannot be written, or either name is a link or
+a folder, memory does not start and the error says so.</p>
+<p>In tests with both versions, the log held no text of a decision or preference and
+no credential. It does hold names you mention, such as a person or a subject, the
+name of your computer and the path of the state folder. Read it before you share it.</p>
 <h2 id="if-memory-is-unavailable-after-an-upgrade"><a class="header" href="#if-memory-is-unavailable-after-an-upgrade">If memory is unavailable after an upgrade</a></h2>
 <p>Read the Camayoc extension log in Claude Desktop before retrying. Exit code 3
 and <code>camayoc: local memory unavailable</code> cover several startup errors. Check
@@ -684,7 +699,8 @@ the first session so its guard can stop the server and release the lock.</li>
 <li><strong>Leftover file.</strong> An unlocked <code>desktop.lock</code> does not block startup.
 Leave it in place. The file alone cannot tell you whether a server is running.</li>
 <li><strong>Startup or initialization failed.</strong> If the bundled store exited, check
-<code>server.log</code> in the state folder below. Initialization can also fail after
+<code>server.log</code> in the state folder below. It always holds the lines of the
+latest start. Initialization can also fail after
 the server starts, for example during query registration. Neither error
 proves an old server is running.</li>
 </ul>
