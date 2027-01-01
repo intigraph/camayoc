@@ -362,7 +362,10 @@ Expose the connector only when all of this is true:
   Bind a specific private address and allow only the connector host through the
   firewall. Verify refusal from another machine on the network. Use a dedicated
   authority and renew short-lived client certificates because the listener checks
-  no revocation list. The server key must be a regular, owner-only file owned by
+  no revocation list. That authority must issue no sub-authority, because the listener
+  would accept its certificates too. Only root or the service user may be able to write
+  the authority file and the settings file. The listener checks neither condition.
+  The server key must be a regular, owner-only file owned by
   the service user or root. Loading it requires `/dev/fd` and a trusted key directory.
 - Renewing a card that was put off or has expired.
 - Withdrawing a card. When a newer proposal replaces an unsigned one, both cards
