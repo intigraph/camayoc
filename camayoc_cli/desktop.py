@@ -15,6 +15,9 @@ import time
 
 from . import initialize, mcp, memory, quipu, store_guard
 
+#: A server.log above this size becomes server.previous.log at the next start.
+LOG_LIMIT = 5 * 1024 * 1024
+
 
 def handle(message):
     """Restrict discovery AND dispatch; hidden interface commands cannot be called."""
@@ -95,7 +98,37 @@ def _scratch(state):
     return job, snapshot
 
 
+def _prepare_log(state):
+    """Bound server.log before this session's first server opens it.
+
+    The caller holds the store's lock. Windows cannot rename an open file, so
+    this never happens while a server runs, and not before a second server of
+    the same session: server.log keeps every line of a start that fails.
+    """
+    log, previous = state / 'server.log', state / 'server.previous.log'
+    for path in (log, previous):
+        try:
+            regular = stat.S_ISREG(path.lstat().st_mode)
+        except FileNotFoundError:
+            continue
+        if not regular:
+            raise quipu.QuipuError(f'Desktop {path.name} must be a regular file, not a link or folder.')
+    try:
+        if log.exists():
+            log.chmod(0o600)
+            if log.stat().st_size > LOG_LIMIT:
+                try:
+                    os.replace(log, previous)
+                except OSError as exc:
+                    # A long log is no reason to refuse memory. The next start tries again.
+                    print(f'camayoc: server.log could not be moved and keeps growing: {exc}', file=sys.stderr)
+        os.close(os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600))
+    except OSError as exc:
+        raise quipu.QuipuError(f'Cannot write desktop server.log: {exc}') from exc
+
+
 def run(state, guard):
+    _prepare_log(state)
     try:
         _start(state, guard)
     except initialize.IncompatibleScratch:
