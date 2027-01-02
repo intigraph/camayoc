@@ -95,6 +95,28 @@ a chat app's custom connector. It needs only the standard library and
   from the allowed graphs only, and leaves out Quipu's `context` block. One
   trace stays: for an entity that is in both, the order of the hits by meaning
   still depends on the other graph's text. Only Quipu can change that.
+- **Fields of a Quipu answer:** Quipu also tells about graphs that aren't on the
+  list: it names excluded and default graphs, and `as_of_tx` goes up with every
+  write to the store. So the connector builds each answer from a fixed list of
+  fields. A field that Quipu adds later stays out.
+  - `quipu_search`: `results`, each with `entity`, `graph` (always a listed one),
+    `score` and the `text` read again. The score depends only on the place in the
+    list. `similarity` and `bm25` stay out, because they change when another graph
+    is written.
+  - `quipu_ask`: `query` (the name that was asked), `columns`, `rows` with only
+    those columns, `count` (these rows) and `truncated`. The SPARQL text stays
+    out, because a template can name graphs.
+  - `quipu_ask` with `list`: `queries`, each with the `name`, `description` and
+    `params` that a caller needs. An operator put these questions on the list, so
+    read their descriptions and defaults too before you name one.
+  - `quipu_entity`: `iri`, `graphs` (the listed ones), `facts` with `p` and `o`,
+    and `truncated`.
+  - All: `truncated: true` with `incomplete_note` when Quipu says that its answer is
+    cut or not complete, or didn't search a listed graph. The note is the
+    connector's own text and gives no graph name and no count from Quipu.
+  - No answer has `coverage`, `scope`, `search_scope`, `as_of_tx` or another counter
+    of the whole store. An answer in another form is an error. An error text of
+    Quipu shows only IRIs that are on the list or in the call.
 - **Unclear end of a write:** a write is UNKNOWN after a lost connection, HTTP
   408 or 5xx, and after an answer that is cut off or isn't JSON. The connector
   then never says that nothing was written. Send the same call again: it can't
