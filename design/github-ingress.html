@@ -1065,6 +1065,23 @@ one line to stderr:</p>
 or <code>failed</code> (nothing was sent). <code>bytes</code> is measured before the writer trims
 repeated repository metadata, and <code>seconds</code> includes the writer's own
 follow-up requests. The line never contains names, IDs, payloads or error text.</p>
+<h3 id="local-attempt-history-for-offline-diagnostics"><a class="header" href="#local-attempt-history-for-offline-diagnostics">Local attempt history for offline diagnostics</a></h3>
+<p>Pass the same <code>AttemptTrace(capacity=1024)</code> as <code>trace=</code> to successive
+<code>drain_once</code> calls on one serial drain. The default is off. Each
+<code>trace.snapshot()</code> returns the most recent delivery rows in order. Capacity
+is 1 to 10,000 rows. A large batch can evict part of its own history.
+A fresh trace starts a new sequence and uses a new random HMAC key for
+delivery tokens. Nothing exports these rows to logs, metrics or the spool.</p>
+<p>Group rows by delivery token to follow retries. A writer call gets one
+attempt number shared by its whole batch. A refused batch records <code>split</code>
+for each member and each child call names that parent attempt. The result
+describes the writer call and the disposition describes local handling.
+Only <code>written</code> and <code>quarantined</code> dispositions end a write path. Reconciliation
+and the stopped-pass guard have no writer attempt number. After three
+consecutive stops at the head, the delivery remains pending for later retry.</p>
+<p>A local receipt cannot establish remote acceptance. A writer can fail
+before sending or after a remote change. Missing or evicted rows leave
+history unknown. The trace is best effort and disappears on restart.</p>
 <h3 id="batched-writes-measured-throughput"><a class="header" href="#batched-writes-measured-throughput">Batched writes: measured throughput</a></h3>
 <p>Since #349 the <code>Writer</code> advertises <code>batch = True</code>, so one drain pass merges
 up to <code>--batch-limit</code> compatible deliveries into one <code>/episode</code> write.
