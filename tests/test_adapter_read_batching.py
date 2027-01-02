@@ -15,6 +15,7 @@ import planes
 from test_blocked_by import Store, item
 from test_review_due import Store as ReviewStore
 from test_change_adapter import NOW
+from test_seed_blocked_by import BoardStore, D, W
 
 
 class CountingStore:
@@ -67,6 +68,60 @@ class ReadBatching(unittest.TestCase):
                 self.assertTrue(all(r["verdict"] != "UNKNOWN" for r in result["records"]))
                 print(f"{kind}: sequential={oracle['cost']['quipu_requests']}; "
                       f"batched={len(after.calls)}; cap=40; items={len(names)}")
+
+    def seed_fanout(self, count):
+        store = BoardStore("closed")
+        for i in range(1, count):
+            target = f"{D}-{i:03}"
+            store.triples.update([
+                (W, "q:blockedOn", target),
+                (target, "a", bb.SCHEMA + "Action"),
+                (target, bb.SEED_STATUS, "closed"),
+                (target, bb.SCHEMA + "dateModified", f"2026-10-08T00:{i // 60:02}:{i % 60:02}Z"),
+            ])
+        return store
+
+    def test_seed_fanout_matches_all_sequential_evidence(self):
+        for count, status, verdict in ((9, "closed", "UNBLOCKED"), (10, "closed", "UNBLOCKED"),
+                                       (64, "closed", "UNBLOCKED"), (32, "open", "BLOCKED"),
+                                       (32, None, "UNKNOWN")):
+            with self.subTest(count=count, status=status):
+                store = self.seed_fanout(count)
+                last = f"{D}-{count - 1:03}"
+                store.triples.remove((last, bb.SEED_STATUS, "closed"))
+                if status:
+                    store.triples.add((last, bb.SEED_STATUS, status))
+                request = {"now": NOW, "items": [W]}
+                with patch.object(bb, "batched", sequential):
+                    oracle = ca.run("blocked", request, store.post)
+                counting = CountingStore(store)
+                result = ca.run("blocked", {**request, "budget": {"max_requests": 40}}, counting.post)
+                self.assertEqual(result["records"], oracle["records"])
+                self.assertEqual(result["next_checks"], oracle["next_checks"])
+                record, = result["records"]
+                self.assertEqual(record["verdict"], verdict)
+                self.assertEqual(len(record["blockers"]), count)
+                self.assertEqual(result["cost"]["quipu_requests"], len(counting.calls))
+                self.assertLess(len(counting.calls), 40)
+                for body in counting.calls:
+                    self.assertLessEqual(len(bb.BatchReads.parts(body)[1]), bb.BatchReads.MAX_BRANCHES)
+
+    def test_seed_fanout_refuses_incomplete_late_batch_and_over_budget(self):
+        request = {"now": NOW, "items": [W], "budget": {"max_requests": 40}}
+        store = self.seed_fanout(32)
+
+        def partial(endpoint, body):
+            result = store.post(endpoint, body)
+            if body.get("graph") == store.graph and f"<{D}-031>" in body["query"]:
+                result["truncated"] = True
+            return result
+
+        with self.assertRaises(ValueError):
+            ca.run("blocked", request, partial)
+        counting = CountingStore(self.seed_fanout(150))
+        with self.assertRaises(planes.RequestBudgetExceeded):
+            ca.run("blocked", request, counting.post)
+        self.assertEqual(len(counting.calls), 40)
 
     def test_mixed_review_ages_and_histories_fit_the_cap(self):
         names, store = self.fixture("review")
