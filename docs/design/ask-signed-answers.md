@@ -76,8 +76,12 @@ here. The tests read this table.
 | signer | from elsewhere | answered | Another pair from the configured list is admitted as well. |
 | decision_type, request, attestation_type | IRI as text | answered | Quipu's JSON shows an IRI and a text with the same characters alike. |
 
-A missing seed also hides a second, contradicting choice. None of these changes can come from the
-ordinary writer: Quipu writes all facts of one signed answer together, and the attested-only graph
+The manifest comes from the ordinary request graph, and the signature does not cover its text. The
+checks bind it to the Ask and to both revisions. If its options changed later and still offer the
+signed choice, the Ask reads as answered.
+
+A missing seed also hides a second, contradicting choice. None of the changes in the table can come from
+the ordinary writer: Quipu writes all facts of one signed answer together, and the attested-only graph
 takes nothing else. That graph is therefore the protection here, and its evidence is required (see
 "Graph authority"). The receipt in a single-item view holds the signed facts, option included.
 
@@ -99,22 +103,20 @@ record, an attestation or a request revision found that way. Where none was foun
 call and not to the size of the graphs.
 `tests/test_ask_signed_answers_engine.py` holds that on a disposable Quipu.
 
-The table is from an earlier form of the query. The engine test prints the numbers of the present
-form and holds their limits.
+| Stored decisions | Asks in the call | Allocated | Peak | Time |
+| --- | --- | --- | --- | --- |
+| 50 | 1 | 3.0 MB | 0.08 MB | 3 ms |
+| 250 | 1 | 3.0 MB | 0.08 MB | 3 ms |
+| 2,000 | 1 | 3.0 MB | 0.08 MB | 3 ms |
+| 50 | 50 | 17.8 MB | 0.64 MB | 8 ms |
+| 250 | 50 | 17.8 MB | 0.64 MB | 9 ms |
+| 2,000 | 50 | 17.8 MB | 0.64 MB | 9 ms |
 
-| Stored decisions | Asks in the call | Allocated bytes | Time |
-| --- | --- | --- | --- |
-| 50 | 1 | 4.2 MB | 4 ms |
-| 250 | 1 | 4.2 MB | 10 ms |
-| 2,000 | 1 | 4.2 MB | 26 ms |
-| 50 | 50 | 14.6 MB | 18 ms |
-| 250 | 50 | 14.6 MB | 13 ms |
-| 2,000 | 50 | 14.6 MB | 39 ms |
-
-Measured on Quipu 0.19.28 with synthetic data on a busy workstation. Allocated bytes are the stable
-number; the times are only an indication. An earlier form of this query, with nested parts and a
-text comparison to find the manifest, took more than 7 seconds and 13 GB of allocations for one Ask
-at 2,000 decisions. The first call after a large load is slower: 2 seconds in the same run.
+Measured by that test in CI with synthetic data, each on the second call. The test prints these
+numbers and holds limits on the peak. Allocated bytes are the stable number; the times are only an
+indication. The first form of this query, with nested parts and a text comparison to find the
+manifest, took more than 7 seconds and 13 GB of allocations for one Ask at 2,000 decisions. The first
+call after a large load is slower: 2 seconds in a local run of an earlier form.
 
 A reader sets its own time limit. Quipu answers a query that exceeds the server limit with HTTP 408.
 
