@@ -35,10 +35,10 @@ class AskSignedAnswers(unittest.TestCase):
         cls.response = cls.ask(cls.sparql)
 
     @classmethod
-    def ask(cls, sparql):
+    def ask(cls, sparql, store=None):
         with patch("rdflib.plugins.sparql.SPARQL_LOAD_GRAPHS", False):
             rows = [{str(k): v.toPython() if isinstance(v, rdflib.Literal) else str(v)
-                     for k, v in row.asdict().items()} for row in cls.store.query(sparql)]
+                     for k, v in row.asdict().items()} for row in (store or cls.store).query(sparql)]
         return dict(query=QUERY["name"], sparql=sparql, rows=rows, count=len(rows), truncated=False)
 
     def read(self, response=None, sparql=None, seen=None, listing=fx.LISTING, trust=fx.TRUST):
@@ -92,6 +92,99 @@ class AskSignedAnswers(unittest.TestCase):
                 got = self.read(dict(self.response, rows=rows))
                 self.assertEqual((got[ask]["state"], got[ask]["reason"]), ("unknown", reason))
                 self.assertEqual(got[fx.PREFIX + "retired-key"]["state"], "answered")
+
+    def test_malformed_decision_or_control(self):
+        for ask in (fx.PREFIX + "answered", fx.TRUST["control"]["ask"]):
+            row = next(r for r in self.response["rows"] if r["ask"] == ask)
+            manifest = json.loads(row["manifest"])
+            conditions = json.loads(row["expect"])
+            version = next(e["o"] for e in conditions if e["p"] == fx.S + "version")
+            version["value"] = "3"
+
+            def signed(predicate, value):
+                changed = json.loads(row["expect"])
+                next(e["o"] for e in changed if e["p"] == predicate)["value"] = value
+                return dict(expect=json.dumps(changed))
+
+            changes = [
+                signed(fx.S + "version", 3.0), signed(fx.R + "currentRevision", True),
+                dict(option="Y", manifest=json.dumps(dict(manifest, options="Yes"))),
+                dict(manifest=json.dumps(dict(manifest, options=["Yes", None]))),
+                dict(manifest=json.dumps(dict(manifest, actions="choose"))),
+                dict(manifest=json.dumps(dict(manifest, revision=True))),
+                dict(manifest=json.dumps(dict(manifest, itemRevision="3")), expect=json.dumps(conditions)),
+                dict(request_revision=True), dict(ask_revision=3.0), dict(recorded_at="1"),
+                dict(decision=None), dict(attestation=[]), dict(manifest="[]"), dict(expect="null"),
+                dict(manifest=json.dumps(dict(manifest, options={"Yes": 1}))),
+                dict(manifest=json.dumps(dict(manifest, options=[["Yes"]])), option=["Yes"]),
+                dict(option="yes"), dict(option="Yes "), dict(option=["Yes"]),
+                dict(signer=["x"]), dict(actor={}), dict(action=["choose"]), dict(request=1), dict(attest_graph=None),
+                dict(request_revision="1"), dict(ask_revision="3"), dict(ask_revision=True), dict(recorded_at=True),
+                dict(manifest="{"), dict(manifest="[" * 100000), dict(expect="[1]"), dict(expect="{}"), dict(expect=1),
+            ]
+            invalid = [dict(row, **change) for change in changes]
+            invalid += [{k: v for k, v in row.items() if k != key} for key in row]
+            for i, bad in enumerate(invalid):
+                with self.subTest(ask=ask, case=i):
+                    rows = [bad if r is row else r for r in self.response["rows"]]
+                    got = self.read(dict(self.response, rows=rows))
+                    self.assertEqual(got[ask]["state"], "unknown")
+                    if ask == fx.TRUST["control"]["ask"]:
+                        self.assertEqual({v["state"] for v in got.values()}, {"unknown"})
+
+    def load(self, quads, asks):
+        store = rdflib.Dataset()
+        store.parse(data=fx.nquads(source=quads), format="nquads")
+        sparql = render(asks)
+        return self.ask(sparql, store), sparql
+
+    def test_a_missing_fact_is_unknown_and_never_unanswered(self):
+        """Each fact in turn, of the Decision, of its only attestation and of a second attestation."""
+        quads = fx.without_one_fact("part")
+        asks = [fx.TRUST["control"]["ask"]] + sorted({s for g, s, p, o in quads if g == fx.PROJECT})
+        self.assertEqual(len(asks), 18)
+        response, sparql = self.load(fx.quads + quads, asks)
+        got = reader.read(response, sparql, asks, fx.TRUST, dict.fromkeys(asks, 3) | {asks[0]: 4}, fx.LISTING)
+        self.assertEqual(got.pop(asks[0])["state"], "unanswered")
+        self.assertEqual({a: v["state"] for a, v in got.items()}, dict.fromkeys(asks[1:], "unknown"))
+
+    def test_full_call_gives_each_ask_its_own_result(self):
+        quads, expected = fx.full_call()
+        asks, seen = list(expected) + [fx.TRUST["control"]["ask"]], dict(fx.SEEN)
+        seen.update({s: o for g, s, p, o in quads if p == fx.S + "version"})
+        response, sparql = self.load(fx.quads + quads, asks)
+
+        def check(response, lost=None):
+            got = reader.read(response, sparql, asks, fx.TRUST, seen, fx.LISTING)
+            self.assertEqual(len(got), 50)
+            self.assertEqual(fx.summary(got.pop(fx.TRUST["control"]["ask"])),
+                             ("unanswered", None, None, None, [("Yes", 3, 1893456000)]))
+            self.assertEqual({a: fx.summary(v) for a, v in got.items()},
+                             dict(expected, **{lost: ("unknown", "not_covered", None, None, [])}) if lost else expected)
+
+        check(response)
+        for lost in (fx.PREFIX + "m0", fx.PREFIX + "m24", fx.PREFIX + "m48"):
+            rows = [r for r in response["rows"] if r["ask"] != lost]
+            self.assertEqual(len(rows), 49)
+            check(dict(response, rows=rows, count=49), lost)
+            # The same loss while the count still says 50: nothing in the response can be used.
+            got = reader.read(dict(response, rows=rows), sparql, asks, fx.TRUST, seen, fx.LISTING)
+            self.assertAllUnknown(got, "incomplete")
+
+    def test_malformed_response_or_listing_is_unknown_for_every_ask(self):
+        r, rows = self.response, self.response["rows"]
+        for bad in ([], [r], "rows", 1, {k: v for k, v in r.items() if k != "rows"}, dict(r, rows=None),
+                    dict(r, rows={}), dict(r, count=str(r["count"])), dict(r, count=float(r["count"])),
+                    *(dict(r, rows=[row] + rows[1:]) for row in (None, [], "row", {}, dict(rows[0], ask=None),
+                                                                dict(rows[0], ask=["x"])))):
+            with self.subTest(bad=str(bad)[:60]):
+                got = reader.read(bad, self.sparql, self.asks, fx.TRUST, fx.SEEN, fx.LISTING)
+                self.assertEqual({v["state"] for v in got.values()}, {"unknown"})
+        graph, = fx.LISTING["graphs"]
+        for listing in ([], "x", dict(count=1, graphs=[None]), dict(count=1, graphs={"0": graph}),
+                        dict(count=True, graphs=[graph]), dict(count=1, graphs=[dict(graph, g=7.0)])):
+            with self.subTest(listing=str(listing)[:60]):
+                self.assertAllUnknown(self.read(listing=listing), "graph_not_verified")
 
     def test_ask_that_moved_since_the_consumer_read_it_is_unknown(self):
         ask = fx.PREFIX + "answered"

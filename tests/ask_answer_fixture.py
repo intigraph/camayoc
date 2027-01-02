@@ -96,6 +96,14 @@ for name, option, later in (("conflict", "No", 60), ("conflict-reversed", "No", 
     request(name, 3, 2); decide(name, 3, 2, option=option, at=1893456000 + later)
 simple("two-attestations", "unknown", "conflicting", attested=2)
 simple("later-two-attestations", "unknown", "conflicting", action="later", option=None, attested=2)
+case("bare-decision", "unknown", "not_attested")
+bare = "urn:rikuy:operation:" + "0" * 64
+q(ANSWERS, bare, TYPE, Iri(R + "Decision"))
+q(ANSWERS, bare, R + "seed", Iri(PREFIX + "bare-decision"))
+simple("partial-second", "unknown", "conflicting", attested=2)
+quads.pop()  # Drop only the second attestation's expect condition.
+simple("partial-only", "unknown", "malformed")
+quads.pop()
 simple("foreign-receipt", "unknown", "malformed", receipt="urn:fixture:receipt:")
 simple("unattested", "unknown", "not_attested", attested=0)
 simple("wrong-signer", "unknown", "not_authorized", signer="other-signer")
@@ -135,6 +143,56 @@ def extra(build):
 
 def answered(first, last):
     return extra(lambda: [simple(f"n{i}", "answered") for i in range(first, last)])
+
+
+def summary(result):
+    """(state, reason, option, recorded_at, history) of one Ask, without the signer and the receipt."""
+    answer = result["answer"] or {}
+    return (result["state"], result["reason"], answer.get("option"), answer.get("recorded_at"),
+            [(h["option"], h["signed_revision"], h["recorded_at"]) for h in result["history"]])
+
+
+def full_call():
+    """49 Asks with 49 different requests, and what each must read as. With the control they fill one call."""
+    expected = {}
+
+    def build():
+        for i in range(49):
+            name, kind = f"m{i}", ("Yes", "No", "later", "edited", "waiting")[i % 5]
+            at = 1893456000 + i
+            if kind == "waiting":
+                case(name, "unanswered"); request(name, 3)
+                expected[PREFIX + name] = ("unanswered", None, None, None, [])
+            elif kind == "later":
+                simple(name, "unanswered", action="later", option=None, at=at)
+                expected[PREFIX + name] = ("unanswered", "later", None, None, [(None, 3, at)])
+            elif kind == "edited":
+                simple(name, "unanswered", rev=4, at=at)
+                expected[PREFIX + name] = ("unanswered", None, None, None, [("Yes", 3, at)])
+            else:
+                simple(name, "answered", option=kind, at=at)
+                expected[PREFIX + name] = ("answered", None, kind, at, [])
+    return extra(build), expected
+
+
+def without_one_fact(name):
+    """Copies of one answered Ask, each without one fact of its Decision or of one of its attestations.
+
+    `name-0-*` copies have one attestation, `name-1-*` copies have a second one that lacks the fact.
+    The Decision keeps its type and seed: without them it is no Decision on this Ask.
+    """
+    def build():
+        for links in (1, 2):
+            facts = 11 if links == 1 else 6
+            for i in range(facts):
+                ask = f"{name}-{links - 1}-{i}"
+                start = len(quads)
+                simple(ask, "unknown", attested=links)
+                own = [n for n in range(start, len(quads)) if quads[n][0] == ANSWERS and quads[n][2] not in (R + "seed",)
+                       and quads[n][3] != R + "Decision"]
+                assert len(own) == (11 if links == 1 else 18)
+                del quads[own[-facts:][i]]
+    return extra(build)
 
 
 def wide(name, n):

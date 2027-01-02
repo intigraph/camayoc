@@ -20,13 +20,14 @@ and `tests/ask_answer_fixture.py` holds the synthetic cases.
 - decision, request, request_revision (int), action ("choose" or "later"): absent when there is no Decision.
 - option (string): absent for "later".
 - attestation (urn:quipu:attest:<64 hex>), signer, actor, attest_graph (strings), recorded_at (int, epoch seconds): absent when not attested.
+- A Decision gives a row even if its details are missing, and so does each attestation link. The missing columns are absent. Such a row is unknown; it never reads as "no Decision" or as "one good attestation".
 - expect (JSON string, the conditions Quipu checked at commit), manifest (JSON string, the published request).
 request_revision is the revision of the REQUEST. It is never the Ask revision. The signed Ask revision is the schema:version condition in expect, and must equal itemRevision in manifest.
 
 ## Coverage and missing rows
 
 - Every Ask that exists in the project graph gives at least one row, also with no Decision. No row for a requested Ask = unknown, never unanswered.
-- All Asks in the call are unknown if: any status other than 200, or a timeout (Quipu sends HTTP 408); "query" is not the name; "sparql" is not exactly your own rendering of the template with your own params; truncated is not false; count differs from the number of rows; or count >= 501. The server always sends truncated=false on /ask, so the 501 limit is the real check.
+- All Asks in the call are unknown if: any status other than 200, or a timeout (Quipu sends HTTP 408); "query" is not the name; "sparql" is not exactly your own rendering of the template with your own params; truncated is not false; count differs from the number of rows; count >= 501; or any row is not an object with an ask string. The server always sends truncated=false on /ask, so the 501 limit is the real check.
 
 ## Graph authority
 
@@ -39,10 +40,12 @@ request_revision is the revision of the REQUEST. It is never the Ask revision. T
 
 ## Checks per decision (any failure = that ask is unknown)
 
+Malformed evidence gives unknown, never an exception. The same holds for the control, where it makes the whole call unknown. First check the types: every column has the type above, null is not a value, and an integer is not a boolean, a float or text. A row without a decision has only ask and ask_revision.
+
 1. attestation and decision have the expected IRI form; one attestation per decision.
 2. (signer, actor) is in the configured list; attest_graph = the configured answers graph.
 3. expect has exactly one condition each for: schema:version of this Ask (int), schema:actionStatus of this Ask = the open status, rikuy currentRevision of this request = request_revision.
-4. manifest id, revision, seed and itemRevision equal request, request_revision, ask and the signed Ask revision. action is in manifest.actions; for "choose", option is in manifest.options.
+4. manifest id, revision, seed and itemRevision equal request, request_revision, ask and the signed Ask revision. action is in manifest.actions; for "choose", option is in manifest.options. Both are arrays of strings, and the match is the exact string: an options text "Yes" does not offer "Y".
 
 ## Result per ask, kept separate from status
 
@@ -59,6 +62,10 @@ Single-item views (sd show, st item, one Brief card): for an answered Ask, also 
 The Asks are repeated in each part of the query, and no part is nested in another. This keeps the
 work tied to the Asks in the call and not to the size of the graphs.
 `tests/test_ask_signed_answers_engine.py` holds that on a disposable Quipu.
+
+The table is from the form of the query before it bound the identity of a Decision and of an
+attestation apart from their details. Those two parts use the same bound Asks. The engine test
+prints the numbers of the present form and holds their limits.
 
 | Stored decisions | Asks in the call | Allocated bytes | Time |
 | --- | --- | --- | --- |

@@ -6,6 +6,8 @@ R = "https://intigraph.github.io/rikuy/ns#"
 S = "https://schema.org/"
 CAP = 501
 HEX = "[0-9a-f]{64}"
+INTS = {"ask_revision", "request_revision", "recorded_at"}
+DETAILS = {"request", "request_revision", "action", "signer", "actor", "attest_graph", "recorded_at", "expect", "manifest"}
 
 
 class Unknown(Exception):
@@ -15,6 +17,22 @@ class Unknown(Exception):
 def need(ok, reason):
     if not ok:
         raise Unknown(reason)
+
+
+def is_int(value):
+    return type(value) is int  # bool and float compare equal to an int and are not one
+
+
+def strings(value):
+    need(isinstance(value, list) and value and all(isinstance(v, str) for v in value), "malformed")
+    return value
+
+
+def checked(row):
+    """`row` with every column of the right type. A row holds a whole decision or no part of one."""
+    need(all(is_int(v) if k in INTS else isinstance(v, str) for k, v in row.items()), "malformed")
+    need("ask_revision" in row and ("decision" in row or set(row) == {"ask", "ask_revision"}), "malformed")
+    return row
 
 
 def condition(expect, graph, subject, predicate):
@@ -28,6 +46,7 @@ def signed_revision(ask, row, trust):
     need(row.get("attestation"), "not_attested")
     need(re.fullmatch("urn:quipu:attest:" + HEX, row["attestation"])
          and re.fullmatch("urn:rikuy:operation:" + HEX, row["decision"]), "malformed")
+    need(DETAILS <= set(row), "malformed")
     need((row["signer"], row["actor"]) in trust["signers"]
          and row["attest_graph"] == trust["answers"], "not_authorized")
     try:
@@ -35,29 +54,34 @@ def signed_revision(ask, row, trust):
         version = condition(expect, trust["project"], ask, S + "version")
         status = condition(expect, trust["project"], ask, S + "actionStatus")
         request = condition(expect, trust["requests"], row["request"], R + "currentRevision")
-        need(version["kind"] == "int" and status == {"kind": "iri", "value": trust["open_status"]}, "wrong_ask")
-        need(request == {"kind": "int", "value": row["request_revision"]}
+        need(all(is_int(v) for v in (manifest["revision"], manifest["itemRevision"])), "malformed")
+        need(version["kind"] == "int" and is_int(version["value"])
+             and status == {"kind": "iri", "value": trust["open_status"]}, "wrong_ask")
+        need(request == {"kind": "int", "value": row["request_revision"]} and is_int(request["value"])
              and (manifest["id"], manifest["revision"]) == (row["request"], row["request_revision"]), "wrong_request")
         need(manifest["seed"] == ask and manifest["itemRevision"] == version["value"], "wrong_ask")
-        need(row["action"] in manifest["actions"], "undeclared_action")
-        if row["action"] == "choose":
-            need(row.get("option") in manifest["options"], "undeclared_option")
-        else:
-            need(row["action"] == "later" and row.get("option") is None, "undeclared_action")
-    except (KeyError, TypeError, ValueError):
+        actions, options = strings(manifest["actions"]), strings(manifest["options"])
+    except (KeyError, TypeError, ValueError, RecursionError):
         raise Unknown("malformed") from None
+    need(row["action"] in actions, "undeclared_action")
+    if row["action"] == "choose":
+        need(row.get("option") in options, "undeclared_option")
+    else:
+        need(row["action"] == "later" and "option" not in row, "undeclared_action")
     return version["value"]
 
 
 def one(ask, rows, trust, seen):
     need(rows, "not_covered")
+    rows = [checked(r) for r in rows]
     need(len({r["ask_revision"] for r in rows}) == 1, "revision_ambiguous")
     current = rows[0]["ask_revision"]
     need(seen == current, "revision_moved")
-    decided = [r for r in rows if r.get("decision")]
+    decided = [r for r in rows if "decision" in r]
     need(len({r["decision"] for r in decided}) == len(decided), "conflicting")
-    found = [dict(action=r["action"], option=r.get("option"), signed_revision=signed_revision(ask, r, trust),
-                  recorded_at=r["recorded_at"], attestation=r["attestation"]) for r in decided]
+    signed = [signed_revision(ask, r, trust) for r in decided]  # first: it proves that the columns below exist
+    found = [dict(action=r["action"], option=r.get("option"), signed_revision=revision, recorded_at=r["recorded_at"],
+                  attestation=r["attestation"]) for r, revision in zip(decided, signed)]
     need(all(f["signed_revision"] <= current for f in found), "revision_moved")
     now = [f for f in found if f["signed_revision"] == current]
     chosen = [f for f in now if f["action"] == "choose"]
@@ -70,9 +94,12 @@ def one(ask, rows, trust, seen):
 
 def graph_pinned(listing, trust):
     """GET /graphs?graph=<answers> names exactly the configured graph, as it was created."""
-    if not isinstance(listing, dict) or listing.get("count") != 1 or len(listing.get("graphs") or ()) != 1:
+    graphs = listing.get("graphs") if isinstance(listing, dict) else None
+    if not isinstance(graphs, list) or len(graphs) != 1 or not isinstance(graphs[0], dict):
         return False
-    graph = listing["graphs"][0]
+    graph = graphs[0]
+    if not (is_int(listing.get("count")) and listing["count"] == 1 and is_int(graph.get("g"))):
+        return False
     return (graph.get("iri"), graph.get("class"), graph.get("g"), graph.get("creation")) == (
         trust["answers"], "committed", trust["graph"]["g"], trust["graph"]["creation"])
 
@@ -82,7 +109,7 @@ def control_present(rows, trust):
     control = trust["control"]
     rows = [r for r in rows if r["ask"] == control["ask"]]
     try:
-        got = one(control["ask"], rows, trust, rows[0]["ask_revision"] if rows else None)
+        got = one(control["ask"], rows, trust, rows[0].get("ask_revision") if rows else None)
     except Unknown:
         return False
     return any(all(d[k] == control[k] for k in ("attestation", "option", "signed_revision"))
@@ -94,24 +121,26 @@ def read(response, sent_sparql, asks, trust, seen, listing):
 
     `response` is None after a timeout or any status other than 200. The call must include the control Ask.
     """
-    whole = None
+    whole, rows = None, response.get("rows") if isinstance(response, dict) else None
     if not all(trust["evidence"].get(k) for k in ("attested_only", "reader_scope")):
         whole = "not_admitted"
     elif not graph_pinned(listing, trust):
         whole = "graph_not_verified"
-    elif not response or response.get("error") or response.get("query") != "ask_signed_answers_v1" \
+    elif not isinstance(response, dict) or response.get("error") or response.get("query") != "ask_signed_answers_v1" \
             or response.get("sparql") != sent_sparql:
         whole = "query_not_admitted"
-    elif response.get("truncated") is not False or response.get("count") != len(response["rows"]) \
-            or len(response["rows"]) >= CAP:
+    elif not isinstance(rows, list) or not all(isinstance(r, dict) and isinstance(r.get("ask"), str) for r in rows):
+        whole = "malformed"
+    elif response.get("truncated") is not False or not is_int(response.get("count")) \
+            or response["count"] != len(rows) or len(rows) >= CAP:
         whole = "incomplete"
-    elif not control_present(response["rows"], trust):
+    elif not control_present(rows, trust):
         whole = "control_missing"
     out = {}
     for ask in asks:
         try:
             need(whole is None, whole)
-            out[ask] = one(ask, [r for r in response["rows"] if r["ask"] == ask], trust, seen.get(ask))
+            out[ask] = one(ask, [r for r in rows if r["ask"] == ask], trust, seen.get(ask))
         except Unknown as why:
             out[ask] = dict(state="unknown", reason=str(why), answer=None, history=[])
     return out

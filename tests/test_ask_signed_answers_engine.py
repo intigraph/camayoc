@@ -87,6 +87,39 @@ class AskSignedAnswersEngine(unittest.TestCase):
                 got = reader.read(response, render(asks, answers=absent), asks, trust, fx.SEEN, listing)
                 self.assertEqual({(v["state"], v["reason"]) for v in got.values()}, {("unknown", reason)})
 
+    def test_full_call_and_each_missing_fact(self):
+        control = fx.TRUST["control"]["ask"]
+        with lab(base_ns=A, server=SERVER) as post:
+            store, (quads, expected) = Store(post), fx.full_call()
+            parts = fx.without_one_fact("part")
+            store.load(fx.quads + quads + parts)
+            trust, listing = store.trust(), store.listing()
+            seen = dict(fx.SEEN)
+            seen.update({s: o for g, s, p, o in quads + parts if p == fx.S + "version"})
+
+            def check(asks, want):
+                status, response = store.ask(asks)
+                self.assertEqual(status, 200, response)
+                got = reader.read(response, render(asks), asks, trust, seen, listing)
+                self.assertEqual(fx.summary(got.pop(control)), ("unanswered", None, None, None, [("Yes", 3, 1893456000)]))
+                self.assertEqual({a: fx.summary(v) for a, v in got.items()}, want)
+
+            asks = list(expected) + [control]
+            self.assertEqual(len(asks), 50)
+            check(asks, expected)
+            # One of the 49 is not in the store, so its row is missing.
+            lost, absent = asks[24], fx.PREFIX + "absent"
+            want = {absent if a == lost else a: ("unknown", "not_covered", None, None, []) if a == lost else v
+                    for a, v in expected.items()}
+            check([absent if a == lost else a for a in asks], want)
+
+            asks = sorted({s for g, s, p, o in parts if g == fx.PROJECT}) + [control]
+            status, response = store.ask(asks)
+            self.assertEqual((status, len(asks)), (200, 18), response)
+            got = reader.read(response, render(asks), asks, trust, seen, listing)
+            self.assertEqual({a: v["state"] for a, v in got.items()},
+                             dict(dict.fromkeys(asks, "unknown"), **{control: "unanswered"}))
+
     def test_cost_follows_the_asks_and_not_the_graph(self):
         with lab(base_ns=A, server=SERVER) as post:
             store, cost, have = Store(post), {}, 0
