@@ -524,8 +524,15 @@ class TickBudgetReached(custody.CustodyUnknown):
     tick. A CustodyUnknown to any caller that does not handle it."""
 
 
+def notify(acknowledged,item,envelope):
+    """Optional measurement after a committed ack; it cannot undo or fail one."""
+    if acknowledged is None:return
+    try:acknowledged(item,envelope)
+    except Exception:pass
+
+
 def deliver(reader,journal,call,pending,*,plane,actor,wrote,completion=False,witness=None,diagnostics=None,budget=None,
-            process_start=None):
+            process_start=None,acknowledged=None):
     """Prove one pending item and return its version. Raises on any doubt.
 
     `wrote()` is called BEFORE the one writer request, so a write whose response
@@ -534,6 +541,8 @@ def deliver(reader,journal,call,pending,*,plane,actor,wrote,completion=False,wit
     ARCHIVED means a never-verified seed was proven archived and dropped.
     MovedVerified means a matching closed move and retained projection were
     proved without preparing or sending an effect.
+    `acknowledged(item, envelope)` runs only after acknowledge() has committed.
+    Moves, archive drops and releases do not call it.
     """
     item,tx,stored=pending
     journal.mark_attempt(item,time.time())
@@ -543,6 +552,7 @@ def deliver(reader,journal,call,pending,*,plane,actor,wrote,completion=False,wit
         envelope_witness(witness,envelope['request'])
         if verify(call,envelope,item,pending=True):
             journal.acknowledge(item,tx,envelope['version'])
+            notify(acknowledged,item,envelope)
             return envelope['version']
         # A negative readback alone is not absence: partial or conflicting
         # facts keep the exact effect frozen. Native completion must precede
@@ -619,6 +629,7 @@ def deliver(reader,journal,call,pending,*,plane,actor,wrote,completion=False,wit
         if not verify(call,envelope,item):
             raise custody.CustodyUnknown('projection effect not readable; preserve exact pending effect')
     journal.acknowledge(item,tx,envelope['version'])
+    notify(acknowledged,item,envelope)
     return envelope['version']
 
 
@@ -635,7 +646,8 @@ def archived_source(source, previous, call, journal, item, tx):
 
 
 def tick(reader,journal,post,*,changes,plane,actor,clock=time.monotonic,
-         cursor_time=None,wall=time.time,completion=False,process_start=None):
+         cursor_time=None,wall=time.time,completion=False,process_start=None,
+         acknowledged=None):
     requests=0;writes=0;slowest=0.0;last=None
     tick_started=clock()
     def wrote():
@@ -762,7 +774,8 @@ def tick(reader,journal,post,*,changes,plane,actor,clock=time.monotonic,
                 version=deliver(reader,journal,call,pending,plane=plane,actor=actor,wrote=wrote,completion=completion,
                                 witness=receipt['envelope_witness'] if 'attempted_item' in receipt else None,diagnostics=receipt,
                                 budget=lambda:TICK_REQUESTS-requests,
-                                process_start=started if process_start is not None else None)
+                                process_start=started if process_start is not None else None,
+                                acknowledged=acknowledged)
             except TickBudgetReached:
                 # Clean stop: nothing prepared, the candidate stays fresh for the
                 # next tick. Earlier items this tick stay acknowledged.

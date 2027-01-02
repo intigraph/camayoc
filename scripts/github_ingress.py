@@ -73,6 +73,7 @@ import urllib.error
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import NamedTuple
 
 from ingest_cdevents import Quarantined, event_month
 from github_ingress_spool_metrics import publish_spool_metrics
@@ -2029,9 +2030,36 @@ def log_write(body: dict, rows: int, seconds: float, result: str) -> None:
         pass
 
 
+class LocalReceipt(NamedTuple):
+    delivery: str
+    attempt: int | None
+    parent: int | None
+    result: str
+    disposition: str
+
+
+class AttemptTrace:
+    """Bounded local observations for one serial drain across passes."""
+
+    def __init__(self, capacity: int = 1024):
+        if type(capacity) is not int or not 1 <= capacity <= MAX_PENDING:
+            raise ValueError(f"capacity must be between 1 and {MAX_PENDING}")
+        self._rows = collections.deque(maxlen=capacity)
+        self._key = os.urandom(32)
+        self._calls = 0
+
+    def snapshot(self) -> tuple[LocalReceipt, ...]:
+        return tuple(self._rows)
+
+    def _record(self, delivery, attempt, parent, result, disposition):
+        token = hmac.digest(self._key, delivery.encode(), "sha256").hex()
+        self._rows.append(LocalReceipt(token, attempt, parent, result, disposition))
+
+
 def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = None,
                now: float | None = None, mapping: tuple[dict, str] | None = None,
-               batch_limit: int = 50, node_limit: int = 0) -> dict:
+               batch_limit: int = 50, node_limit: int = 0,
+               trace: AttemptTrace | None = None) -> dict:
     """Map due deliveries and return per-delivery outcome counts.
 
     Writers advertising ``batch = True`` receive compatible merged episodes;
@@ -2067,6 +2095,13 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
 
     pending = []
 
+    def observe(delivery, disposition, attempt=None, parent=None, result="reconcile"):
+        if trace is not None:
+            try:
+                trace._record(delivery, attempt, parent, result, disposition)
+            except Exception:  # Diagnostics must never reschedule a write.
+                pass
+
     def settle(entry, exc=None, receipt=""):
         delivery, key, body, repo, elided, attempts = entry
         if exc is not None:
@@ -2078,19 +2113,20 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
                 spool.set_repo_asserted(repo[0], None)
                 spool.retry(delivery, attempts, now, REPO_REFUSAL + drain_diagnostic(exc))
                 tally("retry")
-                return
+                return "retry"
             if isinstance(exc, EpisodeRefused):
                 # Only an isolated, full delivery can be judged permanently refused.
                 spool.settle(delivery, "quarantined", reason="permanent refusal: " + drain_diagnostic(exc))
                 tally("refused")
-                return
+                return "quarantined"
             spool.retry(delivery, attempts, now, receipt + drain_diagnostic(exc))
             tally("retry")
-            return
+            return "retry"
         spool.written(delivery, key, now)
         if repo is not None and not elided:
             spool.set_repo_asserted(*repo)
         tally("written")
+        return "written"
 
     def prepare(entry):
         delivery, key, body, attempts = entry
@@ -2101,7 +2137,7 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
             elided = False
         return delivery, key, body, repo, elided, attempts
 
-    def flush(entries):
+    def flush(entries, parent=None):
         if not entries:
             return
         if stopped:
@@ -2119,6 +2155,10 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
         for node in body["nodes"]:
             if node["type"] == "GitHubRepository":
                 spool.set_repo_asserted(node["name"], None)
+        attempt = None
+        if trace is not None:
+            trace._calls += 1
+            attempt = trace._calls
         result, began = "failed", time.perf_counter()
         try:
             try:
@@ -2136,7 +2176,8 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
                     log_write(body, len(entries), time.perf_counter() - began, result)
         except EpisodeRefused as exc:
             if len(entries) == 1:
-                settle(prepared[0], exc)
+                disposition = settle(prepared[0], exc)
+                observe(prepared[0][0], disposition, attempt, parent, result)
                 return
             drain_diagnostic(exc)  # Close the rejected response before splitting.
         except Exception as exc:  # noqa: BLE001 - indeterminate writes stay retryable
@@ -2144,7 +2185,8 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
                 shrunk.append(max(1, len(entries) // 2))
             receipt = exc.receipt if isinstance(exc, EpisodeUncertain) else ""
             for entry in prepared:
-                settle(entry, exc, receipt)
+                disposition = settle(entry, exc, receipt)
+                observe(entry[0], disposition, attempt, parent, result)
             reason = stop_reason(exc)
             if reason is not None:
                 stopped.append((reason, prepared[0]))
@@ -2152,14 +2194,17 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
         else:
             landed[0] += 1
             for entry in prepared:
-                settle(entry)
+                disposition = settle(entry)
+                observe(entry[0], disposition, attempt, parent, result)
             return
 
         # Isolate a batch refusal outside the handler so child exceptions
         # cannot inherit the parent's HTTP status through __context__.
+        for entry in prepared:
+            observe(entry[0], "split", attempt, parent, result)
         middle = len(entries) // 2
-        flush(entries[:middle])
-        flush(entries[middle:])
+        flush(entries[:middle], attempt)
+        flush(entries[middle:], attempt)
 
     rows, superseded = spool.select_due(now, batch_limit, actor=actor, repos=repos,
                                         mapping=mapping, mapping_sha=sha, counts=out)
@@ -2211,6 +2256,7 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
             except Exception as exc:
                 spool.retry(delivery, attempts, now, receipt + "UNKNOWN: " + drain_diagnostic(exc))
                 tally("retry")
+                observe(delivery, "retry")
                 reason = stop_reason(exc)
                 if reason:
                     stopped.append((reason, prepare((delivery, key, body, attempts))))
@@ -2218,6 +2264,7 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
             if confirmations[receipt]:
                 spool.written(delivery, key, now)
                 tally("written")
+                observe(delivery, "written")
                 continue
         if pending and (any(entry[1] == key for entry in pending)
                         or not compatible_episodes([entry[2] for entry in pending], body)
@@ -2237,6 +2284,8 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
             pending = []
     flush(pending)
     record_stop(spool, stopped[0] if stopped else None, now, out)
+    if out.get("set_aside"):
+        observe(stopped[0][1][0], "pending", result="set_aside")
     if batching:
         if shrunk:
             spool.set_state(BATCH_SIZE_STATE, min(shrunk))

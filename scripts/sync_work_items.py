@@ -613,7 +613,8 @@ def native_main(args):
                 return datetime.fromisoformat(str(rows[0]['timestamp']).replace('Z','+00:00')).timestamp()
             receipt=native_sync.tick(reader,journal,post,changes=changes,
                     plane=planes.plane_for('observed'),actor=args.actor,cursor_time=cursor_time,completion=True,
-                    process_start=lambda:native_sync.receiving_process_start(native_sync.server_get(planes.SERVER)))
+                    process_start=lambda:native_sync.receiving_process_start(native_sync.server_get(planes.SERVER)),
+                    acknowledged=eligibility_hook(args))
         except Exception as exc:
             receipt['error']=type(exc).__name__  # never log auth or payloads
         finally:
@@ -623,6 +624,14 @@ def native_main(args):
         save(args.state.with_suffix('.receipt.json'),
              {'attempted_at':started,'last_success_at':last_success,**receipt})
     return publish_native_receipt(args,receipt,started,last_success,graph)
+
+
+def eligibility_hook(args):
+    """None unless --eligibility-state is given: measurement is off by default."""
+    directory=getattr(args,'eligibility_state',None)
+    if directory is None:return None
+    import seed_eligibility
+    return seed_eligibility.Counters(directory).observe
 
 
 def publish_native_receipt(args,receipt,started,last_success,graph):
@@ -683,7 +692,10 @@ def main():
     parser.add_argument('--stream-identity', type=Path, help='protected reviewed store_id/log_epoch JSON')
     parser.add_argument('--bind-stream-source', action='store_true', help='explicit reviewed source binding; no cursor change')
     parser.add_argument('--expected-stream-cursor', type=int, help='exact current cursor for the reviewed source transition')
+    parser.add_argument('--eligibility-state', type=Path, help='off by default: directory for text-free eligibility counts of native deliveries')
     args = parser.parse_args()
+    if args.eligibility_state is not None and (not args.native_authority_stdin or args.bind_stream_source):
+        parser.error('--eligibility-state counts native deliveries only')
     if args.bind_stream_source:
         if (not args.native_authority_stdin or args.native_stream or args.initial_tx is not None
                 or args.stream_identity is None or args.expected_stream_cursor is None):

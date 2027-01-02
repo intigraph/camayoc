@@ -124,7 +124,8 @@ def run(args):
                 if stream.connected and stream.source_verified:
                     receipt = sync.tick(reader, journal, post, changes=None,
                                         plane=planes.plane_for('observed'), actor=args.actor, completion=True,
-                                        process_start=process_start)
+                                        process_start=process_start,
+                                        acknowledged=driver.eligibility_hook(args))
                 else:
                     receipt = {'status':'UNKNOWN','writes':0,'requests':0,'verified':0,
                                'backlog':-1,'retired_effects':-1,'indeterminate':-1,'moved_verified':0}

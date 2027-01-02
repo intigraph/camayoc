@@ -728,7 +728,17 @@ def evaluate(post, *, item: str | None = None, today: dt.date | None = None,
         if current_status(post, w) in ("closed", "tombstone"):
             return None
         names = sorted(set(targets))
-        judged = [blocker_state(post, t, today, probes) for t in names]
+        # Queue every independent target in this round before suspending
+        # the item. The outer batcher shares the flush across items and
+        # retries the whole judgment, including any event evidence.
+        judged = []
+        for target in names:
+            try:
+                judged.append(blocker_state(post, target, today, probes))
+            except _PendingRead:
+                continue
+        if len(judged) != len(names):
+            raise _PendingRead()
         state = verdict([s for s, _ in judged])
         return {"item": w, "verdict": state,
                     **({"event_id": event_id(post, w, names, judged)} if state == UNBLOCKED else {}),
