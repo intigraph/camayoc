@@ -26,14 +26,14 @@ R = 'http://www.w3.org/2000/01/rdf-schema#'
 
 
 @contextmanager
-def lab(*, base_ns=None, server=QUIPU_MEMORY_SERVER):
+def lab(*, base_ns=None, server=QUIPU_MEMORY_SERVER, config=''):
     with tempfile.TemporaryDirectory(prefix='memory-write-plan-') as directory:
         root = Path(directory)
         (root / '.bobbin').mkdir()
         (root / '.bobbin/config.toml').write_text(
             (f'[quipu]\nbase_ns = {json.dumps(base_ns)}\n' if base_ns else '') +
             '[quipu.shacl]\nvalidate_on_write = true\n'
-            '[quipu.embedding]\nauto_embed = false\n')
+            '[quipu.embedding]\nauto_embed = false\n' + config)
         with socket.socket() as sock:
             sock.bind(('127.0.0.1', 0))
             port = sock.getsockname()[1]
