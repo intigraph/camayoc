@@ -322,13 +322,14 @@ def index_since(doc: dict) -> dict:
     """
     bodies = sorted({f["path"] for e in doc["entities"].values() for f in e["fields"]
                      if f["name"] == e["body"]})
-    params = [{"name": "since", "type": "text", "required": False, "default": "",
-               "description": "The cursor of the last row of the previous page, '<instant>|<iri>'; empty for a full pull."}]
-    params += [{"name": n, "type": "iri", "required": False, "default": iri,
-                "description": f"The crew:{n} plane graph IRI; pass it when CAMAYOC_PLANE_NS is not the default."}
-               for n, iri in DEFAULT_PLANES.items()]
+    # IRIs before the text: Quipu fills params in this order, and a later IRI could end the text's string.
+    params = [{"name": n, "type": "iri", "required": False, "default": iri,
+               "description": f"The crew:{n} plane graph IRI; pass it when CAMAYOC_PLANE_NS is not the default."}
+              for n, iri in DEFAULT_PLANES.items()]
     params.append({"name": "root", "type": "iri", "required": False, "default": ROOT_GRAPH,
                    "description": "The graph holding legacy aegis:Directive nodes: quipu's ROOT default graph."})
+    params.append({"name": "since", "type": "text", "required": False, "default": "",
+                   "description": "The cursor of the last row of the previous page, '<instant>|<iri>'; empty for a full pull."})
     def one(subject, curie, obj, family):
         return f"{subject} {_terms(curie, family)[0]} {obj} ."
 

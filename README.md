@@ -336,9 +336,48 @@ only the writer credential; missing credentials or unavailable writers fail
 without falling back to home. Unrouted writes use home, whose ownership refusal
 names the graph and store requiring a route. Reads continue using home credentials.
 The CLI, capture/replay, and ingress transports use the same routing rules.
-Mixed graph batches are refused before sending. With routes configured, SPARQL
-updates are conservatively refused: submit individual explicitly scoped graph
-writes instead of splitting an update across independent stores.
+Mixed graph batches are refused before sending.
+
+### SPARQL updates
+
+The built-in CLI has no general SPARQL update command or graph override for
+updates. Commands that need an update supply the graph internally. For example,
+when `cy commands approve` removes superseded recipes, `Client.delete_subjects`
+names the same graph in the SPARQL and in the client's routing metadata.
+The client removes the routing field before sending the form to `/update`.
+
+With a nonempty route table, the router checks the request before sending it.
+
+- A single nonempty `graph` string selects the exact graph's writer, or home
+  if the graph has no route.
+- A missing or empty `graph` is refused, even if the SPARQL contains a `GRAPH`
+  clause or `graphs` lists just one graph.
+- Supplying both `graph` and `graphs` is ambiguous and refused. The router
+  never splits an update across stores.
+
+### Reading a partial recall
+
+In the [offline fixture](tests/test_recall_partial_coverage.py),
+`cy recall directive --query rule --json` exits **1** when the archive times
+out. Keep the healthy row on stdout. The warning on stderr names the missing
+shard. Selected JSON fields from that run are shown below.
+
+```json
+{
+  "code": 1,
+  "partial": true,
+  "rows": [
+    {"iri": "urn:rule:current", "store": "home", "graph": "urn:graph:current"}
+  ],
+  "warning": "Recall partial: missing graph stores: archive (urn:graph:history)"
+}
+```
+
+Retry the same query. In the fixture the retry exits **0** with
+`partial: false` and returns both the current rule and `urn:rule:past`.
+Both shards report `ok` in `search_scope` at their respective `as_of_tx`
+values (home 12, archive 21). That confirms coverage for the retry only.
+The timeout leaves the archive's earlier matches unknown.
 
 The graph-store tests use two disposable local HTTP fakes of the Quipu #1476
 ownership and search-shard contract; they do not run real Quipu binaries.

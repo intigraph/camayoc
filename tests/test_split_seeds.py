@@ -64,7 +64,7 @@ class Readers(unittest.TestCase):
         route, body = self.calls[-1]
         self.assertEqual(route, '/query')
         self.assertIn('FROM <'+BOARD.graph+'>', body['query'])
-        self.assertIn('"test-one"', body['query'])
+        self.assertIn("'test-one'", body['query'])
 
     def test_pins(self):
         for split in (True, False):

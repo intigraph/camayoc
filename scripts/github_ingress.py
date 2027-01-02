@@ -181,6 +181,10 @@ class MissingField(Quarantined):
         self.hydrate = hydrate
 
 
+class MissingPullRequestField(MissingField):
+    """A trimmed pull request lacks a required field after hydration."""
+
+
 # ---- mapping ----------------------------------------------------------------
 
 def load_mapping(path: Path = MAPPING_FILE) -> tuple[dict, str]:
@@ -215,7 +219,8 @@ def _need(obj: object, key: str, where: str, kind: type | tuple = str) -> object
     if value is None or (isinstance(value, str) and not value.strip()) or not isinstance(value, kind) \
             or isinstance(value, bool) and kind is not bool:
         hydrate = obj.get("url") if isinstance(obj, dict) and isinstance(obj.get("url"), str) else None
-        raise MissingField(f"required field {where}.{key} absent or malformed", hydrate)
+        error = MissingPullRequestField if where == "pull_request" else MissingField
+        raise error(f"required field {where}.{key} absent or malformed", hydrate)
     return value
 
 
@@ -773,8 +778,27 @@ CREATE TABLE IF NOT EXISTS pr_observations (repo TEXT NOT NULL, node_id TEXT NOT
 CREATE TABLE IF NOT EXISTS repo_assertions (node TEXT PRIMARY KEY, digest TEXT NOT NULL);
 """
 
+RUN_WINNER = ("SELECT id,stamp FROM run_index WHERE identity=? AND next_at<=? "
+              "ORDER BY stamp DESC,id DESC LIMIT 1")
+MERGED_AT_RECEIVE = "superseded at receive by delivery "
+
 # Range-bounded by deliveries_received: a pass reads only expired rows.
-PURGE_SQL = "DELETE FROM deliveries WHERE state NOT IN ('pending','hydrate','superseded') AND received_at<?"
+PURGE_BATCH = 50
+PURGE_PASS_SECONDS = 3.0
+PURGE_PAUSE_SECONDS = 0.005
+# Each delete trigger can remove at most one row by primary key.
+PURGE_SQL = f"""SELECT d.rowid, 1
+    + (d.event='check_run' AND EXISTS (SELECT 1 FROM check_passes WHERE id=d.id))
+    + (d.event IN ('workflow_run','check_run') AND EXISTS (SELECT 1 FROM run_index WHERE id=d.id))
+    FROM deliveries AS d INDEXED BY deliveries_received
+    WHERE received_at<? AND state NOT IN ('pending','hydrate','superseded')
+    ORDER BY received_at LIMIT {PURGE_BATCH}"""
+PURGE_HISTORY = (
+    f"DELETE FROM check_bad WHERE check_key IN "
+    f"(SELECT check_key FROM check_bad WHERE seen_at<? LIMIT {PURGE_BATCH})",
+    f"DELETE FROM run_created WHERE run_id IN "
+    f"(SELECT run_id FROM run_created WHERE created_at<? LIMIT {PURGE_BATCH})",
+)
 
 
 def _secure_spool_file(path: str, mode: int, group_shared: bool) -> None:
@@ -928,8 +952,12 @@ def _validate_requeue_ids(ids):
 class _Row:
     """One delivery that waits to be stored, and what became of it."""
 
-    def __init__(self, delivery: str, values: tuple, verified_webhook: bool):
+    def __init__(self, delivery: str, values: tuple, verified_webhook: bool,
+                 candidate: tuple[str, str] | None = None, passed: bool = False):
         self.delivery, self.values, self.verified_webhook = delivery, values, verified_webhook
+        self.candidate = candidate  # (identity, instant) when the receiver may merge it
+        self.passed = passed  # only a passed state may replace others at receive
+        self.merged: list[str] = []
         self.outcome: str | None = None
         self.error: BaseException | None = None
         self.done = False
@@ -979,8 +1007,12 @@ class Spool:
 
     def add(self, delivery: str, event: str, payload: object, *, occurred_at: str | None = None,
             now: float | None = None, state: str = "pending", reason: str | None = None,
-            verified_webhook: bool = False) -> str:
+            verified_webhook: bool = False, merge: dict | None = None,
+            merged: list[str] | None = None) -> str:
         """Spool one delivery, REDACTED first: raw bodies never touch disk.
+
+        `merge` holds the run_candidate arguments of a receiver that supersedes
+        waiting run states itself; `merged` receives the IDs it superseded.
 
         Deliveries that wait for the lock are stored together: whoever gets it
         writes all of them in one commit, so a slow disk costs one commit and not
@@ -990,13 +1022,21 @@ class Spool:
         delivery is provably absent. Without it, COMMIT included, the outcome is open."""
         now = time.time() if now is None else now
         body = json.dumps(redact(payload), sort_keys=True).encode()
-        row = _Row(delivery, (delivery, event, body, occurred_at, now, state, reason), verified_webhook)
+        candidate, passed = None, False
+        if merge is not None and state == "pending" and event in ("workflow_run", "check_run"):
+            candidate = run_candidate(event, body, occurred_at, **merge)
+            # A completed state is a candidate only if it passed.
+            passed = candidate is not None and payload["action"] == "completed"
+        row = _Row(delivery, (delivery, event, body, occurred_at, now, state, reason), verified_webhook,
+                   candidate, passed)
         self.waiting.append(row)
         with self.lock:
             if not row.done:  # only the holder of the lock takes rows, so ours is still waiting
                 self._store([self.waiting.popleft() for _ in range(len(self.waiting))])
         if row.error is not None:
             raise row.error
+        if merged is not None and row.outcome == "accepted":
+            merged.extend(row.merged)
         return row.outcome
 
     def _store(self, rows: list[_Row]) -> None:
@@ -1053,7 +1093,35 @@ class Spool:
             self.conn.execute(
                 "INSERT INTO recruitment_events (delivery,event,body,received_at) VALUES (?,?,?,?)",
                 (delivery, event, body, now))
+        if row.candidate is not None:
+            self._merge(row)
         return "accepted"
+
+    def _merge(self, row: _Row) -> None:
+        """Supersede older waiting states of this row's run, if this row passed and is the newest.
+
+        The replacement is always the row stored in this transaction, so no drain
+        can be sending it. Any other newer row may be in flight, and its write may
+        still be refused: then this row stays pending, as without the rule.
+        Only unattempted pending rows are in run_index. The row stays dirty, so the
+        drain still maps it and decides for itself."""
+        identity, stamp = row.candidate
+        now = row.values[4]
+        self.conn.execute("UPDATE run_index SET identity=?,stamp=? WHERE id=?", (identity, stamp, row.delivery))
+        if not row.passed or self.conn.execute(RUN_WINNER, (identity, now)).fetchone()[0] != row.delivery:
+            return
+        reason = MERGED_AT_RECEIVE + row.delivery
+        for delivery, event, raw, received_at in self.conn.execute(
+                "SELECT id,event,body,received_at FROM deliveries WHERE id IN (SELECT id FROM run_index "
+                "WHERE identity=? AND stamp<? AND next_at<=? LIMIT ?)",
+                (identity, stamp, now, RUN_SCAN_LIMIT)).fetchall():
+            # The drain will not index this row, and its run may have an earlier creation time.
+            self._index_history(self.conn, event, raw, received_at)
+            self.conn.execute(
+                "UPDATE deliveries SET state='superseded', "
+                "reason=CASE WHEN reason IS NULL THEN ? ELSE reason || char(10) || ? END WHERE id=?",
+                (reason, reason, delivery))
+            row.merged.append(delivery)
 
     def pending(self) -> int:
         with self.lock:
@@ -1188,9 +1256,7 @@ class Spool:
         changed = 0
         groups = db.execute("SELECT identity FROM run_groups LIMIT ?", (RUN_SCAN_LIMIT,)).fetchall()
         for (identity,) in groups:
-            winner = db.execute(
-                "SELECT id,stamp FROM run_index WHERE identity=? AND next_at<=? "
-                "ORDER BY stamp DESC,id DESC LIMIT 1", (identity, now)).fetchone()
+            winner = db.execute(RUN_WINNER, (identity, now)).fetchone()
             if winner:
                 reason = f"superseded pending state by delivery {winner[0]}"
                 changed += db.execute(
@@ -1408,7 +1474,10 @@ class Spool:
         if attempts and self.needs_repository(delivery) and not reason.startswith(REPO_REFUSAL):
             reason = REPO_REFUSAL + reason
         with self.lock:
-            self.conn.execute("UPDATE deliveries SET attempts=?, next_at=?, reason=? WHERE id=?",
+            # The receiver can supersede a row while its write is under way. That
+            # write now decides: a row that was sent once is retried until settled.
+            self.conn.execute("UPDATE deliveries SET attempts=?, next_at=?, reason=?, "
+                              "state=CASE state WHEN 'superseded' THEN 'pending' ELSE state END WHERE id=?",
                               (attempts + 1, next_at, reason[:500], delivery))
 
     def requeue(self, reason_like: str, limit: int | None = None, *,
@@ -1469,12 +1538,85 @@ class Spool:
             return dict(self.conn.execute("SELECT state, COUNT(*) FROM deliveries GROUP BY state").fetchall())
 
     def purge(self, retain_days: float, now: float) -> int:
-        with self.lock:
-            cur = self.conn.execute(PURGE_SQL, (now - max(RETAIN_DAYS, retain_days) * 86400,))
-            for table, column in (("check_bad", "seen_at"), ("run_created", "created_at")):
-                self.conn.execute(f"DELETE FROM {table} WHERE {column}<?",
-                                  (now - max(CHECK_HISTORY_DAYS, retain_days) * 86400,))
-        return cur.rowcount
+        """Give each table a turn. Return deliveries and log all committed mutations."""
+        end = time.monotonic() + PURGE_PASS_SECONDS
+        history = now - max(CHECK_HISTORY_DAYS, retain_days) * 86400
+        work = collections.deque([(PURGE_SQL, now - max(RETAIN_DAYS, retain_days) * 86400)])
+        work.extend((sql, history) for sql in PURGE_HISTORY)
+        deliveries = total = 0
+        longest = 0.0
+        try:
+            while work and time.monotonic() < end:
+                sql, cutoff = work.popleft()
+                if not self.lock.acquire(blocking=False):
+                    break
+                start = time.monotonic()
+                try:
+                    deadline = min(end, start + 1.0) - 0.05
+                    batch = self._purge_batch(sql, cutoff, deadline)
+                finally:
+                    self.lock.release()
+                    longest = max(longest, time.monotonic() - start)
+                if batch is None:
+                    break
+                count, mutations, more = batch
+                total += mutations
+                if sql == PURGE_SQL:
+                    deliveries += count
+                if more:
+                    work.append((sql, cutoff))
+                if count and work:
+                    time.sleep(min(PURGE_PAUSE_SECONDS, max(0, end - time.monotonic())))
+        finally:
+            sys.stderr.write(f"github-ingress purge rows={total} longest_lock_seconds={longest:.6f}\n")
+        return deliveries
+
+    def _purge_batch(self, sql: str, cutoff: float, deadline: float) -> tuple[int, int, bool] | None:
+        """Return direct deletes, all mutations and whether to schedule another turn."""
+        # SQLite skips the progress callback during busy waits and filesystem I/O.
+        # Allow a receiver commit to finish, reserving time for this wait.
+        if self.conn.in_transaction:
+            return None
+        timeout = self.conn.execute("PRAGMA busy_timeout").fetchone()[0]
+        self.conn.execute("PRAGMA busy_timeout=50")
+        try:
+            self.conn.set_progress_handler(lambda: time.monotonic() >= deadline, 100)
+            if time.monotonic() >= deadline:
+                return None
+            # Keep trigger costs stable from selection through deletion.
+            self.conn.execute("BEGIN IMMEDIATE")
+            before = self.conn.total_changes
+            if sql == PURGE_SQL:
+                candidates = self.conn.execute(sql, (cutoff,)).fetchall()
+                remaining = PURGE_BATCH
+                ids = []
+                for rowid, cost in candidates:
+                    if cost > remaining:
+                        break
+                    remaining -= cost
+                    ids.append((rowid,))
+                more = len(ids) < len(candidates) or len(candidates) == PURGE_BATCH
+                count = self.conn.executemany("DELETE FROM deliveries WHERE rowid=?", ids).rowcount
+            else:
+                count = self.conn.execute(sql, (cutoff,)).rowcount
+                more = count == PURGE_BATCH
+            mutations = self.conn.total_changes - before
+            if mutations > PURGE_BATCH:
+                raise RuntimeError("purge exceeded row budget")
+            if time.monotonic() >= deadline:
+                return None
+            self.conn.commit()
+            return count, mutations, more
+        except sqlite3.OperationalError as exc:
+            if getattr(exc, "sqlite_errorname", "") in ("SQLITE_BUSY", "SQLITE_INTERRUPT") or (
+                    str(exc) in ("database is locked", "interrupted")):
+                return None
+            raise
+        finally:
+            self.conn.set_progress_handler(None, 0)
+            if self.conn.in_transaction:
+                self.conn.rollback()
+            self.conn.execute(f"PRAGMA busy_timeout={timeout}")
 
     # poller state
     def etag(self, url: str) -> str | None:
@@ -1649,15 +1791,15 @@ class Writer:
         try:
             result = planes._post("/episode", body, client=CLIENT)
             if result.get("conforms") is False:
-                raise EpisodeRefused(f"episode failed SHACL validation: {str(result)[:400]}")
+                raise EpisodeRefused("validation refused")
         except planes.PlaneError as exc:
             # Only the episode POST can be a permanent refusal of these exact
             # bytes. A 400 from /graph/create or /graph/label is about the
             # graph, not the delivery, and must keep retrying (wu, PR #261).
             if permanent_refusal(exc):
-                raise EpisodeRefused(str(exc)) from exc
+                raise EpisodeRefused("episode refused") from exc
             if stop_reason(exc):
-                raise EpisodeUncertain(str(exc), body) from exc
+                raise EpisodeUncertain("episode uncertain", body) from exc
             raise
 
         try:
@@ -1666,7 +1808,7 @@ class Writer:
             if self.index_prs:
                 # Resume the accepted batch by receipt even if a retry would
                 # elide different repository metadata or split the batch.
-                raise EpisodeUncertain(str(exc), body) from exc
+                raise EpisodeUncertain("episode uncertain", body) from exc
             raise
 
     @staticmethod
@@ -1801,6 +1943,34 @@ STOP_HEAD_LIMIT = 3
 SET_ASIDE_SECONDS = 3600
 
 
+def _exception_chain(exc: BaseException):
+    # A write rejected with 401 keeps the HTTPError as suppressed context.
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        yield exc
+        exc = exc.__cause__ or exc.__context__
+
+
+def drain_diagnostic(exc: BaseException) -> str:
+    """Only structured status and fixed categories may reach the spool or stderr."""
+    for current in _exception_chain(exc):
+        if isinstance(current, urllib.error.HTTPError):
+            code = current.code
+            # Implicit cleanup can log the server's reason in a ResourceWarning.
+            try:
+                current.close()
+            except Exception:
+                pass
+            if type(code) is int and 100 <= code <= 599:
+                return f"HTTP {code}"
+    if isinstance(exc, EpisodeRefused):
+        return "validation refused"
+    if isinstance(exc, sqlite3.OperationalError):
+        return "database error"
+    return stop_reason(exc) or "failure"
+
+
 def stop_reason(exc: BaseException) -> str | None:
     """Why an /episode write is INDETERMINATE enough to stop the pass, or None.
 
@@ -1811,13 +1981,10 @@ def stop_reason(exc: BaseException) -> str | None:
     raised before any send, so only its ``transport`` mark counts. A definite
     refusal (EpisodeRefused) never reaches here; 401/403/404/429 and local
     errors keep today's per-delivery retry and let the pass continue."""
-    seen = set()
-    while exc is not None and id(exc) not in seen:
-        seen.add(id(exc))
-        kind = getattr(exc, "transport", None)
-        if kind in ("timeout", "server_error", "connection"):
+    for current in _exception_chain(exc):
+        kind = getattr(current, "transport", None)
+        if type(kind) is str and kind in ("timeout", "server_error", "connection"):
             return kind
-        exc = exc.__cause__ or exc.__context__
     return None
 
 
@@ -1909,15 +2076,15 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
                 # rebuild). Forget the digest and retry: the next attempt asserts
                 # the repository in full, and only that one can be judged permanent.
                 spool.set_repo_asserted(repo[0], None)
-                spool.retry(delivery, attempts, now, f"{REPO_REFUSAL}{exc}")
+                spool.retry(delivery, attempts, now, REPO_REFUSAL + drain_diagnostic(exc))
                 tally("retry")
                 return
             if isinstance(exc, EpisodeRefused):
                 # Only an isolated, full delivery can be judged permanently refused.
-                spool.settle(delivery, "quarantined", reason=f"permanent refusal: {exc}"[:500])
+                spool.settle(delivery, "quarantined", reason="permanent refusal: " + drain_diagnostic(exc))
                 tally("refused")
                 return
-            spool.retry(delivery, attempts, now, f"{receipt}{type(exc).__name__}: {exc}")
+            spool.retry(delivery, attempts, now, receipt + drain_diagnostic(exc))
             tally("retry")
             return
         spool.written(delivery, key, now)
@@ -1968,14 +2135,10 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
                 if batching:
                     log_write(body, len(entries), time.perf_counter() - began, result)
         except EpisodeRefused as exc:
-            if len(entries) > 1:
-                # A batch refusal says nothing about any individual delivery.
-                # Isolate it without quarantining innocent peers.
-                middle = len(entries) // 2
-                flush(entries[:middle])
-                flush(entries[middle:])
-            else:
+            if len(entries) == 1:
                 settle(prepared[0], exc)
+                return
+            drain_diagnostic(exc)  # Close the rejected response before splitting.
         except Exception as exc:  # noqa: BLE001 - indeterminate writes stay retryable
             if len(entries) > 1:
                 shrunk.append(max(1, len(entries) // 2))
@@ -1985,10 +2148,18 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
             reason = stop_reason(exc)
             if reason is not None:
                 stopped.append((reason, prepared[0]))
+            return
         else:
             landed[0] += 1
             for entry in prepared:
                 settle(entry)
+            return
+
+        # Isolate a batch refusal outside the handler so child exceptions
+        # cannot inherit the parent's HTTP status through __context__.
+        middle = len(entries) // 2
+        flush(entries[:middle])
+        flush(entries[middle:])
 
     rows, superseded = spool.select_due(now, batch_limit, actor=actor, repos=repos,
                                         mapping=mapping, mapping_sha=sha, counts=out)
@@ -2006,17 +2177,18 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
             payload = json.loads(raw)
             full = ((payload.get("repository") or {}).get("full_name") if isinstance(payload, dict) else None)
             if repos is not None and event != "ping" and full not in repos:
-                spool.settle(delivery, "foreign", reason=f"repository {full!r} is not watched")
+                spool.settle(delivery, "foreign", reason="repository not watched")
                 tally("foreign")
                 continue
             body, key = episode_for(event, payload, actor=actor, occurred_at=occurred_at,
                                     mapping=mapping, mapping_sha=sha)
-        except Ignored as exc:
-            spool.settle(delivery, "ignored", reason=str(exc))
+        except Ignored:
+            spool.settle(delivery, "ignored", reason="ignored event")
             tally("ignored")
             continue
         except (Quarantined, ValueError) as exc:
-            spool.settle(delivery, "quarantined", reason=str(exc)[:500])
+            reason = "invalid pull_request" if isinstance(exc, MissingPullRequestField) else "invalid delivery"
+            spool.settle(delivery, "quarantined", reason=reason)
             tally("quarantined")
             continue
         if spool.activity_written(key):
@@ -2037,7 +2209,7 @@ def drain_once(spool: Spool, *, actor: str, writer, repos: set[str] | None = Non
                 if confirmations[receipt]:
                     writer.finish(body)
             except Exception as exc:
-                spool.retry(delivery, attempts, now, f"{receipt}UNKNOWN: {exc}")
+                spool.retry(delivery, attempts, now, receipt + "UNKNOWN: " + drain_diagnostic(exc))
                 tally("retry")
                 reason = stop_reason(exc)
                 if reason:
@@ -2109,6 +2281,7 @@ class Metrics:
         self.path, self.clock = path, clock
         self.counts: dict[str, int] = {}
         self.ignored: dict[tuple[str, str], int] = {}
+        self.merged: dict[str, int] = {}
         # Starts at the start time, so "no accepted delivery for N hours" counts
         # from whichever is later: the last delivery or the restart.
         self.last_accepted = clock()
@@ -2120,6 +2293,11 @@ class Metrics:
         Never waits for the disk, not even while a record() does."""
         with self.lock:
             self.counts[verdict] = self.counts.get(verdict, 0) + 1
+
+    def count_merged(self, event: str, number: int) -> None:
+        """Rows superseded at receive. Like count(), published by the next record()."""
+        with self.lock:
+            self.merged[event] = self.merged.get(event, 0) + number
 
     def record(self, verdict: str, ignored: tuple[str, str] | None = None) -> None:
         with self.lock:
@@ -2137,6 +2315,7 @@ class Metrics:
         with self.publishing:
             with self.lock:
                 counts, ignored = sorted(self.counts.items()), sorted(self.ignored.items())
+                merged = sorted(self.merged.items())
                 last_accepted = self.last_accepted
             lines = ["# HELP camayoc_github_ingress_requests_total Webhook requests by verdict since start.",
                      "# TYPE camayoc_github_ingress_requests_total counter"]
@@ -2146,6 +2325,10 @@ class Metrics:
             lines += [f'camayoc_github_ingress_events_total{{event="{event}",action="{action}",'
                       f'outcome="ignored_at_receive"}} {n}'
                       for (event, action), n in ignored]
+            if merged:
+                lines += ["# HELP camayoc_github_ingress_merged_total Waiting run states superseded at receive.",
+                          "# TYPE camayoc_github_ingress_merged_total counter"]
+                lines += [f'camayoc_github_ingress_merged_total{{event="{event}"}} {n}' for event, n in merged]
             lines += ["# HELP camayoc_github_ingress_last_accepted_timestamp_seconds Last accepted delivery, or process start if none since.",
                       "# TYPE camayoc_github_ingress_last_accepted_timestamp_seconds gauge",
                       f"camayoc_github_ingress_last_accepted_timestamp_seconds {last_accepted:.0f}"]
@@ -2411,14 +2594,19 @@ def make_handler(spool: Spool, secret: bytes, repos: set[str], path: str, wake: 
                  limiter: RejectLimiter | None = None, metrics: Metrics | None = None,
                  deadline: float | None = None, bodies: SeenBodies | None = None,
                  sources: SourceAllowlist | None = None, recruitment_inbox: bool = False,
-                 max_pending: int | None = None):
+                 max_pending: int | None = None, merge_superseded: bool = False):
     """The webhook handler. `events` is an optional explicit allowlist.
+
+    `merge_superseded` lets the receiver supersede waiting run states when the
+    delivery it just stored is the newest state of the same run and passed.
 
     `deadline` bounds one whole connection (headers, body, answer) in wall-clock
     seconds. The socket timeout alone bounds each read, so a client trickling one
     byte per read could hold a slot forever. When the deadline passes, the socket
     is shut down, the request is counted as rejected and nothing is spooled."""
-    mapping, _ = load_mapping()
+    mapping, mapping_sha = load_mapping()
+    merge = (dict(actor=CLIENT, repos=repos, mapping=mapping, mapping_sha=mapping_sha)
+             if merge_superseded else None)
     cap = MAX_BODY if max_body is None else max_body
     # A deployment may raise the pending cap (disk, not correctness): at the cap
     # GitHub gets 503 and the delivery is lost, below it the drain only lags.
@@ -2460,14 +2648,15 @@ def make_handler(spool: Spool, secret: bytes, repos: set[str], path: str, wake: 
             sys.stderr.write(f"github-ingress verdict={verdict} status={code} event={ev} delivery={dl}\n")
             self._send(code, payload)
 
-        def _spool_error(self, verdict: str, event: str, delivery: str, exc: sqlite3.Error) -> None:
+        def _spool_error(self, verdict: str, exc: sqlite3.Error) -> None:
             """A valid delivery whose insert failed. Counted once, before any answer: a lock
             wait can last as long as the deadline, which may pass at any point here. Expiry
             only suppresses the answer. Our own fault, so the rejection budget is not spent."""
             self.answered = True  # recorded here, so handle() adds no deadline verdict
             self.close_connection = True
             metrics.record(verdict)
-            sys.stderr.write(f"github-ingress spool insert failed: {verdict} {type(exc).__name__}\n")
+            name = getattr(exc, "sqlite_errorname", type(exc).__name__)
+            sys.stderr.write(f"github-ingress spool insert failed: {verdict} {name}\n")
             status = "-"
             try:
                 if not self.expired:
@@ -2475,7 +2664,7 @@ def make_handler(spool: Spool, secret: bytes, repos: set[str], path: str, wake: 
                     if not self.expired:
                         status = "503"
             finally:
-                sys.stderr.write(f"github-ingress verdict={verdict} status={status} event={event} delivery={delivery}\n")
+                sys.stderr.write(f"github-ingress verdict={verdict} status={status} event=- delivery=-\n")
 
         def setup(self):
             super().setup()
@@ -2594,18 +2783,25 @@ def make_handler(spool: Spool, secret: bytes, repos: set[str], path: str, wake: 
                 return self._verdict("ignored", 202, event, delivery,
                                      {"outcome": "ignored", "reason": skip, "delivery": delivery},
                                      ignored_action=payload["action"])
+            merged: list[str] = []
             try:
-                outcome = spool.add(delivery, event, payload, verified_webhook=recruitment_inbox)
+                outcome = spool.add(delivery, event, payload, verified_webhook=recruitment_inbox,
+                                    **({"merge": merge, "merged": merged} if merge else {}))
             except sqlite3.Error as exc:
                 if not getattr(exc, "not_stored", False):
                     # The row may be stored. Keep the replay protection.
-                    return self._spool_error("spool_uncertain", event, delivery, exc)
+                    return self._spool_error("spool_uncertain", exc)
                 # Proven absent: the sender's redelivery must not look like a replay.
                 bodies.release(body, claim)
-                return self._spool_error("spool_error", event, delivery, exc)
+                return self._spool_error("spool_error", exc)
             if outcome != "accepted":
                 # Stored before under this ID, so its body stays a known one.
                 return self._verdict("replay", 409, event, delivery)
+            if merged:
+                metrics.count_merged(event, len(merged))
+                for old in merged:
+                    sys.stderr.write("github-ingress merged rule=superseded_run_state "
+                                     f"event={event} delivery={old if _DELIVERY.fullmatch(old) else '-'}\n")
             wake.set()
             self._verdict("accepted", 202, event, delivery, {"outcome": outcome, "delivery": delivery})
 
@@ -2625,7 +2821,7 @@ def run_drain_loop(spool: Spool, *, actor: str, writer, repos: set[str], wake: t
             spool.purge(retain_days, time.time())
             publish_spool_metrics(spool, spool_metrics_file)
         except Exception as exc:  # noqa: BLE001 - the loop must survive one bad tick
-            sys.stderr.write(f"github-ingress drain error {type(exc).__name__}: {exc}\n")
+            sys.stderr.write(f"github-ingress drain error {drain_diagnostic(exc)}\n")
         wake.wait(period)
         wake.clear()
 
@@ -3015,6 +3211,9 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--max-concurrent", type=int, default=MAX_CONCURRENT)
     s.add_argument("--max-pending", type=int, default=MAX_PENDING,
                    help=f"pending deliveries before the receiver answers 503 (1..{MAX_PENDING_CEILING})")
+    s.add_argument("--merge-superseded", action="store_true",
+                   help="supersede a waiting run state at receive when a newer passed one of the same run arrives "
+                        "(default: off; receiver and drain must run the same release)")
     s.add_argument("--request-deadline", type=float, default=REQUEST_DEADLINE,
                    help="seconds for one whole request (headers, body, answer)")
     s.add_argument("--metrics-file", type=Path, help="node_exporter textfile for verdict counters")
@@ -3136,8 +3335,12 @@ def main(argv: list[str] | None = None) -> int:
         spool = Spool(args.spool, group_shared=args.spool_group_shared)
         writer = Writer() if args.post else print_writer
         while True:
-            counts = drain_once(spool, actor=args.actor, writer=writer, repos=repos, batch_limit=args.batch_limit,
-                                node_limit=args.write_node_limit)
+            try:
+                counts = drain_once(spool, actor=args.actor, writer=writer, repos=repos,
+                                    batch_limit=args.batch_limit, node_limit=args.write_node_limit)
+            except Exception as exc:
+                sys.stderr.write(f"github-ingress drain error {drain_diagnostic(exc)}\n")
+                return 1
             # A pass that ended inside the index wrote nothing and called no store.
             # The pass itself says so; the progress read below is only a report.
             building = bool(counts.get("coalescing"))
@@ -3181,6 +3384,7 @@ def main(argv: list[str] | None = None) -> int:
                                             metrics=metrics, deadline=args.request_deadline,
                                             recruitment_inbox=args.recruitment_inbox,
                                             max_pending=args.max_pending,
+                                            merge_superseded=args.merge_superseded,
                                             sources=(SourceAllowlist(args.source_allowlist, args.source_max_age)
                                                      if args.source_allowlist else None)),
                                max_concurrent=args.max_concurrent, metrics=metrics)

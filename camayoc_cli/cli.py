@@ -31,7 +31,8 @@ def build_parser() -> argparse.ArgumentParser:
     defs = definitions.load()
     ap = argparse.ArgumentParser(
         prog="cy", description="camayoc agent memory: record and recall typed entities in Quipu. "
-                               "Run `cy prime` for the agent primer.")
+                               "Run `cy prime` for the agent primer.",
+        epilog="Pendants can add commands; `cy commands list` shows the ones in the store.")
     ap.add_argument("--version", action="version", version=f"camayoc {__version__}")
     sub = ap.add_subparsers(dest="command", metavar="<command>")
 
@@ -163,7 +164,8 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--json", action="store_true")
     pr.add_argument("--static", action="store_true")
     pr.add_argument("--section")
-    from . import interfaces
+    from . import commands, interfaces
+    commands.add_parser(sub)
     interfaces.add_parsers(sub)
     grant = sub.add_parser('grant', help='inspect an unsigned observe-mode grant')
     check = grant.add_subparsers(dest='grant_verb', required=True).add_parser('check')
@@ -196,6 +198,10 @@ def _main(argv: list[str] | None) -> int:
         from . import store_guard
         return store_guard.main(argv[1:])
     ap = build_parser()
+    from . import pendant_commands
+    code = pendant_commands.main(argv, ap)
+    if code is not None:
+        return code
     if argv and argv[0] == "recall" and len(argv) > 1:
         if argv[1] not in {*definitions.load()["entities"], "all", "-h", "--help"}:
             argv.insert(1, "all")
@@ -214,9 +220,14 @@ def _main(argv: list[str] | None) -> int:
             values[key] = value
         print(json.dumps(grant.check(args.grant_command, values), sort_keys=True))
         return 0
+    if args.command == 'commands':
+        from . import commands
+        return commands.main(args)
     if args.command in interfaces.definitions():
         command = args.command + "." + args.interface_verb
-        return _emit(interfaces.call(command, {k: v for k, v in vars(args).items() if k not in ("command", "interface_verb")}), False)
+        values, caller = interfaces.split_caller(
+            {k: v for k, v in vars(args).items() if k not in ("command", "interface_verb")})
+        return _emit(interfaces.call(command, values, caller), False)
     if args.command == "backlog":
         from . import offline
         print(json.dumps(offline.backlog()))

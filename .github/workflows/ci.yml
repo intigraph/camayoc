@@ -168,12 +168,39 @@ jobs:
           echo "${QUIPU_SHA256}  $asset" | sha256sum -c -
           tar -xzf "$asset"
           echo "QUIPU_SERVER_BIN=$PWD/quipu-${tag}-x86_64-unknown-linux-gnu/quipu-server" >> "$GITHUB_ENV"
+          echo "QUIPU_SERVER_0_14_1=$PWD/quipu-${tag}-x86_64-unknown-linux-gnu/quipu-server" >> "$GITHUB_ENV"
           # The tarball ships the CLI next to the server. Exporting it is what
           # makes tests/test_rml_shapes.py actually EXECUTE — before this line the
           # RML shape gate had never run on any machine: it demanded a `quipu` on
           # PATH whenever CI was set, and no job had ever put one there, so it
           # raised on every run of every job instead of validating anything.
           echo "QUIPU_BIN=$PWD/quipu-${tag}-x86_64-unknown-linux-gnu/quipu" >> "$GITHUB_ENV"
+      - name: Fetch quipu-server 0.19.13 for desktop upgrades
+        env:
+          QUIPU_TAG: quipu-ai-v0.19.13
+          QUIPU_SHA256: 7107b98768db8c09bb22493ede96935d330dba05b8b18ee17af591da33c8cf4b
+        run: |
+          set -euo pipefail
+          tag="$QUIPU_TAG"
+          asset="quipu-${tag}-x86_64-unknown-linux-gnu.tar.gz"
+          curl -fsSL --retry 3 --retry-all-errors -o "$asset" \
+            "https://github.com/intigraph/quipu/releases/download/${tag}/${asset}"
+          echo "${QUIPU_SHA256}  $asset" | sha256sum -c -
+          tar -xzf "$asset"
+          echo "QUIPU_SERVER_0_19_13=$PWD/quipu-${tag}-x86_64-unknown-linux-gnu/quipu-server" >> "$GITHUB_ENV"
+      - name: Fetch quipu-server 0.19.27 for desktop upgrades
+        env:
+          QUIPU_TAG: quipu-ai-v0.19.27
+          QUIPU_SHA256: 7283bf11b3d27a10b486f897cdf20e1364990e7aec5a0d98ac0d47a209500dfd
+        run: |
+          set -euo pipefail
+          tag="$QUIPU_TAG"
+          asset="quipu-${tag}-x86_64-unknown-linux-gnu.tar.gz"
+          curl -fsSL --retry 3 --retry-all-errors -o "$asset" \
+            "https://github.com/intigraph/quipu/releases/download/${tag}/${asset}"
+          echo "${QUIPU_SHA256}  $asset" | sha256sum -c -
+          tar -xzf "$asset"
+          echo "QUIPU_SERVER_0_19_27=$PWD/quipu-${tag}-x86_64-unknown-linux-gnu/quipu-server" >> "$GITHUB_ENV"
       # This job permits zero skips, so it must also provide the JSON-report CLI
       # that test_stable_namespace_reports.py needs. Same pin as namespace-reports.
       - name: Fetch quipu report CLI
@@ -234,8 +261,10 @@ jobs:
           curl -fsSL --retry 3 -o "github-server/$asset" \
             "https://github.com/intigraph/quipu/releases/download/${QUIPU_TAG}/${asset}"
           echo "${QUIPU_SHA256}  github-server/$asset" | sha256sum -c -
-          tar -xzf "github-server/$asset" -C github-server ./quipu-server
+          tar -xzf "github-server/$asset" -C github-server ./quipu-server ./quipu
           echo "QUIPU_GITHUB_SERVER_BIN=$PWD/github-server/quipu-server" >> "$GITHUB_ENV"
+          # `import promote --into` is in no stable release through 0.19.27.
+          echo "QUIPU_PROMOTE_BIN=$PWD/github-server/quipu" >> "$GITHUB_ENV"
       - name: Install just
         uses: ./.github/actions/install-just
       # Captured rather than merely printed. `unittest` exits 0 when every test

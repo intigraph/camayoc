@@ -19,8 +19,8 @@ DATA = Path(__file__).with_name('data')
 
 
 # Host-local declarations are opt-in: this variable, or `declarations` in
-# ~/.config/camayoc/interfaces.toml, names a generated declaration directory.
-# There is deliberately no default directory.
+# ~/.config/camayoc/interfaces.toml, names one or more generated declaration
+# directories. There is deliberately no default directory.
 ENV_DECLARATIONS = 'CAMAYOC_INTERFACE_DECLARATIONS'
 RESERVED = ('record', 'recall', 'grant')
 
@@ -38,24 +38,37 @@ def tool_name(command_name):
     return command_name.replace('.', '_').replace('-', '_')
 
 
-def declarations_dir():
-    """The configured host-local declaration directory, or None when none is set."""
+def declarations_dirs():
+    """The configured host-local declaration directories, in order; empty when none is set.
+
+    The config value is one path string or a list of path strings; the
+    environment variable is one path or several joined with os.pathsep.
+    """
     value = os.environ.get(ENV_DECLARATIONS)
-    if not value:
+    if value:
+        values = value.split(os.pathsep)
+    else:
         config = Path.home() / '.config/camayoc/interfaces.toml'
         if tomllib is None or not config.is_file():
-            return None
+            return []
         value = tomllib.loads(config.read_text()).get('declarations')
         if value is None:
-            return None
-        if not isinstance(value, str) or not value:
-            raise DeclarationError(f'declarations in {config} must be a path string')
-    folder = Path(value).expanduser()
-    if not folder.is_absolute():
-        raise DeclarationError(f'host-local interface declarations path must be absolute: {value!r}')
-    if not folder.is_dir():
-        raise DeclarationError(f'host-local interface declarations not found: {folder}')
-    return folder
+            return []
+        values = [value] if isinstance(value, str) else value
+        if (not isinstance(values, list) or not values
+                or not all(isinstance(v, str) and v for v in values)):
+            raise DeclarationError(f'declarations in {config} must be a path string or a list of path strings')
+    folders = []
+    for value in values:
+        folder = Path(value).expanduser()
+        if not folder.is_absolute():
+            raise DeclarationError(f'host-local interface declarations path must be absolute: {value!r}')
+        if not folder.is_dir():
+            raise DeclarationError(f'host-local interface declarations not found: {folder}')
+        if folder in folders:
+            raise DeclarationError(f'host-local interface declarations listed twice: {folder}')
+        folders.append(folder)
+    return folders
 
 
 def read(folder):
@@ -82,13 +95,19 @@ def catalog():
     """Packaged declarations plus any configured host-local ones: (domains, tools, sources)."""
     domains, tools = read(DATA)
     sources = dict.fromkeys(domains, DATA)
-    folder = declarations_dir()
-    if folder is not None:
-        local, local_tools = read(folder)
+    folders = declarations_dirs()
+    if folders:
         base = {t['name'] for t in json.loads((DATA / 'mcp-tools.json').read_text())['tools']}
+    for folder in folders:
+        local, local_tools = read(folder)
+        # A command name starts with its domain, so a repeated domain is a
+        # repeated command; refuse it naming both folders rather than shadow it.
         for name in local:
-            if name in domains or name in RESERVED:
+            if name in RESERVED or sources.get(name) == DATA:
                 raise DeclarationError(f'host-local interface {name!r} duplicates a packaged or built-in name')
+            if name in sources:
+                raise DeclarationError(f'host-local interface {name!r} is declared in both '
+                                       f'{sources[name]} and {folder}')
         for tool in local_tools:
             if tool['name'] in base:
                 raise DeclarationError(f"host-local interface tool {tool['name']!r} duplicates a built-in MCP tool")
@@ -115,11 +134,36 @@ def enabled():
     return {name for name in definitions() if (folder / (name + '.toml')).is_file()}
 
 
+def add_caller_options(parser):
+    """Accept caller context before the verb, apart from every declared parameter."""
+    # Dotted dests cannot collide with a declared parameter name.
+    parser.add_argument('--caller-reaction', dest='caller.reaction', metavar='LABEL',
+                        help='attribution only: label of the reaction making this call (needs --caller-event)')
+    parser.add_argument('--caller-event', dest='caller.event', metavar='EVENT_ID',
+                        help='attribution only: event ID of the firing (needs --caller-reaction)')
+    parser.add_argument('--caller-attempt', dest='caller.attempt', metavar='UUID4',
+                        help='attribution only: canonical lowercase UUIDv4 the caller made for this one attempt '
+                             '(needs --caller-reaction and --caller-event)')
+
+
+def split_caller(values):
+    """Separate parsed caller options from command arguments: (arguments, caller or None)."""
+    values = dict(values)
+    pair = (values.pop('caller.reaction', None), values.pop('caller.event', None))
+    attempt = values.pop('caller.attempt', None)
+    # An attempt without its pair stays visible here, so the call refuses it.
+    if attempt is not None:
+        return values, (*pair, attempt)
+    return values, None if pair == (None, None) else pair
+
+
 def add_parsers(sub):
     for name, domain in definitions().items():
         if name in sub.choices:
             raise DeclarationError(f'interface {name!r} conflicts with a built-in command')
-        verbs = sub.add_parser(name, help=f'{name}: declared interface commands').add_subparsers(dest='interface_verb', required=True)
+        domain_parser = sub.add_parser(name, help=f'{name}: declared interface commands')
+        add_caller_options(domain_parser)
+        verbs = domain_parser.add_subparsers(dest='interface_verb', required=True)
         for command in domain['commands']:
             from . import grant
             bindings = grant.bound(command['name'])
@@ -178,7 +222,7 @@ def resolve(name):
     return adapter.Domain(repo, cfg)
 
 
-def call(name, arguments):
+def call(name, arguments, caller=None):
     from . import grant
     arguments = grant.observe(name, arguments)
     domain_name, verb = name.split('.', 1)
@@ -188,7 +232,9 @@ def call(name, arguments):
         if command['runsVia'] in ('external-cli', 'quipu'):
             from . import external_cli
             config = Path.home() / '.config/camayoc/interfaces' / (domain_name + '.toml')
-            return external_cli.call(declaration, command, arguments, config)
+            return external_cli.call(declaration, command, arguments, config, caller)
+        if caller is not None:
+            raise adapter.Refused('caller context needs a command that writes receipts')
         specs = command.get('parameters', {})
         if set(arguments) - set(specs):
             raise adapter.Refused('unknown parameters')

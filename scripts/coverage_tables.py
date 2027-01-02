@@ -608,6 +608,8 @@ SLICES["command-recipes"] = {
     2: {"expressible": "Private receipts record usedRecipe and recipeSha256, with programSha256 for resolved programs. No named receipt query is installed."},
     3: {"expressible": "Offline tests exercise lookup ambiguity, changed content and receipt mismatches through the adapter and SHACL."},
     4: {"expressible": "The sparql recipe body identifies the stored query or shaped record. Offline tests check dispatch by reach."},
+    5: {"expressible": "Private receipts record callerReaction and eventId together, or neither for a direct call. No named receipt query is installed."},
+    6: {"expressible": "Private receipts record callerAttempt beside the pair when the caller supplies it. Offline tests keep repeated attempts apart. No named receipt query is installed."},
 }
 
 SLICES["decision-doors"] = {
@@ -628,7 +630,7 @@ SLICES["agent-memory"] = {
 }
 
 SLICES["stack-inventory"] = {
-    1: {"expressible": "StackRequirement carries releasedVersion, reviewedPin and requiredOnRole; "
+    1: {"expressible": "SoftwareRequirement carries releasedVersion, reviewedPin and requiredOnRole; "
                        "stack_install_gap returns them only for pairs that differ."},
     2: {"expressible": "The install-state fluent's latest observation carries the InstallState, "
                        "asOf and writer; stack_install_gap returns them only for pairs that differ."},

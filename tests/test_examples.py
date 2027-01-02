@@ -21,11 +21,13 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 from quipu_bin_guard import QUIPU, QUIPU_SERVER, requires_quipu, requires_quipu_server
 from rdflib_guard import HAVE_RDFLIB, requires_rdflib
+import seeds_fixture
 
 if HAVE_RDFLIB:
     import rdflib
@@ -131,11 +133,13 @@ class ExampleCaseTests(unittest.TestCase):
 @requires_quipu_server
 class ExamplesShipInAPendantTests(unittest.TestCase):
     def test_share_import_ask_returns_the_producers_answers(self):
-        done = subprocess.run(
-            [sys.executable, str(ROOT / "scripts" / "examples_pendant.py"),
-             "--quipu", QUIPU, "--quipu-server", QUIPU_SERVER, "--json"],
-            capture_output=True, text=True, timeout=600,
-        )
+        with tempfile.TemporaryDirectory() as directory:
+            contract, env = seeds_fixture.checkout(directory)
+            done = subprocess.run(
+                [sys.executable, "-c", seeds_fixture.EXAMPLES_PENDANT, str(contract),
+                 "--quipu", QUIPU, "--quipu-server", QUIPU_SERVER, "--json"],
+                capture_output=True, text=True, timeout=600, env=env,
+            )
         if done.returncode == 3:
             self.skipTest(
                 "this quipu predates pendant stored queries (queries.ttl); "

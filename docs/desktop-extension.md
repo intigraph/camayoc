@@ -23,20 +23,80 @@ identities through the normal initialization gate, then serves MCP on stdio.
 Inherited Quipu endpoints and credentials are ignored. State stays in
 `~/Library/Application Support/Camayoc`, independently of extension upgrades.
 Closing the MCP session stops its server, also when Claude Desktop kills `cy`.
-Removing the extension preserves memory. Back up the state directory with
-Claude closed.
+Removing the extension preserves memory.
 
-`cy desktop-mcp` uses the same guard process as `cy mcp`. The guard holds an
-operating system lock on `desktop.lock` and is the parent of the server. It
-stops the server and frees the lock when `cy` ends, however it ends. A second
-simultaneous session is refused with "already in use"; reconnect after closing
-the first session. A leftover `desktop.lock` file without that lock blocks
-nothing, so never remove it to get in. A startup error is printed to standard
-error, which Claude Desktop keeps in the extension's log, and `cy` exits with
-code 3.
+## The server log
 
-A server that an earlier version left behind does not hold this lock. If the
-first start after an upgrade fails, stop that old `quipu-server` once.
+The bundled server writes to `server.log` in the state folder. At startup, a log
+above 5 MiB is renamed to `server.previous.log`, which replaces the one before, so
+at most two log files exist. On macOS and Linux only your account can read them. On
+Windows they have the permissions of your `%APPDATA%` folder. The size is checked
+only at startup: one long session can take the file past 5 MiB. On Linux, with Quipu
+0.14.1, a startup wrote about 86 kB and each recorded decision about 10 kB. With
+0.19.27 it was about 172 kB and 30 kB.
+
+If the log cannot be renamed, for example because a leftover server on Windows
+still has it open, memory starts anyway and the log keeps growing until a later
+start can rename it. If `server.log` cannot be written, or either name is a link or
+a folder, memory does not start and the error says so.
+
+In tests with both versions, the log held no text of a decision or preference and
+no credential. It does hold names you mention, such as a person or a subject, the
+name of your computer and the path of the state folder. Read it before you share it.
+
+## If memory is unavailable after an upgrade
+
+Read the Camayoc extension log in Claude Desktop before retrying. Exit code 3
+and `camayoc: local memory unavailable` cover several startup errors. Check
+the detail that follows.
+
+- **Already in use.** The guard for a running session holds an operating
+  system lock on `desktop.lock`. Only one session can own the store. Close
+  the first session so its guard can stop the server and release the lock.
+- **Leftover file.** An unlocked `desktop.lock` does not block startup.
+  Leave it in place. The file alone cannot tell you whether a server is running.
+- **Startup or initialization failed.** If the bundled store exited, check
+  `server.log` in the state folder below. It always holds the lines of the
+  latest start. Initialization can also fail after
+  the server starts, for example during query registration. Neither error
+  proves an old server is running.
+
+### Preserve your memory and retry
+
+1. Fully quit Claude Desktop. On macOS use **Quit** (Command-Q). On Windows
+   choose **Quit** from the tray icon near the clock. Wait for the session
+   and its server to exit.
+2. Locate the existing state folder for the account that ran the extension.
+   In Finder use **Go to Folder** with `~/Library/Application Support/Camayoc`.
+   In Windows File Explorer enter `%APPDATA%\Camayoc`. If the folder or
+   `store.db` is missing, stop and get help before starting a new store.
+3. Check for a server left behind by an older version. It may run without
+   holding the guard lock. Inspect the command line with `ps -ww -o pid,user,command -ax`
+   on macOS or the **Command line** column in Task Manager's **Details** tab
+   on Windows. Match your account, the extension's bundled `quipu-server`
+   (Windows `quipu-server.exe`), and the full `--db` path to this folder's
+   `store.db`. A name or loopback address alone is insufficient. If a confirmed
+   orphan remains, stop only that instance gracefully and verify it exited.
+   If ownership is unclear or you cannot confirm a clean shutdown, stop and
+   get help. Do not force quit or copy a live store.
+4. With the store closed, copy the **entire Camayoc folder**, including hidden
+   files, to a new private backup location outside the original. Verify the
+   copy includes `store.db`. Keep any earlier backup separate. Leave the
+   original in place and never share the backup or `.bobbin/config.toml`,
+   which contains a credential.
+5. Start one session with the updated extension against the original folder.
+   Recall a known decision or preference before recording anything. If startup
+   fails again or memory is missing, quit and seek help with the extension
+   version, operating system and redacted error message. Keep both copies
+   intact. Do not overwrite the store or assume an older release can read it.
+
+On Linux x86_64, desktop setup succeeded when upgrading Quipu from 0.14.1
+to 0.19.13 or 0.19.27 and from 0.19.13 to 0.19.27. In the last case, the
+connector automatically restarted the local server once during setup. For
+each upgrade, the older version reopened a copy and recalled both decisions
+(including one written after the upgrade) and the preference exactly once,
+with unchanged identifiers and text. These tests do not establish rollback
+support on macOS or Windows.
 
 What the tests cover:
 
@@ -59,6 +119,27 @@ first-use store creation, a new-topic decision and recall, memory-only discovery
 refusal of an external interface command, and recall after a complete restart.
 Release publication depends on both native proofs and attaches both bundles and
 their checksums alongside the existing source and wheel artifacts.
+
+On macOS arm64, macOS Intel and Windows x64 the workflow also proves an upgrade.
+It downloads the released v0.1.21 bundle, checks it against a pinned SHA256, and
+runs `smoke_desktop_bundle.py <new bundle> --previous <old bundle>`. The old
+bundle records a decision and a preference and stops. The proof then deletes the
+bundle folder, unpacks the new bundle in its place, recalls both records, adds a
+decision, and recalls all three after a restart. This shows that the packed
+programs keep memory when the extension folder is replaced. It does not show how
+Claude Desktop itself installs an update, or an upgrade on a real user's machine
+with an existing store. It covers v0.1.21 as the only old version, and a change
+of the bundled store version only when the two bundles contain different ones.
+The manual acceptance steps below stay open.
+
+On Windows x64 the two bundles do contain different stores: Quipu 0.19.13 in
+v0.1.21 and 0.19.27 in the new one. Quipu 0.19.27 cannot continue the derivation
+folder (`.owl-job-…`) of 0.19.13, so the connector stops the server, renames the
+folder to `.previous-owl-job-…` and starts the server again. The Windows job
+passes `--expect-retained-store-folder`, which also requires that this is the same
+folder, renamed, and that a restart leaves it unchanged. Nothing removes such a
+folder later. In tests it took 884,736 bytes (about 0.9 MB), whether the store held
+1, 40 or 150 decisions.
 
 ### Developer ID signing and notarization
 
@@ -128,7 +209,7 @@ Native Windows byte-range locking holds the database for the whole MCP session
 and refuses a second session, just as the existing macOS lock does.
 
 The desktop workflow builds Windows x64 on `windows-latest`, using the released
-`quipu-ai-v0.19.13` Windows archive. It checks the archive against both a pinned
+`quipu-ai-v0.19.27` Windows archive. It checks the archive against both a pinned
 SHA256 and the publisher checksum before extracting it. The executable checksum
 and store version are included in the bundle receipt. macOS retains its existing
 store pin. Every platform must pass its native manifest smoke before the release
@@ -154,6 +235,8 @@ The workflow selects the Windows store version and archive checksum explicitly.
 This produces `camayoc-<version>-windows-x64.mcpb`. The smoke harness uses an
 isolated Windows profile and APPDATA, starts the manifest command, provisions
 memory, records and recalls a decision, stops, and verifies recall after restart.
+On every platform the profile folder and the unpacked bundle folder have names
+with spaces and non-ASCII characters.
 The platform unit workflow exercises native lock contention on Windows, macOS
 and Linux. The desktop workflow runs the actual Windows bundle smoke against the released
 server before uploading the artifact.

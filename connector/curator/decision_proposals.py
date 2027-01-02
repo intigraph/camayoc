@@ -33,6 +33,7 @@ for _path in (str(Path(__file__).resolve().parents[2]), str(Path(__file__).resol
 import card  # noqa: E402
 import handoff as contract  # noqa: E402
 
+LOCK_WAIT_S = 1.0
 EXPIRY_S = 7 * 86400
 
 
@@ -63,7 +64,9 @@ class DecisionProposals:
         return contract.STATUS[outcome], json.dumps({"outcome": outcome, **reply}, ensure_ascii=False).encode()
 
     def _handle(self, handoff: dict) -> tuple[str, dict]:
-        with self._one:
+        if not self._one.acquire(timeout=LOCK_WAIT_S):
+            raise _Stop("unavailable")
+        try:
             try:
                 fields, previous = self._verify(handoff)
             except _Stop:
@@ -91,6 +94,8 @@ class DecisionProposals:
                 # Answered: a guard refused it. Not answered: it may still land.
                 raise _Stop("conflict" if answered else "unknown")
             return "created" if current == request else "existing", self._reply(handoff, current)
+        finally:
+            self._one.release()
 
     def _verify(self, handoff: dict) -> tuple[dict, dict | None]:
         """The stored proposal and its live card, once every part of the handoff fits the store."""

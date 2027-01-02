@@ -4,6 +4,8 @@
 @prefix quipu: <http://quipu.dev/ontology/> .
 @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix camayoc: <https://w3id.org/intigraph/camayoc/core/ns#> .
 
 q:Recipe a rdfs:Class ; rdfs:subClassOf prov:Plan .
 q:RecipeShape a sh:NodeShape ; sh:targetClass q:Recipe ; quipu:onViolation "reject" ;
@@ -31,4 +33,26 @@ q:ProgramEvidenceShape a sh:NodeShape ; sh:targetClass q:Receipt ; quipu:onViola
         [ sh:property [ sh:path q:callOutcome ; sh:hasValue "rejected" ] ]
         [ sh:property [ sh:path ( q:usedRecipe q:bodyKind ) ; sh:hasValue "sparql" ] ]
         [ sh:property [ sh:path q:programSha256 ; sh:minCount 1 ] ]
+    ) .
+
+camayoc:callerReaction a rdf:Property ; rdfs:label "caller reaction" ; rdfs:range xsd:string ;
+    rdfs:comment "Label of the reaction whose firing made the call, as stated by the caller. Attribution only: it authorises nothing. With q:eventId it identifies the firing." .
+camayoc:callerAttempt a rdf:Property ; rdfs:label "caller attempt" ; rdfs:range xsd:string ;
+    rdfs:comment "UUIDv4 the caller made for one attempt at a call, as stated by the caller. Attribution only: it authorises nothing, and it is not the receipt's own identity. It separates repeated attempts that share a camayoc:callerReaction and q:eventId." .
+
+# Caller context is optional, but never half a pair. A direct call carries none of
+# it, and an attempt needs the complete pair.
+q:CallerContextShape a sh:NodeShape ; sh:targetClass q:Receipt ; quipu:onViolation "reject" ;
+    sh:property [ sh:path camayoc:callerReaction ; sh:datatype xsd:string ; sh:maxCount 1 ;
+                  sh:pattern "^[A-Za-z0-9][A-Za-z0-9._:/#@?&=+,~%-]{0,255}$" ] ;
+    sh:property [ sh:path q:eventId ; sh:datatype xsd:string ; sh:maxCount 1 ;
+                  sh:pattern "^[A-Za-z0-9][A-Za-z0-9._:/#@?&=+,~%-]{0,255}$" ] ;
+    sh:property [ sh:path camayoc:callerAttempt ; sh:datatype xsd:string ; sh:maxCount 1 ;
+                  sh:pattern "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$" ] ;
+    sh:or (
+        [ sh:property [ sh:path camayoc:callerReaction ; sh:minCount 1 ] ,
+                      [ sh:path q:eventId ; sh:minCount 1 ] ]
+        [ sh:property [ sh:path camayoc:callerReaction ; sh:maxCount 0 ] ,
+                      [ sh:path q:eventId ; sh:maxCount 0 ] ,
+                      [ sh:path camayoc:callerAttempt ; sh:maxCount 0 ] ]
     ) .

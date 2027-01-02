@@ -189,3 +189,29 @@ interface back in automatically, preserving configured installations. Without
 its configuration, the corresponding interface is neither listed nor callable.
 Removing the client entry disconnects it; uninstalling `cy` does not erase your
 store. Use Quipu's documented removal procedure for its binaries.
+
+## Read decision history across instance bases
+
+With `cy` configured for the intended Quipu store and instance base, use
+`--history` with a natural key path. For example, to see the two newest
+versions of a decision about a fictional release process, run
+
+```sh
+cy recall decision --history crew/release-path --limit 2
+```
+
+Camayoc looks up `mem/decision/crew/release-path` under the active instance
+base first, then under the legacy base (`http://aegis.gastown.local/ontology/`)
+if different. A standalone CLI without `CAMAYOC_INSTANCE_BASE` defaults to
+`https://camayoc.local/mem/`, distinct from the managed local default above.
+A full key IRI under the active base gets the same lookup. Any other full key
+IRI is queried as supplied. Camayoc does not discover arbitrary previous bases
+or change the vocabulary for types and predicates.
+
+Camayoc keeps one row per full record IRI and sorts the combined history by
+`recordedAt`, newest first. Two versions with different IRIs count separately
+even if their text matches. The cap applies across both bases. By default,
+more than 50 distinct results produce 50 rows, a warning on stderr and exit
+status 1. A positive `--limit` acknowledges partial results. With three
+distinct matches, the example prints two, still warns and exits 0. The warning
+gives a lower bound on the number of matches.

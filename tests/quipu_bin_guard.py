@@ -64,6 +64,8 @@ QUIPU_REPORT = os.environ.get("QUIPU_REPORT_BIN")
 #: legacy integration server: it predates the behavior this comparison probes.
 QUIPU_MEMORY_SERVER = os.environ.get("QUIPU_MEMORY_SERVER_BIN")
 QUIPU_GITHUB_SERVER = os.environ.get("QUIPU_GITHUB_SERVER_BIN")
+#: A `quipu` CLI with `import promote --into`, from the same archive as that server.
+QUIPU_PROMOTE = os.environ.get("QUIPU_PROMOTE_BIN")
 
 _WHERE = (
     "The {program} gates run in the `integration` job of "

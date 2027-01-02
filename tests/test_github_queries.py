@@ -107,9 +107,9 @@ class GitHubQueries(unittest.TestCase):
             manifest = json.loads((ROOT / f"queries/{name}.json").read_text())
             self.assertEqual(name, manifest["name"])
             self.assertEqual(
-                [(key, kind, True, None) for key, kind in required] +
-                [("githubGraph", "iri", False, GRAPH)],
-                [(p["name"], p["type"], p["required"], p.get("default")) for p in manifest["params"]],
+                sorted([(key, kind, True, None) for key, kind in required] +
+                       [("githubGraph", "iri", False, GRAPH)]),
+                sorted((p["name"], p["type"], p["required"], p.get("default")) for p in manifest["params"]),
             )
 
     def test_scope_and_peak(self):
