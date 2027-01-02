@@ -2,14 +2,49 @@
 
 ## 0.1.22 — preparation
 
+**The chat-app connector does not start without the new setting
+`CONNECTOR_CLIENTS`, the list of OAuth client IDs that may call it (#573).**
+**All 29 names in the stack inventory changed (#560), and the new version does not
+read records under the old names: each old name is listed here with its new name.**
+
+| Old name | New name |
+| --- | --- |
+| `aegis:StackRequirement` | `q:SoftwareRequirement` |
+| `aegis:StackRequirementShape` | `q:SoftwareRequirementShape` |
+| `aegis:StackInstallation` | `q:HostProgramPair` |
+| `aegis:StackInstallationShape` | `q:HostProgramPairShape` |
+| `aegis:StackInstallStateFluent` | `q:InstallStateFluent` |
+| `aegis:memberProgram` | `q:executableName` |
+| `aegis:installedVersion` | `schema:softwareVersion` |
+| `aegis:` before each of the 22 names below | `q:` before the same name |
+
+The 22 names that change only their prefix, for example `aegis:stackRole` to
+`q:stackRole`:
+
+- Classes and shapes: `StackMember`, `StackMemberShape`, `StackRoleShape`,
+  `InstallState`, `InstallStateShape`, `InstalledCopy`, `InstalledCopyShape`.
+- Requirements and roles: `requirementFor`, `releasedVersion`, `reviewedPin`,
+  `requiredFrom`, `requiredOnRole`, `sourcedAt`, `sourceKind`, `stackRole`.
+- Installed state: `installHost`, `installMember`, `installState`, `copiesFound`,
+  `installedCopy`, `installedPath`, `pathOrder`.
+
+Two names are only added, and both are required: `q:searchedPath` on each install
+state and `q:onSearchedPath` on each copy (#543). No name was removed without a
+replacement. Here `q:` is `https://w3id.org/intigraph/quechua/ns#` and `schema:` is
+`https://schema.org/`. The full addresses are in the
+[name table](vendor/quechua/installed-software/iri-map.json). Other records that use
+`aegis:sourceKind` keep it.
+
 Before you upgrade:
 
-- **The chat-app connector needs new settings.** It does not start without
-  `CONNECTOR_CLIENTS`, the list of OAuth client IDs that may call it (#573).
-  `quipu_ask` is off until `CONNECTOR_QUESTIONS` names the stored questions it may
-  run (#561). `record_handoff` is offered only for the agents in
-  `CONNECTOR_HANDOFF_AGENTS` (#559). The connector's Quipu credential must allow
-  updates of the memory planes. See the [connector guide](connector/core/README.md).
+- **The chat-app connector has two more new settings.** `quipu_ask` is off until
+  `CONNECTOR_QUESTIONS` names the stored questions it may run (#561).
+  `record_handoff` is offered only for the agents in `CONNECTOR_HANDOFF_AGENTS`
+  (#559). The connector's Quipu credential must allow updates of the memory planes.
+  See the [connector guide](connector/core/README.md).
+- **If you keep a stack inventory, write its records again under the new names**,
+  including the role of each host. Until you do, the new `stack_install_gap`
+  reports `nothing_to_compare`.
 - **Run `cy queries sync` against your store after the upgrade.** It loads the
   repaired stored questions. Until then the store keeps the old ones.
 - **On Windows, close Claude Desktop and back up the whole `%APPDATA%\Camayoc`
@@ -33,10 +68,17 @@ Before you upgrade:
   no-op and rejected receipts carry valid attribution. It grants no authority
   and does not deduplicate calls.
 - **The stack inventory uses Quechua's installed-software vocabulary** (#560).
-  It replaces `shapes/stack-inventory.shapes.ttl` and changes the names that
-  `stack_install_gap` reads, so records under the old names no longer match.
-  A program that is installed outside the searched PATH now reads `off_path`
-  instead of `missing` (#543). Nothing in this release loads the shapes.
+  Its shapes replace `shapes/stack-inventory.shapes.ttl`. The name changes are at
+  the top of these notes. A program that is installed outside the searched PATH now
+  reads `off_path` instead of `missing` (#543). Nothing in this release loads the
+  shapes.
+- **The blocker check needs fewer rounds of reads** (#517). When it runs over all
+  items, it asks for the independent blockers of an item together, not one after
+  the other. The verdicts stay the same.
+- **Work-item delivery can count new and changed titles and bodies** (#493), with
+  `--eligibility-state DIR`. It is off by default. It stores numbers and digests,
+  never text, makes no model call and cannot change a delivery. See the
+  [counter table](docs/native-change-stream.md#eligibility-counts-off-by-default).
 
 Claude Desktop extension:
 
@@ -90,6 +132,10 @@ GitHub ingress and bootstrap:
 - **Bootstrap retries have limits** (#515). Profile downloads and pin fetches get
   four attempts, only after HTTP 429 or 5xx. They follow `Retry-After` up to two
   minutes.
+- **Write attempts can be matched with the outcome of each delivery** (#509). Code
+  that calls the drain can pass an `AttemptTrace`. It is off by default and has no
+  command-line option. It keeps a limited number of rows in memory and loses them on
+  restart. A local result does not prove that the server accepted the write.
 - The offline graph census can attribute each delivery of a batch with
   `--deliveries` (#489).
 

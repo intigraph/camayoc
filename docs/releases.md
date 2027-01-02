@@ -2,15 +2,21 @@
 
 ## v0.1.22 — preparation
 
-This release preparation selects the source changes through
-`f0988d1d39d968940f7f126f15fded2bf061ed01`, after v0.1.21. It changes version
+**The chat-app connector does not start without the new setting
+`CONNECTOR_CLIENTS`, the list of OAuth client IDs that may call it (#573).**
+**All 29 names in the stack inventory changed (#560), and the new version does not
+read records under the old names: the [changelog](../CHANGELOG.md) lists each old
+name with its new name.**
+
+This release preparation selects the 77 source changes after v0.1.21, through
+`f41a092b5863273daba78773ffcfc23b4bc1ddeb`. It changes version
 metadata and release notes only. The lockfile changes only the local project
 version. Publication is pending: no tag, artifact digest or installation is
 claimed here.
 
-What users and operators need to know is in the [changelog](../CHANGELOG.md).
-Three changes need action at the upgrade: new connector settings, a
-`cy queries sync` against the store, and a backup before the Windows bundle moves
+What users and operators need to know is in the changelog. Four changes need action
+at the upgrade: new connector settings, stack inventory records under the new names,
+a `cy queries sync` against the store, and a backup before the Windows bundle moves
 from Quipu 0.19.13 to 0.19.27.
 
 Before publication:
