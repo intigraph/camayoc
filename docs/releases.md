@@ -2,19 +2,40 @@
 
 ## v0.1.22 — preparation
 
-This patch selects the six changes after v0.1.21 through #511. The
-[changelog](../CHANGELOG.md) covers caller attribution on command receipts
-(#478) and shorter GitHub ingress cleanup transactions (#505). The remaining
-changes add connector tests and setup guides or improve desktop test cleanup.
-This preparation updates only version metadata and release notes. The
-lockfile changes only the local project version.
+This release preparation selects the source changes through
+`f0988d1d39d968940f7f126f15fded2bf061ed01`, after v0.1.21. It changes version
+metadata and release notes only. The lockfile changes only the local project
+version. Publication is pending: no tag, artifact digest or installation is
+claimed here.
 
-Publication is pending. After review and complete CI, the governed tag
-producer must select the exact merged preparation on main. The Release
-workflow must verify the reviewed tree and pass the source release proof.
-Check the published revision, source and wheel checksums, desktop assets and
-trusted repository pendant before any separate consumer upgrade. Keep verified
-v0.1.21 artifacts and pins for rollback. Never move a published tag.
+What users and operators need to know is in the [changelog](../CHANGELOG.md).
+Three changes need action at the upgrade: new connector settings, a
+`cy queries sync` against the store, and a backup before the Windows bundle moves
+from Quipu 0.19.13 to 0.19.27.
+
+Before publication:
+
+1. Review the exact head, with complete CI on it.
+2. Merge it as one squash commit on the main it was prepared on. If main has moved,
+   refresh this preparation, its notes and its review first. The Release workflow
+   refuses a tree that differs from the reviewed one.
+3. Let the governed tag producer tag that merge commit.
+4. Let the Release workflow pass the source release proof and build the three
+   desktop bundles. Each bundle must keep memory in an upgrade from v0.1.21.
+5. Check the published revision, all checksums and the trusted repository pendant
+   before any separate consumer upgrade.
+
+To go back, reinstall the verified v0.1.21 artifacts and pins, and run
+`cy queries sync` from that version. Keep these limits in mind:
+
+- Desktop: restore the backup of the Camayoc folder made before the upgrade. An
+  older store version reopened a newer store in tests on Linux only.
+- Connector: v0.1.21 accepts tokens from every client of the issuer and replaces
+  a declared record without asking. Stop an exposed connector instead of going back.
+- GitHub ingress: remove `--merge-superseded` first. Merged rows stay merged.
+- Stack inventory: v0.1.21 does not read records under the new names.
+
+Never move or overwrite a published tag.
 
 ## v0.1.21 — preparation
 

@@ -2,22 +2,99 @@
 
 ## 0.1.22 — preparation
 
+Before you upgrade:
+
+- **The chat-app connector needs new settings.** It does not start without
+  `CONNECTOR_CLIENTS`, the list of OAuth client IDs that may call it (#573).
+  `quipu_ask` is off until `CONNECTOR_QUESTIONS` names the stored questions it may
+  run (#561). `record_handoff` is offered only for the agents in
+  `CONNECTOR_HANDOFF_AGENTS` (#559). The connector's Quipu credential must allow
+  updates of the memory planes. See the [connector guide](connector/core/README.md).
+- **Run `cy queries sync` against your store after the upgrade.** It loads the
+  repaired stored questions. Until then the store keeps the old ones.
+- **On Windows, close Claude Desktop and back up the whole `%APPDATA%\Camayoc`
+  folder first.** The bundled store changes version. Going back to 0.1.21 with a
+  store that the new version has opened was tested on Linux only.
+
+`cy` and stored questions:
+
+- **Repaired stored questions** (#561). In 22 of them a text value could end its
+  string and change the query, for example to read another graph. Every text value
+  now stays inside its string.
+- **Recall shows one record per line** (#561). Line breaks, control characters and
+  invisible characters in stored text appear as escapes such as `\n`. A complete
+  recall no longer warns that it was cut (#525, #561).
+- **The Quipu credential does not follow a redirect** (#561). An answer that is cut
+  off or is not JSON is an error with a clear message (#575).
 - **Trace command receipts back to the caller** (#478). Between the interface
   name and the verb, pass `--caller-reaction` and `--caller-event` together.
   To distinguish retries, optionally add `--caller-attempt` with a lowercase
   UUIDv4. The CLI validates these fields before lookup or execution. Asserted,
   no-op and rejected receipts carry valid attribution. It grants no authority
   and does not deduplicate calls.
-- **GitHub ingress yields to incoming deliveries during cleanup** (#505).
-  Spool cleanup deletes up to 50 rows per transaction, releases the lock
-  between batches and budgets three seconds per pass. A busy or interrupted
-  batch ends the pass. Logs show the row count, longest lock time and SQLite
-  error names for failed inserts. Retention rules stay the same.
-- **Offline checks** cover Gemini custom app and private ChatGPT connector
-  setup, scoped calls and recall (#506, #507), plus token expiry and operator
-  changes after initialization (#511). These tests do not establish live
-  provider compatibility. The desktop startup test waits for the guard to
-  exit before removing its lock directory (#508).
+- **The stack inventory uses Quechua's installed-software vocabulary** (#560).
+  It replaces `shapes/stack-inventory.shapes.ttl` and changes the names that
+  `stack_install_gap` reads, so records under the old names no longer match.
+  A program that is installed outside the searched PATH now reads `off_path`
+  instead of `missing` (#543). Nothing in this release loads the shapes.
+
+Claude Desktop extension:
+
+- **The Windows bundle carries Quipu 0.19.27** instead of 0.19.13 (#579). At the
+  first start the connector restarts the store once. It renames the old derivation
+  folder to `.previous-owl-job-…` and keeps it. The macOS bundles stay on 0.14.1.
+- **Memory setup finishes after a change of the store version** (#551). It
+  recognizes a vocabulary that is already installed.
+- **The server log has a limit** (#580). At startup, a `server.log` above 5 MiB
+  becomes `server.previous.log` and replaces the one before. One long session can
+  still go past the limit.
+- Invalid tool names and `initialize` parameters get a clear error (#552).
+- The guides cover [recovery after a failed upgrade](docs/desktop-extension.md)
+  (#550) and [checking the Windows download](docs/windows-desktop.md) (#554). If
+  Windows or your antivirus warns you, stop. Do not bypass the warning.
+
+Chat-app connector:
+
+- **A declared record is replaced only when the call names it** (#559). The first
+  call writes nothing and shows the current record. The plain `cy` command still
+  replaces a record by the same issuer at once.
+- **Tokens are checked more strictly** (#573). Only listed clients may call. When
+  the issuer cannot be reached, the answer is 503 and a retry, not a new
+  sign-in (#556).
+- **Requests, waiting places and answers have limits** (#557, #558, #573, #574).
+  Places stay free for the operator when others send made-up tokens. A cut answer
+  says so. This does not replace a protected front.
+- **Searches show text from the allowed graphs only**, and a write with an unclear
+  end is reported as `UNKNOWN` (#575). The connector reaches Quipu without a proxy
+  or redirects (#561).
+- A card without a final answer reads `expired` from its deadline (#510).
+- An optional private listener lets a curator receive proposals over mutual TLS
+  (#555, #578). Nothing starts it, and proposals stay off by default.
+
+GitHub ingress and bootstrap:
+
+- **GitHub ingress yields to incoming deliveries during cleanup** (#505, #513).
+  Spool cleanup deletes at most 50 rows per transaction, including the rows that
+  triggers delete. It releases the lock between batches and budgets three seconds
+  per pass. A busy or interrupted batch ends the pass. Logs show the row count,
+  longest lock time and SQLite error names for failed inserts. Retention rules
+  stay the same.
+- **Drain errors show only a fixed category or an HTTP status** (#514). The text
+  from the server is no longer stored. A `requeue --reason-like` filter on such a
+  text finds only older rows.
+- **Superseded run states can be merged on receipt** (#576), with
+  `serve --merge-superseded`. It is off by default. Turn it on only when the
+  receiver and the drain run the same release.
+- **Redelivery metrics show open losses by event** (#516), their age and the
+  busiest hour. Only complete passes write them.
+- **Bootstrap retries have limits** (#515). Profile downloads and pin fetches get
+  four attempts, only after HTTP 429 or 5xx. They follow `Retry-After` up to two
+  minutes.
+- The offline graph census can attribute each delivery of a batch with
+  `--deliveries` (#489).
+
+The other changes since 0.1.21 are tests, checks and guides. The offline connector
+tests do not establish compatibility with the live chat apps.
 
 ## 0.1.21 — preparation
 
