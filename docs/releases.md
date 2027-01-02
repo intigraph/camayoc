@@ -1,5 +1,48 @@
 # Releases
 
+## v0.1.22 — preparation
+
+**The chat-app connector does not start without the new setting
+`CONNECTOR_CLIENTS`, the list of OAuth client IDs that may call it (#573).**
+**All 29 names in the stack inventory changed (#560), and the new version does not
+read records under the old names: the [changelog](../CHANGELOG.md) lists each old
+name with its new name.**
+
+This release preparation selects the 77 source changes after v0.1.21, through
+`f41a092b5863273daba78773ffcfc23b4bc1ddeb`. It changes version
+metadata and release notes only. The lockfile changes only the local project
+version. Publication is pending: no tag, artifact digest or installation is
+claimed here.
+
+What users and operators need to know is in the changelog. Four changes need action
+at the upgrade: new connector settings, stack inventory records under the new names,
+a `cy queries sync` against the store, and a backup before the Windows bundle moves
+from Quipu 0.19.13 to 0.19.27.
+
+Before publication:
+
+1. Review the exact head, with complete CI on it.
+2. Merge it as one squash commit on the main it was prepared on. If main has moved,
+   refresh this preparation, its notes and its review first. The Release workflow
+   refuses a tree that differs from the reviewed one.
+3. Let the governed tag producer tag that merge commit.
+4. Let the Release workflow pass the source release proof and build the three
+   desktop bundles. Each bundle must keep memory in an upgrade from v0.1.21.
+5. Check the published revision, all checksums and the trusted repository pendant
+   before any separate consumer upgrade.
+
+To go back, reinstall the verified v0.1.21 artifacts and pins, and run
+`cy queries sync` from that version. Keep these limits in mind:
+
+- Desktop: restore the backup of the Camayoc folder made before the upgrade. An
+  older store version reopened a newer store in tests on Linux only.
+- Connector: v0.1.21 accepts tokens from every client of the issuer and replaces
+  a declared record without asking. Stop an exposed connector instead of going back.
+- GitHub ingress: remove `--merge-superseded` first. Merged rows stay merged.
+- Stack inventory: v0.1.21 does not read records under the new names.
+
+Never move or overwrite a published tag.
+
 ## v0.1.21 — preparation
 
 This is the first release in which approved pendant commands run. It selects the
