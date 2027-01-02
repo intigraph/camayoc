@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -131,27 +132,115 @@ class Source(unittest.TestCase):
         self.sleep = Mock()
         with (patch.object(m.urllib.request, 'urlopen', self.request),
               # Only the resolver's binding: subprocess polls with time.sleep.
-              patch.object(m, 'time', Mock(sleep=self.sleep))):
+              patch.object(m, 'time', Mock(sleep=self.sleep, time=Mock(return_value=10)))):
             return m.profiles()
 
     def test_transient_download_status_recovers_after_a_pause(self):
         expected = [('seeds.shapes', (self.root/self.full).read_text())]
         for status in ((429, 'Too Many Requests'), (500, 'error'), (503, 'max_conn'), (599, 'edge')):
-            for failures in (1, 2):
+            for failures in (1, 2, 3):
                 with self.subTest(status=status, failures=failures):
                     self.assertEqual(self.download(*[status]*failures), expected)
                     self.assertEqual(self.request.call_count, failures + 2)
                     self.assertEqual(self.sleep.call_args_list,
                                      [call(s) for s in m.RETRY_PAUSES[:failures]])
-        self.assertTrue(all(pause > 0 for pause in m.RETRY_PAUSES))
+        self.assertEqual(self.sleep.call_args_list, [call(5), call(20), call(60)])
 
-    def test_third_transient_status_is_a_clear_final_error(self):
+    def test_retry_after_seconds_date_cap_and_invalid_fallback(self):
+        for value, delay in [('17', 17), ('999999', 120), ('invalid', 5), ('-1', 5),
+                             ('Thu, 01 Jan 1970 00:00:45 GMT', 35),
+                             ('Thu Jan  1 00:00:45 1970', 35),
+                             ('Thu Jan  1 00:05:00 1970', 120),
+                             ('Thu, 01 Jan 1970 00:00:45', 5)]:
+            headers = email.message.Message()
+            headers['Retry-After'] = value
+            with self.subTest(value=value):
+                self.download(urllib.error.HTTPError('https://example.org', 429, 'slow',
+                                                     headers, io.BytesIO()))
+                self.sleep.assert_called_once_with(delay)
+
+    def test_fourth_transient_status_is_a_clear_final_error(self):
         with self.assertRaisesRegex(
-                OSError, 'download failed after 3 attempts: HTTP 503 max_conn: https://') as caught:
-            self.download((429, 'slow'), (500, 'error'), (503, 'max_conn'))
+                OSError, 'HTTP 503 at https://.* after 4 attempts: server overloaded, try again later'
+        ) as caught:
+            self.download((429, 'slow'), (500, 'error'), (502, 'error'), (503, 'max_conn'))
         self.assertIn(self.full, str(caught.exception))
-        self.assertEqual(self.request.call_count, 3)
-        self.assertEqual(self.sleep.call_count, 2)
+        self.assertEqual(self.request.call_count, 4)
+        self.assertEqual(self.sleep.call_args_list, [call(5), call(20), call(60)])
+
+    def fetch_pin(self, *errors):
+        run = subprocess.check_output
+        failures = iter(errors)
+        self.fetches = []
+        self.sleep = Mock()
+
+        def transport(command, **kwargs):
+            if 'fetch' in command:
+                self.assertEqual(kwargs['env']['LC_ALL'], 'C')
+                self.fetches.append(command)
+                message = next(failures, None)
+                if message:
+                    raise subprocess.CalledProcessError(128, command, stderr=message)
+            return run(command, **kwargs)  # Only the local fixture repository.
+
+        with (patch.object(subprocess, 'check_output', side_effect=transport),
+              patch.object(m, 'time', Mock(sleep=self.sleep))):
+            return m._checksums(self.contract, str(self.root))
+
+    def test_git_retries_same_pin_then_verifies_blobs(self):
+        errors = [b'fatal: unable to access repository: The requested URL returned error: ' + code
+                  for code in (b'429', b'500', b'503')]
+        expected = self.fetch_pin(*errors)
+        self.assertEqual(expected[self.full], hashlib.sha256((self.root/self.full).read_bytes()).digest())
+        self.assertEqual(self.fetches, [self.fetches[0]] * 4)
+        self.assertEqual(self.sleep.call_args_list, [call(5), call(20), call(60)])
+
+    @staticmethod
+    def rpc_error(status):
+        return (f'error: RPC failed; HTTP {status} curl 22 The requested URL returned error: {status}\n'
+                'fatal: expected flush after ref listing\n').encode()
+
+    def test_git_rpc_retries_then_verifies_pin(self):
+        with patch.dict(os.environ, LC_ALL='POSIX'):
+            expected = self.fetch_pin(self.rpc_error(503), self.rpc_error(429))
+            self.assertEqual(os.environ['LC_ALL'], 'POSIX')
+        self.assertEqual(expected[self.full], hashlib.sha256((self.root/self.full).read_bytes()).digest())
+        self.assertEqual(self.fetches, [self.fetches[0]] * 3)
+        self.assertEqual(self.sleep.call_args_list, [call(5), call(20)])
+
+    def test_git_rpc_exhaustion(self):
+        with self.assertRaisesRegex(OSError, 'HTTP 503 .*after 4 attempts: server overloaded, try again later') as caught:
+            self.fetch_pin(*[self.rpc_error(503)] * 4)
+        self.assertIn(str(self.root), str(caught.exception))
+        self.assertEqual(len(self.fetches), 4)
+        self.assertEqual(self.sleep.call_args_list, [call(5), call(20), call(60)])
+
+    def test_remote_status_cannot_mask_authentication_failure(self):
+        message = (b'remote: The requested URL returned error: 503\n'
+                   b'fatal: Authentication failed\n')
+        with patch.object(sys, 'stderr', io.StringIO()) as stderr, \
+                self.assertRaises(subprocess.CalledProcessError) as caught:
+            self.fetch_pin(message)
+        self.assertEqual(caught.exception.stderr, message)
+        self.assertEqual(stderr.getvalue(), message.decode())
+        self.assertEqual(len(self.fetches), 1)
+        self.sleep.assert_not_called()
+
+    def test_git_retry_exhaustion_and_permanent_errors(self):
+        with self.assertRaisesRegex(OSError, 'HTTP 503 .*server overloaded, try again later') as caught:
+            error = b"fatal: unable to access 'https://example.org/': The requested URL returned error: 503"
+            self.fetch_pin(*[error] * 4)
+        self.assertIn(str(self.root), str(caught.exception))
+        self.assertEqual(len(self.fetches), 4)
+        self.assertEqual(self.sleep.call_args_list, [call(5), call(20), call(60)])
+        for message in (b'The requested URL returned error: 403', b'fatal: bad object 503',
+                        self.rpc_error(403), b'remote: ' + self.rpc_error(503),
+                        self.rpc_error(503) + b'fatal: Authentication failed\n'):
+            with self.subTest(message=message), patch.object(sys, 'stderr', io.StringIO()), \
+                    self.assertRaises(subprocess.CalledProcessError):
+                self.fetch_pin(message)
+            self.assertEqual(len(self.fetches), 1)
+            self.sleep.assert_not_called()
 
     def test_permanent_errors_are_raised_unchanged_without_a_retry(self):
         for error in ((400, 'Bad Request'), (403, 'Forbidden'), (404, 'Not Found'), (428, 'Precondition'),

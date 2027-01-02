@@ -81,7 +81,7 @@ class CostManifestDefaultsTests(unittest.TestCase):
             param = next(p for p in resolved['params'] if p['name'] == 'records')
             self.assertEqual('urn:configured:observed', param['default'])
             self.assertFalse(param['required'])
-            self.assertTrue(source['params'][-1]['required'])
+            self.assertTrue(next(p for p in source['params'] if p['name'] == 'records')['required'])
 
     def test_namespace_override_is_resolved_in_a_fresh_process(self):
         result = subprocess.run([sys.executable, str(ROOT / 'scripts/query_manifest.py'),

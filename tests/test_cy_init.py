@@ -11,7 +11,7 @@ from unittest import mock
 
 from test_cy_cli import free_port, run_cy
 from quipu_bin_guard import QUIPU_SERVER, requires_quipu_server
-from camayoc_cli import initialize, quipu
+from camayoc_cli import desktop, initialize, quipu
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
@@ -115,6 +115,132 @@ class DeferredVocabularyTests(unittest.TestCase):
             client, _ = self.client(load=load)
             with self.subTest(load=load), self.assertRaisesRegex(quipu.QuipuError, 'incomplete'):
                 initialize.load_vocabulary(client, VOCAB, 'ontology/x.ttl')
+
+    def test_desktop_materializes_once_and_requires_explicit_completion(self):
+        load = {'materialize': 'deferred', 'materialization': {
+            'complete': False, 'retry': {'action': 'materialize'}}}
+        for reply in ({'action': 'materialize', 'complete': True},
+                      {'action': 'materialize', 'complete': False},
+                      {'action': 'materialize', 'complete': 'true'},
+                      {'action': 'materialize', 'complete': True, 'error': 'failed'},
+                      {}, None, quipu.TimedOut('timeout')):
+            with self.subTest(reply=reply):
+                client = mock.Mock()
+                client._request.side_effect = [{'version': '0.19.27'}, load, reply]
+                if reply == {'action': 'materialize', 'complete': True}:
+                    self.assertTrue(initialize.load_vocabulary(client, VOCAB, 'x.ttl', desktop=True))
+                else:
+                    with self.assertRaisesRegex(quipu.QuipuError, 'Desktop memory') as failure:
+                        initialize.load_vocabulary(client, VOCAB, 'x.ttl', desktop=True)
+                    self.assertNotIn('/ontology', str(failure.exception))
+                self.assertEqual(client._request.call_count, 3)
+                client._request.assert_called_with('/ontology', {'action': 'materialize'}, timeout=15)
+
+    def test_no_implicit_materialization(self):
+        for desktop, can_retry, progress in (
+                (False, True, {'complete': False, 'retry': {'action': 'materialize'}}),
+                (True, False, {'complete': False, 'retry': {'action': 'materialize'}}),
+                (True, True, {'complete': False}),
+                (True, True, {'retry': {'action': 'materialize'}})):
+            client, writes = self.client(load={'materialize': 'deferred', 'materialization': progress})
+            with self.subTest(desktop=desktop, progress=progress), self.assertRaises(quipu.QuipuError):
+                initialize.load_vocabulary(client, VOCAB, 'x.ttl', allow_inline=True,
+                                           desktop=desktop, can_retry=can_retry)
+            self.assertEqual([body['action'] for _, body in writes], ['load'])
+
+    def test_only_exact_desktop_mismatch_requests_restart(self):
+        mismatch = 'OWL scratch generation/engine/ontology changed'
+        for private, detail, expected in (
+                (True, mismatch, initialize.IncompatibleScratch),
+                (False, mismatch, quipu.QuipuError),
+                (True, mismatch + ' or unknown', quipu.QuipuError)):
+            with self.subTest(private=private, detail=detail):
+                client = mock.Mock()
+                client.query.return_value = [{'n': '0'}]
+                progress = {'complete': False, 'error': detail, 'retry': {'action': 'materialize'}}
+                client._request.side_effect = [
+                    {'version': '0.19.27'},
+                    {'materialize': 'deferred', 'materialization': progress},
+                    quipu.QuipuError('refused')]
+                with self.assertRaises(quipu.QuipuError) as failure:
+                    initialize.load_vocabulary(client, VOCAB, 'x.ttl', desktop=private)
+                self.assertIs(type(failure.exception), expected)
+                if detail == mismatch:
+                    self.assertEqual(client._request.call_count, 2)
+
+    def test_desktop_restarts_once_with_old_scratch_preserved(self):
+        for outcome in (None, initialize.IncompatibleScratch('again'), InterruptedError()):
+            with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as temp:
+                state = Path(temp)
+                job = state / ('.owl-job-' + 'a' * 64)
+                job.mkdir()
+                (job / 'snapshot.sqlite').write_bytes(b'prior')
+                guard = mock.Mock()
+                replacement = mock.Mock()
+
+                def acquire(*args):
+                    guard.close.assert_called_once()
+                    self.assertTrue(job.exists())
+                    return replacement
+
+                def start(path, owner):
+                    if owner is guard:
+                        raise initialize.IncompatibleScratch('changed')
+                    self.assertIs(owner, replacement)
+                    self.assertFalse(job.exists())
+                    if outcome:
+                        raise outcome
+
+                with mock.patch.object(desktop.store_guard, 'Guard', side_effect=acquire), \
+                        mock.patch.object(desktop, '_start', side_effect=start) as setup, \
+                        mock.patch.object(desktop, '_serve') as serve:
+                    if outcome:
+                        with self.assertRaises(type(outcome)):
+                            desktop.run(state, guard)
+                        serve.assert_not_called()
+                    else:
+                        desktop.run(state, guard)
+                        serve.assert_called_once()
+                    self.assertEqual(setup.call_count, 2)
+                    replacement.close.assert_called_once()
+                saved, = state.glob('.previous-owl-job-*')
+                self.assertEqual((saved / 'snapshot.sqlite').read_bytes(), b'prior')
+
+    def test_new_capture_during_lock_handoff_is_left_alone(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state = Path(temp)
+            job = state / ('.owl-job-' + 'a' * 64)
+            job.mkdir()
+            snapshot = job / 'snapshot.sqlite'
+            snapshot.write_bytes(b'old')
+            guard = mock.Mock()
+
+            def replace():
+                snapshot.rename(job / 'old')
+                snapshot.write_bytes(b'new')
+
+            guard.close.side_effect = replace
+            with mock.patch.object(desktop.store_guard, 'Guard'), \
+                    mock.patch.object(desktop, '_start', side_effect=initialize.IncompatibleScratch('changed')), \
+                    self.assertRaisesRegex(quipu.QuipuError, 'changed during restart'):
+                desktop.run(state, guard)
+            self.assertEqual(snapshot.read_bytes(), b'new')
+
+    def test_reject_ambiguous_or_linked_scratch(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state = Path(temp)
+            job = state / ('.owl-job-' + 'a' * 64)
+            job.mkdir()
+            other = state / ('.owl-job-' + 'b' * 64)
+            other.mkdir()
+            with self.assertRaises(quipu.QuipuError):
+                desktop._scratch(state)
+            if os.name != 'nt':
+                other.rmdir()
+                job.rmdir()
+                job.symlink_to(state)
+                with self.assertRaises(quipu.QuipuError):
+                    desktop._scratch(state)
 
     def test_unconfirmed_deferred_load_is_a_failure(self):
         for load in ({}, {'materialized': {'total': 3}}, {'materialize': 'deferred'},

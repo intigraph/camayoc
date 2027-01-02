@@ -86,18 +86,20 @@ class RefusalReason(unittest.TestCase):
             self.assertEqual({"refused": 1}, gi.drain_once(spool, actor="tester", writer=writer, now=1))
         return spool.conn.execute("SELECT reason FROM deliveries").fetchone()[0]
 
-    def test_the_whole_first_violation_is_kept(self):
+    def test_violation_details_are_excluded(self):
         sentence = ("post-state http://www.w3.org/ns/shacl#MaxCountConstraintComponent on "
                     f"{ONT}github.RE_kwDOExample0123456789: MaxCount(1) not satisfied")
         answer = json.dumps({"error": "SHACL validation failed: 1 violation(s)", "violations": [sentence]})
         reason = self.reason(answer.encode())
-        self.assertIn(sentence, reason)
+        self.assertEqual("permanent refusal: HTTP 400", reason)
+        self.assertNotIn(sentence, reason)
         self.assertNotIn("TEST-ONLY", reason)
 
-    def test_a_long_answer_is_still_cut(self):
+    def test_a_long_answer_leaves_no_fragment(self):
         reason = self.reason(b"x" * 100_000)
         self.assertLessEqual(len(reason), 500)
-        self.assertEqual(400, reason.count("x"))
+        self.assertEqual("permanent refusal: HTTP 400", reason)
+        self.assertNotIn("x", reason)
 
 
 @requires_quipu_github_server

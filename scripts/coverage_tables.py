@@ -630,7 +630,7 @@ SLICES["agent-memory"] = {
 }
 
 SLICES["stack-inventory"] = {
-    1: {"expressible": "StackRequirement carries releasedVersion, reviewedPin and requiredOnRole; "
+    1: {"expressible": "SoftwareRequirement carries releasedVersion, reviewedPin and requiredOnRole; "
                        "stack_install_gap returns them only for pairs that differ."},
     2: {"expressible": "The install-state fluent's latest observation carries the InstallState, "
                        "asOf and writer; stack_install_gap returns them only for pairs that differ."},

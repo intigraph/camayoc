@@ -38,6 +38,7 @@ class BriefTests(unittest.TestCase):
         env = patch.dict(os.environ, {'HOME': str(self.home)})
         env.start()
         self.addCleanup(env.stop)
+        os.environ.pop('CAMAYOC_GRANT', None)
         self.folder = self.home / '.config/camayoc/interfaces'
         self.folder.mkdir(parents=True)
         self.config = self.folder / 'brief.toml'
@@ -54,6 +55,16 @@ class BriefTests(unittest.TestCase):
         self.lookup = client.start()
         self.addCleanup(client.stop)
         self.configure()
+
+    @patch.dict(os.environ, CAMAYOC_GRANT='synthetic')
+    def test_fixture_isolates_and_restores_the_grant(self):
+        fixture = BriefTests()
+        try:
+            fixture.setUp()
+            self.assertNotIn('CAMAYOC_GRANT', os.environ)
+        finally:
+            fixture.doCleanups()
+        self.assertEqual('synthetic', os.environ['CAMAYOC_GRANT'])
 
     def configure(self, output=None, extra=''):
         script = self.home / 'rikuy-pin'

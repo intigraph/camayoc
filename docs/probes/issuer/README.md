@@ -15,6 +15,8 @@ server that the Claude app can sign in against. There are two candidates:
 
 The decision rule is: prefer A if it passes, and build B only if A fails.
 
+The [client comparison](clients.md) checks this choice against Claude, ChatGPT and Gemini.
+
 ## Step 0: what the Claude app requires (verified 2026-12-16)
 
 Sources:
@@ -40,19 +42,23 @@ registration and token have to be reachable from the cloud.
 
 ## Step 0: what tsidp does off the tailnet
 
-Pinned source: `tailscale/tsidp` at `ac61632fd213c1757a94762547be6c23ccd31bce`
-(2026-12-12). A request through Tailscale Funnel carries a
+Pinned source: `tailscale/tsidp` at `a2a5cff0b782dc90dca3de801212dc0816854b70`
+(2026-12-22). A request through Tailscale Funnel carries a
 `Tailscale-Funnel-Request` header, and tsidp's `isFunnelRequest()` branches on
 it. [`funnel_probe_test.go`](funnel_probe_test.go) drives tsidp's real HTTP mux
 with that header. [`transcript.txt`](transcript.txt) is its output.
+All six rows matched `ac61632fd213c1757a94762547be6c23ccd31bce`, including
+the simulated tailnet control. See the [token comparison](../gemini/README.md#pinned-issuer-exchange)
+for the refresh and verifier changes.
 
 To reproduce:
 
 ```sh
 git clone https://github.com/tailscale/tsidp && cd tsidp
-git checkout ac61632fd213c1757a94762547be6c23ccd31bce
-cp <camayoc>/docs/probes/issuer/funnel_probe_test.go server/
-go test ./server -run TestIssuerProbeFunnel -v
+git checkout a2a5cff0b782dc90dca3de801212dc0816854b70
+git rev-parse HEAD
+cp /path/to/camayoc/docs/probes/issuer/funnel_probe_test.go server/
+go test -count=1 ./server -run TestIssuerProbeFunnel -v
 ```
 
 | Row | Over Funnel (what Anthropic's cloud or an off-tailnet browser sees) | Meaning for Claude |

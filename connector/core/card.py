@@ -326,7 +326,7 @@ class CardDesk:
         raise CardError("no signing key is configured for this operator, so nobody could sign the card")
 
     def status(self, iri: str) -> dict:
-        """proposed, deferred, rejected or approved. Raises Unknown rather than guess."""
+        """proposed, expired, deferred, rejected or approved. Raises Unknown rather than guess."""
         return self.read(iri)[1]
 
     def look(self, iri: str) -> tuple[dict[str, list[str]], bool, dict | None, dict]:
@@ -340,6 +340,8 @@ class CardDesk:
     def read(self, iri: str) -> tuple[dict[str, list[str]], dict]:
         """The stored fields and the status of exactly those fields, from one read."""
         fields, replaced, request, state = self.look(iri)
+        if request and state["status"] == "proposed" and request["expiresAt"] <= int(self.clock()):
+            state = {"status": "expired", "signed": False}
         return fields, {"iri": iri, **state, "card": request["id"] if request else None, "superseded": replaced}
 
     # -- the handoff ------------------------------------------------------------------
