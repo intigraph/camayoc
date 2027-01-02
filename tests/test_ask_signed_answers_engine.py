@@ -7,7 +7,7 @@ import urllib.request
 
 import ask_answer_fixture as fx
 import ask_answer_reader as reader
-from test_ask_signed_answers import QUERY, render
+from test_ask_signed_answers import QUERY, calls, changed_seen, expected_states, render, states
 from test_github_queries import A, SERVER, _guard, lab
 
 GRAPHS = (fx.PROJECT, fx.REQUESTS, fx.ANSWERS)
@@ -87,15 +87,14 @@ class AskSignedAnswersEngine(unittest.TestCase):
                 got = reader.read(response, render(asks, answers=absent), asks, trust, fx.SEEN, listing)
                 self.assertEqual({(v["state"], v["reason"]) for v in got.values()}, {("unknown", reason)})
 
-    def test_full_call_and_each_missing_fact(self):
+    def test_full_call_and_each_changed_fact(self):
         control = fx.TRUST["control"]["ask"]
         with lab(base_ns=A, server=SERVER) as post:
             store, (quads, expected) = Store(post), fx.full_call()
-            parts = fx.without_one_fact("part")
-            store.load(fx.quads + quads + parts)
+            store.load(fx.quads + quads)
             trust, listing = store.trust(), store.listing()
             seen = dict(fx.SEEN)
-            seen.update({s: o for g, s, p, o in quads + parts if p == fx.S + "version"})
+            seen.update({s: o for g, s, p, o in quads if p == fx.S + "version"})
 
             def check(asks, want):
                 status, response = store.ask(asks)
@@ -113,18 +112,25 @@ class AskSignedAnswersEngine(unittest.TestCase):
                     for a, v in expected.items()}
             check([absent if a == lost else a for a in asks], want)
 
-            asks = sorted({s for g, s, p, o in parts if g == fx.PROJECT}) + [control]
-            status, response = store.ask(asks)
-            self.assertEqual((status, len(asks)), (200, 18), response)
-            got = reader.read(response, render(asks), asks, trust, seen, listing)
-            self.assertEqual({a: v["state"] for a, v in got.items()},
-                             dict(dict.fromkeys(asks, "unknown"), **{control: "unanswered"}))
+            # Loaded only now: the changed facts also make one of the shared Asks unknown.
+            parts, (changed, labels) = fx.second_link_without_one_fact("part"), fx.changed_facts()
+            store.load(parts + changed)
+            labels.update({s: ("second attestation", s) for g, s, p, o in parts if g == fx.PROJECT})
+            got = {}
+            for asks in calls(labels):
+                status, response = store.ask(asks)
+                self.assertEqual(status, 200, response)
+                got.update(reader.read(response, render(asks), asks, trust, changed_seen(asks), listing))
+            self.assertEqual(states(got, labels), expected_states(labels))
+            self.assertEqual((got[control]["state"], got[fx.PREFIX + "waiting"]["state"]), ("unanswered", "unknown"))
 
     def test_cost_follows_the_asks_and_not_the_graph(self):
         with lab(base_ns=A, server=SERVER) as post:
             store, cost, have = Store(post), {}, 0
-            for size in (50, 250):
+            for size in (50, 250, 2000):
+                start = time.perf_counter()
                 store.load(fx.answered(have, size))
+                print(f"loaded {size - have} decisions in {time.perf_counter() - start:.1f} s", flush=True)
                 have = size
                 for n in BUDGET:
                     asks = [f"{fx.PREFIX}n{i * (size // 50)}" for i in range(n)]
@@ -136,8 +142,8 @@ class AskSignedAnswersEngine(unittest.TestCase):
                           f"alloc_bytes={done.get('request_alloc_bytes', 'not reported')} "
                           f"peak_bytes={done['request_peak_alloc_bytes']} response_bytes={done['response_bytes']}", flush=True)
             for n, limit in BUDGET.items():
-                self.assertLess(cost[250, n], limit)
-                self.assertLess(cost[250, n], cost[50, n] * 1.5, "read cost grows with the graph")
+                self.assertLess(cost[2000, n], limit)
+                self.assertLess(cost[2000, n], cost[50, n] * 1.5, "read cost grows with the graph")
 
     def test_row_limit_is_unknown_although_the_server_reports_no_truncation(self):
         with lab(base_ns=A, server=SERVER) as post:

@@ -3,11 +3,14 @@ import json
 import re
 
 R = "https://intigraph.github.io/rikuy/ns#"
+A = "http://aegis.gastown.local/ontology/"
 S = "https://schema.org/"
+TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
 CAP = 501
 HEX = "[0-9a-f]{64}"
 INTS = {"ask_revision", "request_revision", "recorded_at"}
-DETAILS = {"request", "request_revision", "action", "signer", "actor", "attest_graph", "recorded_at", "expect", "manifest"}
+DETAILS = {"decision_type", "seed", "request", "request_revision", "action", "attestation_type", "signer", "actor",
+           "attest_graph", "recorded_at", "expect", "manifest"}
 
 
 class Unknown(Exception):
@@ -23,6 +26,20 @@ def is_int(value):
     return type(value) is int  # bool and float compare equal to an int and are not one
 
 
+def refuse(value):
+    raise ValueError(value)
+
+
+def members(pairs):
+    found = dict(pairs)
+    return found if len(found) == len(pairs) else refuse("the same key twice")
+
+
+def parse(text):
+    """Strict JSON. A parser that keeps one of two equal keys would hide evidence that contradicts itself."""
+    return json.loads(text, object_pairs_hook=members, parse_constant=refuse, parse_float=refuse)
+
+
 def strings(value):
     need(isinstance(value, list) and value and all(isinstance(v, str) for v in value), "malformed")
     return value
@@ -35,10 +52,11 @@ def checked(row):
     return row
 
 
-def condition(expect, graph, subject, predicate):
-    found = [e for e in expect if (e["graph"], e["s"], e["p"]) == (graph, subject, predicate)]
-    need(len(found) == 1 and found[0]["o"], "wrong_ask")
-    return found[0]["o"]
+def condition(expect, reason, graph, subject, predicate):
+    """The value the signature expected there; None when it expected nothing there."""
+    found = [e["o"] for e in expect if (e["graph"], e["s"], e["p"]) == (graph, subject, predicate)]
+    need(len(found) == 1, reason)
+    return found[0]
 
 
 def signed_revision(ask, row, trust):
@@ -46,14 +64,18 @@ def signed_revision(ask, row, trust):
     need(row.get("attestation"), "not_attested")
     need(re.fullmatch("urn:quipu:attest:" + HEX, row["attestation"])
          and re.fullmatch("urn:rikuy:operation:" + HEX, row["decision"]), "malformed")
-    need(DETAILS <= set(row), "malformed")
+    need(DETAILS <= set(row) and (row["decision_type"], row["attestation_type"], row["seed"])
+         == (R + "Decision", A + "AttestedWrite", ask), "malformed")
     need((row["signer"], row["actor"]) in trust["signers"]
          and row["attest_graph"] == trust["answers"], "not_authorized")
     try:
-        expect, manifest = json.loads(row["expect"]), json.loads(row["manifest"])
-        version = condition(expect, trust["project"], ask, S + "version")
-        status = condition(expect, trust["project"], ask, S + "actionStatus")
-        request = condition(expect, trust["requests"], row["request"], R + "currentRevision")
+        expect, manifest = parse(row["expect"]), parse(row["manifest"])
+        version = condition(expect, "wrong_ask", trust["project"], ask, S + "version")
+        status = condition(expect, "wrong_ask", trust["project"], ask, S + "actionStatus")
+        request = condition(expect, "wrong_request", trust["requests"], row["request"], R + "currentRevision")
+        revision_node = f"{row['request']}#revision-{row['request_revision']}"
+        need(condition(expect, "wrong_decision", trust["answers"], row["decision"], TYPE) is None
+             and condition(expect, "wrong_decision", trust["answers"], revision_node, R + "decided") is None, "wrong_decision")
         need(all(is_int(v) for v in (manifest["revision"], manifest["itemRevision"])), "malformed")
         need(version["kind"] == "int" and is_int(version["value"])
              and status == {"kind": "iri", "value": trust["open_status"]}, "wrong_ask")

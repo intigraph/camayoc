@@ -49,8 +49,12 @@ def decide(name, signed, n=1, option="Yes", action="choose", signer="fixture-sig
     rid = "urn:fixture:request:" + name
     digest = hashlib.sha256(repr((name, signed, n, option, action, signer, actor, bound, graph, at)).encode()).hexdigest()
     d = "urn:rikuy:operation:" + digest
-    q(graph, d, TYPE, Iri(R + kind)); q(graph, d, R + "request", Iri(rid)); q(graph, d, R + "revision", n)
-    q(graph, d, R + "seed", Iri(PREFIX + name)); q(graph, d, R + "action", action)
+    if kind:
+        q(graph, d, TYPE, Iri(R + kind))
+    q(graph, d, R + "request", Iri(rid)); q(graph, d, R + "revision", n)
+    q(graph, d, R + "seed", Iri(PREFIX + name))
+    if action is not None:
+        q(graph, d, R + "action", action)
     if option is not None:
         q(graph, d, R + "optionLabel", option)
     item = PREFIX + (bound or name)
@@ -96,6 +100,27 @@ for name, option, later in (("conflict", "No", 60), ("conflict-reversed", "No", 
     request(name, 3, 2); decide(name, 3, 2, option=option, at=1893456000 + later)
 simple("two-attestations", "unknown", "conflicting", attested=2)
 simple("later-two-attestations", "unknown", "conflicting", action="later", option=None, attested=2)
+# A record that points at the Ask counts, whatever its type. Only an ordinary Comment does not.
+simple("untyped", "unknown", "malformed", kind=None)
+simple("other-type", "unknown", "malformed", kind="Note")
+simple("comment-that-chooses", "unknown", "malformed", kind="Comment")
+simple("comment-with-option", "unknown", "malformed", kind="Comment", action="comment")
+simple("comment-that-defers", "unknown", "malformed", kind="Comment", action="later", option=None)
+simple("comment-without-action", "unknown", "malformed", kind="Comment", action=None, option=None)
+simple("comment-with-number", "unknown", "malformed", kind="Comment", action=5, option=None)
+simple("untyped-comment", "unknown", "malformed", kind=None, action="comment", option=None)
+simple("comment-and-decision", "unknown", "undeclared_action", kind="Comment", action="comment", option=None)
+q(ANSWERS, next(s for g, s, p, o in quads if p == R + "seed" and o == PREFIX + "comment-and-decision"), TYPE, Iri(R + "Decision"))
+case("second-untyped", "unknown", "malformed")
+request("second-untyped", 3); decide("second-untyped", 3)
+request("second-untyped", 3, 2); decide("second-untyped", 3, 2, option="No", kind=None, at=1893456060)
+for name, state in (("answered-with-comments", "answered"), ("waiting-with-comments", "unanswered")):
+    case(name, state)
+    request(name, 3)
+    if state == "answered":
+        decide(name, 3)
+    for i in range(3):
+        decide(name, 3, kind="Comment", action="comment", option=None, at=1893456000 + i)
 case("bare-decision", "unknown", "not_attested")
 bare = "urn:rikuy:operation:" + "0" * 64
 q(ANSWERS, bare, TYPE, Iri(R + "Decision"))
@@ -175,24 +200,63 @@ def full_call():
     return extra(build), expected
 
 
-def without_one_fact(name):
-    """Copies of one answered Ask, each without one fact of its Decision or of one of its attestations.
-
-    `name-0-*` copies have one attestation, `name-1-*` copies have a second one that lacks the fact.
-    The Decision keeps its type and seed: without them it is no Decision on this Ask.
-    """
+def second_link_without_one_fact(name):
+    """Copies of one answered Ask with a second attestation that lacks one of its six facts."""
     def build():
-        for links in (1, 2):
-            facts = 11 if links == 1 else 6
-            for i in range(facts):
-                ask = f"{name}-{links - 1}-{i}"
-                start = len(quads)
-                simple(ask, "unknown", attested=links)
-                own = [n for n in range(start, len(quads)) if quads[n][0] == ANSWERS and quads[n][2] not in (R + "seed",)
-                       and quads[n][3] != R + "Decision"]
-                assert len(own) == (11 if links == 1 else 18)
-                del quads[own[-facts:][i]]
+        for i in range(6):
+            simple(f"{name}-{i}", "unknown", attested=2)
+            del quads[i - 6]
     return extra(build)
+
+
+# Each fact the query reads, by its column: graph, start of the subject, predicate, and a value from elsewhere.
+FACTS = dict(
+    ask_revision=(PROJECT, PREFIX, S + "version", 4),
+    manifest=(REQUESTS, "urn:fixture:request:", R + "requestManifest", None),
+    decision_type=(ANSWERS, "urn:rikuy:", TYPE, Iri(R + "Comment")),
+    seed=(ANSWERS, "urn:rikuy:", R + "seed", Iri(PREFIX + "waiting")),
+    request=(ANSWERS, "urn:rikuy:", R + "request", Iri("urn:fixture:request:answered")),
+    request_revision=(ANSWERS, "urn:rikuy:", R + "revision", 2),
+    action=(ANSWERS, "urn:rikuy:", R + "action", "later"),
+    option=(ANSWERS, "urn:rikuy:", R + "optionLabel", "No"),
+    attestation=(ANSWERS, "urn:rikuy:", A + "attestedBy", None),
+    attestation_type=(ANSWERS, "urn:quipu:", TYPE, Iri(R + "Decision")),
+    signer=(ANSWERS, "urn:quipu:", A + "attestSigner", "fixture-retired"),
+    actor=(ANSWERS, "urn:quipu:", A + "attestActor", "urn:fixture:other"),
+    attest_graph=(ANSWERS, "urn:quipu:", A + "attestGraph", REQUESTS),
+    recorded_at=(ANSWERS, "urn:quipu:", A + "attestRecordedAt", 1893456060),
+    expect=(ANSWERS, "urn:quipu:", A + "attestExpect", None))
+
+
+def changed_facts():
+    """One answered Ask per (fact, change), and the quads of all of them. Each Ask is at revision 3."""
+    asks = {}
+    source = {s: o for g, s, p, o in quads if p == R + "seed"}
+    decision = next(s for s, o in source.items() if o == PREFIX + "answered")
+    link = next(o for g, s, p, o in quads if s == decision and p == A + "attestedBy")
+    elsewhere = dict(attestation=link,
+                     manifest=next(o for g, s, p, o in quads if s == "urn:fixture:request:answered#revision-1"),
+                     expect=next(o for g, s, p, o in quads if s == link and p == A + "attestExpect"))
+
+    def build():
+        for fact, (graph, subject, predicate, other) in FACTS.items():
+            other = elsewhere.get(fact, other)
+            for change in ("missing", "twice", "wrong type", "from elsewhere", "IRI as text"):
+                name = f"{fact}-{change}".replace(" ", "-")
+                start = len(quads)
+                simple(name, "answered")
+                at, = [n for n in range(start, len(quads)) if quads[n][0] == graph and quads[n][2] == predicate
+                       and quads[n][1].startswith(subject)]
+                value = quads[at][3]
+                if change == "IRI as text" and not isinstance(value, Iri):
+                    del quads[start:]
+                    continue
+                new = {"missing": [], "twice": [value, other], "from elsewhere": [other], "IRI as text": [str(value)],
+                       "wrong type": [str(value) if isinstance(value, int) else 5]}[change]
+                request(name, 3, 2)  # so that request revision 2 exists too
+                quads[at:at + 1] = [quads[at][:3] + (v,) for v in new]
+                asks[PREFIX + name] = (fact, change)
+    return extra(build), asks
 
 
 def wide(name, n):
